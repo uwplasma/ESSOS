@@ -13,7 +13,28 @@ from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
 from essos.plot import fix_matplotlib_3d
 from essos.util import newton
 
+def evaluate(field, points, quantity="B"):
+    """Evaluate a single-point field method on an array of points.
+
+    ``points`` has shape ``(..., 3)`` in the field's own coordinates
+    (Cartesian for coil fields, ``(s, theta, phi)`` for :class:`Vmec`), and
+    ``quantity`` names any method that takes one point, such as ``"B"``,
+    ``"AbsB"``, ``"dB_by_dX"`` or ``"B_contravariant"``. The method is mapped
+    with ``jax.vmap`` over the flattened leading axes, so the result has shape
+    ``points.shape[:-1] + single_point_result.shape``. It works with any field
+    object, including :class:`Vmec`, and is differentiable and jittable.
+    """
+    points = jnp.asarray(points)
+    if points.ndim < 1 or points.shape[-1] != 3:
+        raise ValueError(f"points must have shape (..., 3); got {points.shape}")
+    method = getattr(field, quantity)
+    flat = vmap(method)(points.reshape((-1, 3)))
+    return flat.reshape(points.shape[:-1] + flat.shape[1:])
+
+
 class MagneticField():
+    coordinates = "cartesian"
+
     def __init__(self):
         pass
 
@@ -86,6 +107,11 @@ class MagneticField():
     @jit
     def to_xyz(self, points):
         raise NotImplementedError("to_xyz method not implemented")
+
+    def evaluate(self, points, quantity="B"):
+        """``quantity`` at every point of a ``(..., 3)`` array; see :func:`evaluate`."""
+        return evaluate(self, points, quantity)
+
 
 def _gc_from_jacobian(field, jacobian):
     """Guiding-center quantities from B and dB/dX in Cartesian coordinates (sqrtg = 1)."""
@@ -166,7 +192,7 @@ class BiotSavart(MagneticField):
         """
         R, phi, Z = jnp.broadcast_arrays(R, phi, Z)
         xyz = jnp.stack((R * jnp.cos(phi), R * jnp.sin(phi), Z), axis=-1)
-        B = vmap(self.B)(xyz.reshape((-1, 3))).reshape(xyz.shape)
+        B = evaluate(self, xyz)
         br = B[..., 0] * jnp.cos(phi) + B[..., 1] * jnp.sin(phi)
         bp = -B[..., 0] * jnp.sin(phi) + B[..., 1] * jnp.cos(phi)
         return br, bp, B[..., 2]
@@ -368,6 +394,8 @@ class Vmec():
     B components for the Nyquist modes. Evaluation cost scales with the
     number of modes kept.
     """
+    coordinates = "vmec"
+
     def __init__(self, wout_filename, ntheta=50, nphi=50, close=True, range_torus='full torus', mode_tolerance=0.0):
         if not isinstance(wout_filename, (str, os.PathLike)):  # an in-memory wout, e.g. a VMEX WoutData
             w, kwargs = wout_filename, dict(ntheta=ntheta, nphi=nphi, close=close, range_torus=range_torus,
@@ -707,6 +735,14 @@ class near_axis:
         )
 
 
+def _static_key(value):
+    """A hashable stand-in for a static item: sequences and arrays (NumPy or JAX, which must be concrete) by shape and values."""
+    if isinstance(value, (np.ndarray, jax.Array, list, tuple)):
+        value = np.asarray(value)
+        return value.shape, tuple(value.ravel().tolist())
+    return value.item() if isinstance(value, np.generic) else value
+
+
 class _VmecStatic:
     """Non-array state of a ``Vmec`` (mode counts, nfp, ...): equal when those are. The file handle and the
     boundary surface ride along but do not take part in the comparison."""
@@ -714,7 +750,7 @@ class _VmecStatic:
 
     def __init__(self, items, extra):
         self.items, self.extra = items, extra
-        self.key = tuple((k, tuple(np.asarray(v).tolist()) if isinstance(v, jax.Array) else v) for k, v in items)
+        self.key = tuple((k, _static_key(v)) for k, v in items)
 
     def __eq__(self, other):
         return isinstance(other, _VmecStatic) and self.key == other.key
@@ -794,23 +830,42 @@ tree_util.register_pytree_node(ExternalField,
                                lambda source, children: ExternalField(source, children[0]))
 
 
+def _coordinates(field):
+    """The coordinates in which a field takes points and gives components: "vmec" (s, theta, phi) or "cartesian"."""
+    return getattr(field, "coordinates", "cartesian")
+
+
 class CombinedField(MagneticField):
     """Sum of several magnetic fields, traced as one.
 
-    The usual case is a coil field plus a plasma contribution: ``B`` and
-    ``B_contravariant`` add over the fields, while the geometry helpers
-    ``sqrtg`` and ``to_xyz`` come from the first field, which is the one that
-    carries the coordinate system.
+    The usual case is a coil field plus a plasma contribution: ``B``,
+    ``B_covariant`` and ``B_contravariant`` add over the fields, while the
+    geometry helpers ``sqrtg`` and ``to_xyz`` come from the first field.
+    Components add only in one basis, so every field must use the same
+    coordinates: all Cartesian (coils, external, interpolated and mgrid fields)
+    or all ``Vmec`` fields on one and the same coordinate map (identical
+    R, Z(s, theta, phi), for example one equilibrium and a perturbation
+    tabulated on its surfaces); ``sqrtg`` and ``to_xyz`` come from the first
+    field. Two different equilibria are not checked and give meaningless sums.
+    A Cartesian/VMEC mix raises ``ValueError``. The coordinates of a field are
+    its ``coordinates`` attribute.
     """
 
     def __init__(self, *fields):
         if len(fields) < 1:
             raise ValueError("CombinedField needs at least one field")
+        if len({_coordinates(field) for field in fields}) > 1:
+            raise ValueError("CombinedField needs fields in the same coordinates: all Cartesian or all VMEC (s, theta, phi)")
         self.fields = fields
+        self.coordinates = _coordinates(fields[0])
 
     @jit
     def B(self, points):
         return sum(field.B(points) for field in self.fields)
+
+    @jit
+    def B_covariant(self, points):
+        return sum(field.B_covariant(points) for field in self.fields)
 
     @jit
     def B_contravariant(self, points):
@@ -823,7 +878,8 @@ class CombinedField(MagneticField):
         Fused members are Cartesian (sqrtg = 1), so B and dB/dX of the sum come
         from one forward-mode pass and the quantities follow algebraically.
         """
-        if any(type(f).gc_quantities is MagneticField.gc_quantities for f in self.fields):
+        if any(getattr(type(f), "gc_quantities", MagneticField.gc_quantities) is MagneticField.gc_quantities
+               for f in self.fields):
             return MagneticField.gc_quantities(self, points)
         return _cartesian_gc_quantities(self, points)
 
