@@ -13,6 +13,25 @@ from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
 from essos.plot import fix_matplotlib_3d
 from essos.util import newton
 
+def evaluate(field, points, quantity="B"):
+    """Evaluate a single-point field method on an array of points.
+
+    ``points`` has shape ``(..., 3)`` in the field's own coordinates
+    (Cartesian for coil fields, ``(s, theta, phi)`` for :class:`Vmec`), and
+    ``quantity`` names any method that takes one point, such as ``"B"``,
+    ``"AbsB"``, ``"dB_by_dX"`` or ``"B_contravariant"``. The method is mapped
+    with ``jax.vmap`` over the flattened leading axes, so the result has shape
+    ``points.shape[:-1] + single_point_result.shape``. It works with any field
+    object, including :class:`Vmec`, and is differentiable and jittable.
+    """
+    points = jnp.asarray(points)
+    if points.ndim < 1 or points.shape[-1] != 3:
+        raise ValueError(f"points must have shape (..., 3); got {points.shape}")
+    method = getattr(field, quantity)
+    flat = vmap(method)(points.reshape((-1, 3)))
+    return flat.reshape(points.shape[:-1] + flat.shape[1:])
+
+
 class MagneticField():
     coordinates = "cartesian"
 
@@ -88,6 +107,11 @@ class MagneticField():
     @jit
     def to_xyz(self, points):
         raise NotImplementedError("to_xyz method not implemented")
+
+    def evaluate(self, points, quantity="B"):
+        """``quantity`` at every point of a ``(..., 3)`` array; see :func:`evaluate`."""
+        return evaluate(self, points, quantity)
+
 
 def _gc_from_jacobian(field, jacobian):
     """Guiding-center quantities from B and dB/dX in Cartesian coordinates (sqrtg = 1)."""
@@ -168,7 +192,7 @@ class BiotSavart(MagneticField):
         """
         R, phi, Z = jnp.broadcast_arrays(R, phi, Z)
         xyz = jnp.stack((R * jnp.cos(phi), R * jnp.sin(phi), Z), axis=-1)
-        B = vmap(self.B)(xyz.reshape((-1, 3))).reshape(xyz.shape)
+        B = evaluate(self, xyz)
         br = B[..., 0] * jnp.cos(phi) + B[..., 1] * jnp.sin(phi)
         bp = -B[..., 0] * jnp.sin(phi) + B[..., 1] * jnp.cos(phi)
         return br, bp, B[..., 2]
@@ -711,6 +735,14 @@ class near_axis:
         )
 
 
+def _static_key(value):
+    """A hashable stand-in for a static item: sequences and arrays (NumPy or JAX, which must be concrete) by shape and values."""
+    if isinstance(value, (np.ndarray, jax.Array, list, tuple)):
+        value = np.asarray(value)
+        return value.shape, tuple(value.ravel().tolist())
+    return value.item() if isinstance(value, np.generic) else value
+
+
 class _VmecStatic:
     """Non-array state of a ``Vmec`` (mode counts, nfp, ...): equal when those are. The file handle and the
     boundary surface ride along but do not take part in the comparison."""
@@ -718,7 +750,7 @@ class _VmecStatic:
 
     def __init__(self, items, extra):
         self.items, self.extra = items, extra
-        self.key = tuple((k, tuple(np.asarray(v).tolist()) if isinstance(v, jax.Array) else v) for k, v in items)
+        self.key = tuple((k, _static_key(v)) for k, v in items)
 
     def __eq__(self, other):
         return isinstance(other, _VmecStatic) and self.key == other.key
