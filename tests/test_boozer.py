@@ -929,7 +929,7 @@ def test_trace_started_on_the_axis_differentiates_in_both_modes():
     def final_s(eps):
         scale = jnp.ones(field.xm.size).at[1].add(eps)
         scaled = eqx.tree_at(lambda f: (f.b_coef, f.axis_coef), field,
-                             (field.b_coef * scale[:, None], field.axis_coef * scale[:, None]))
+                             (field.b_coef * scale, field.axis_coef * scale[:, None]))
         y = jnp.array([0.0, 0.0, 0.0, 0.3 * V0])
         for _ in range(40):
             y = _rk_step(lambda y: guiding_center_rhs(scaled, y, mu, M, Q), y, 2e-8, "dopri8")

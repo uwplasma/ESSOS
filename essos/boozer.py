@@ -226,7 +226,7 @@ def _axis_patch_coef(r1, coef, xm):
 
     ``coef`` is the radial spline of the harmonic (divided by r for m > 0); its first piece starts at r1.
     """
-    a, da, d2a = coef[0, :, 3], coef[0, :, 2], 2 * coef[0, :, 1]
+    a, da, d2a = coef[3, 0], coef[2, 0], 2 * coef[1, 0]  # first piece, highest power first
     has_m = xm > 0
     target = np.stack([np.where(has_m, r1 * a, a), r1 * np.where(has_m, a + r1 * da, da),
                        r1**2 * np.where(has_m, 2 * da + r1 * d2a, d2a)], -1)
