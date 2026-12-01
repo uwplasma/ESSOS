@@ -388,8 +388,11 @@ class Vmec():
     rounding and W = m v_par^2/2 + mu |B| is conserved by the equations of
     motion. The wout's bmnc and bsub tables are not used for that: VMEC2000
     low-pass filters B_u, B_v to the geometry spectrum before writing them
-    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. |B| differs
-    from bmnc by about 5e-5 (2e-4 at the edge of a 4% beta equilibrium).
+    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. How far |B|
+    is from bmnc depends on the equilibrium: 5e-5 in the QA reactor file,
+    2e-4 at the edge of ARIES-CS, 6e-4 at the edge of the 5% beta QH file.
+    sqrt(g) is still the gmnc table, which differs from the determinant of
+    d(xyz)/d(s, theta, phi) by 5e-4 (QA) to 1.5e-3 (QH, 5% beta).
 
     ``mode_tolerance`` drops a Fourier mode when, in every table of its set,
     its largest amplitude over the radial grid is below that fraction of the
