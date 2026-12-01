@@ -697,75 +697,6 @@ class SurfaceRZFourier:
         """Surface area, ``integral of |n| dtheta dphi``."""
         return _surface_mean(self, jnp.linalg.norm(self.normal, axis=2)) * (2 * jnp.pi)**2
 
-    # def change_resolution(self, mpol: int, ntor: int, ntheta=None, nphi=None,close=True):
-    #     """
-    #     Change the values of `mpol` and `ntor`.
-    #     New Fourier coefficients are zero by default.
-    #     Old coefficients outside the new range are discarded.
-    #     """
-    #     rc_old, zs_old = self.rc, self.zs
-    #     mpol_old, ntor_old = self.mpol, self.ntor
-    #     if ntheta is not None:
-    #         self.ntheta = ntheta
-    #     else:
-    #         ntheta = self.ntheta
-
-    #     if nphi is not None:
-    #         self.nphi = nphi
-    #     else:
-    #         nphi = self.nphi
-
-    #     #rc_new = jnp.zeros((mpol, 2 * ntor + 1))
-    #     #zs_new = jnp.zeros((mpol, 2 * ntor + 1))
-    #     rc_new = jnp.zeros(((mpol+1)*( 2 * ntor + 1)-ntor))
-    #     zs_new = jnp.zeros(((mpol+1)*( 2 * ntor + 1)-ntor))
-    #     m_keep = min(mpol_old, mpol)
-    #     n_keep = min(ntor_old, ntor)
-
-    #     xm_old=self.xm
-    #     xn_old=self.xn
-    #     self.xm =  jnp.repeat(jnp.arange(mpol+1), 2*ntor+1)[ntor:]
-    #     self.xn = self.nfp*jnp.tile(jnp.arange(-ntor, ntor + 1), mpol+1)[ntor:]
-    #     # Copy overlapping region
-    #     for l in range(len(self.xm)):
-    #         if self.xm[l]<=m_keep and jnp.abs(self.xn[l]/self.nfp)<=n_keep:
-    #             index=self.xm[l]*(ntor_old*2+1)-self.xn[l]//self.nfp
-    #             rc_new=rc_new.at[l].set(self.rc[index])
-    #             zs_new=zs_new.at[l].set(self.zs[index])
-
-
-    #     # Update attributes
-    #     self.mpol, self.ntor = mpol, ntor
-    #     self.rc, self.zs = rc_new, zs_new
-
-    #     self.rmnc_interp = self.rc
-    #     self.zmns_interp = self.zs
-
-    #     # Update degrees of freedom
-    #     self.num_dofs_rc = len(jnp.ravel(self.rc))
-    #     self.num_dofs_zs = len(jnp.ravel(self.zs))
-    #     self._dofs = jnp.concatenate((self.rescaling_function(jnp.ravel(self.rc)), self.rescaling_function(jnp.ravel(self.zs))))
-
-    #     # Recompute angles and geometry
-    #     if self.range_torus == 'full torus': div = 1
-    #     else: div = self.nfp
-    #     if self.range_torus == 'half period': end_val = 0.5
-    #     else: end_val = 1.0        
-    #     self.quadpoints_theta = jnp.linspace(0, 2 * jnp.pi, num=ntheta, endpoint=True if close else False)
-    #     self.quadpoints_phi   = jnp.linspace(0, 2 * jnp.pi * end_val / div, num=nphi, endpoint=True if close else False)
-    #     self.theta_2d, self.phi_2d = jnp.meshgrid(self.quadpoints_theta, self.quadpoints_phi)
-
-    #     self.angles = (jnp.einsum('i,jk->ijk', self.xm, self.theta_2d)- jnp.einsum('i,jk->ijk', self.xn, self.phi_2d))
-    #     (self._gamma, self._gammadash_theta, self._gammadash_phi,
-    #     self._normal, self._unitnormal) = self._set_gamma(self.rmnc_interp, self.zmns_interp)
-
-
-    #     # Recompute AbsB if available
-    #     if hasattr(self, 'bmnc'):
-    #         self._AbsB = self._set_AbsB()
-
-    #     return self
-
     def plot(self, ax=None, show=True, close=False, axis_equal=True, **kwargs):
         if close: raise NotImplementedError("Call close=True when instantiating the VMEC/SurfaceRZFourier object.")
         
@@ -785,7 +716,6 @@ class SurfaceRZFourier:
             ax.plot_surface(boundary[:, :, 0], boundary[:, :, 1], boundary[:, :, 2], facecolors=cm.jet(B_rescaled), linewidth=0, antialiased=True, **kwargs)
         else:
             ax.plot_surface(boundary[:, :, 0], boundary[:, :, 1], boundary[:, :, 2], linewidth=0, antialiased=True, **kwargs)
-        # ax.set_axis_off()
         ax.grid(False)
 
         if axis_equal:
@@ -909,6 +839,8 @@ class SurfaceClassifier():
     Takes in a toroidal surface and constructs an interpolant of the signed distance function
     :math:`f:R^3\to R` that is positive inside the volume contained by the surface,
     (approximately) zero on the surface, and negative outisde the volume contained by the surface.
+    The table covers one field period of a surface with ``nfp``, and half of it when the
+    surface is stellarator symmetric (no ``rs``/``zc`` coefficients, or all zero).
     """
 
     def __init__(self, surface, h=0.05, padding=0.1):
@@ -931,8 +863,12 @@ class SurfaceClassifier():
         self.zrange = (zmin, zmax)
         self.rrange = (rmin, rmax)
 
+        self.period = 2 * np.pi / int(getattr(surface, "nfp", 1))
+        self.stellsym = hasattr(surface, "rc") and not any(
+            np.any(np.asarray(getattr(surface, name))) for name in ("rs", "zc") if getattr(surface, name, None) is not None)
+        span = self.period / (1 + self.stellsym)  # the rest of the torus maps onto [0, span] by symmetry
         nr = int((self.rrange[1]-self.rrange[0])/h)
-        nphi = int(2*jnp.pi/h)
+        nphi = int(np.ceil(span * (int(2 * np.pi / h) - 1) / (2 * np.pi) - 1e-9)) + 1  # the full-torus spacing 2 pi / (int(2 pi / h) - 1)
         nz = int((self.zrange[1]-self.zrange[0])/h)
 
         gammas_flat = surface.gamma.reshape((-1, 3))
@@ -971,28 +907,21 @@ class SurfaceClassifier():
         #self.dist = RegularGridInterpolator((self.r_list,self.phi_list, self.z_list),
         #            vmap(vmap(vmap(fbatch,in_axes=(None,None,0)),in_axes=(None,0,None)),in_axes=(0,None,None))(self.r_list,self.phi_list, self.z_list),fill_value=-1.)        
         self.dist = RegularGridInterpolator((jnp.linspace(rmin,rmax,nr),
-                    jnp.linspace(0., 2*jnp.pi, nphi), jnp.linspace(zmin, zmax, nz)),
+                    jnp.linspace(0., span, nphi), jnp.linspace(zmin, zmax, nz)),
                     vmap(vmap(vmap(fbatch,in_axes=(None,None,0)),in_axes=(None,0,None)),in_axes=(0,None,None))(jnp.linspace(rmin,rmax,nr),
-                    jnp.linspace(0., 2*jnp.pi, nphi), jnp.linspace(zmin, zmax, nz)),fill_value=-1.)
-        #self.dist.interpolate_batch(fbatch)    
+                    jnp.linspace(0., span, nphi), jnp.linspace(zmin, zmax, nz)),fill_value=-1.)
 
     @partial(jit, static_argnames=['self'])
     def evaluate_xyz(self, xyz):
-        rphiz = jnp.zeros_like(xyz)
-        rphiz=rphiz.at[0].set(jnp.linalg.norm(xyz[:2]))
-        rphiz=rphiz.at[1].set(jnp.mod(jnp.arctan2(xyz[1], xyz[0]), 2*jnp.pi))
-        rphiz=rphiz.at[2].set(xyz.at[2].get())
-        # initialize to -1 since the regular grid interpolant will just keep
-        # that value when evaluated outside of bounds
-        d=self.dist(rphiz)[0][0]
-        return d
+        return self.evaluate_rphiz(jnp.array([jnp.linalg.norm(xyz[:2]), jnp.arctan2(xyz[1], xyz[0]), xyz[2]]))
 
     @partial(jit, static_argnames=['self'])
     def evaluate_rphiz(self, rphiz):
+        phi = jnp.mod(rphiz[1], self.period)
+        flip = self.stellsym & (phi > self.period / 2)  # (R, phi, Z) -> (R, -phi, -Z)
         # initialize to -1 since the regular grid interpolant will just keep
         # that value when evaluated outside of bounds
-        d=self.dist(rphiz)[0][0]
-        return d
+        return self.dist(jnp.array([rphiz[0], jnp.where(flip, self.period - phi, phi), jnp.where(flip, -rphiz[2], rphiz[2])]))[0][0]
     
 
 @partial(jit, static_argnames=['surface'])
@@ -1002,7 +931,6 @@ def signed_distance_from_surface_jax(xyz, surface):
     positive for points inside the volume surrounded by the surface.
     """
     gammas = surface.gamma.reshape((-1, 3))
-    #from scipy.spatial import KDTree ##better for cpu?
     tree = jaxkd.build_tree(gammas)
     mins, _ = jaxkd.query_neighbors(tree, xyz, k=1)    
     n = surface.unitnormal.reshape((-1, 3))

@@ -51,6 +51,7 @@ dependencies = [
     "optimistix>=0.0.11",
     "lineax>=0.1.0",  # 0.0.8 raises TracerBoolConversionError in the Kvaerno5 Newton solve under jax 0.10
     "scipy",
+    "solvax>=0.37.0",  # cubic_spline; the first release with it
     "jaxkd",
     "netcdf4",
     # SurfaceRZFourier.from_input_file parses VMEC input namelists.
@@ -73,7 +74,7 @@ Homepage = "https://github.com/uwplasma/ESSOS"
 essos = "essos.__main__:main"
 
 [project.optional-dependencies]
-booz = ["booz_xform_jax>=0.4.3"]
+booz = ["booz_xform_jax>=0.5.2"]
 # Electric_field_flux reads E_r(rho) from HDF5.
 efield = ["h5py"]
 # MultiObjectiveOptimizer; plotly only for its interactive plot_* figures.
