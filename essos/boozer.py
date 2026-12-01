@@ -21,9 +21,9 @@ import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from solvax import cubic_spline, cubic_spline_coefficients, piecewise_cubic_evaluate
 
+from essos import _require_x64
 from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV
 
-jax.config.update("jax_enable_x64", True)
 
 
 def psi0_from_vmec(phi_edge):
@@ -74,6 +74,7 @@ class BoozerField(eqx.Module):
         toroidal mode number that is not a multiple of ``nfp``, sums the modes at
         every evaluation.
         """
+        _require_x64("BoozerField")
         s = np.asarray(s, float)
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
@@ -539,6 +540,8 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     rate at the step start, and never below one tick.
     ``marker_ids`` (default ``0 .. n-1``) are distinct integers in ``[0, 2**32)``.
     """
+    if species is not None:  # collisionless traces also run in float32
+        _require_x64("trace_boozer with species")
     if method not in ("rk4", "dopri5", "dopri8", "adaptive", "adaptive8"):
         raise ValueError("method must be 'rk4', 'dopri5', 'dopri8', 'adaptive' or 'adaptive8'")
     if not (np.isfinite(tolerance) and tolerance > 0):
