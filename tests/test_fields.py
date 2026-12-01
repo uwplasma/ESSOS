@@ -311,15 +311,17 @@ def test_vmec_fourier_modes_are_regular_on_the_axis():
 
 
 WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
+WOUT_QH_BETA = str(Path(WOUT_QA).parent / "wout_QH_simple_finite_scaled.nc")
 
 
-@pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
-def test_vmec_abs_b_and_b_covariant_come_from_the_metric_and_b_contravariant(wout):
+@pytest.mark.parametrize("wout, bmnc_bound", [(WOUT_QA, 1e-4), (WOUT_ARIES, 2.5e-4), (WOUT_QH_BETA, 1e-3)])
+def test_vmec_abs_b_and_b_covariant_come_from_the_metric_and_b_contravariant(wout, bmnc_bound):
     """The guiding-centre equations conserve W = m v_par^2/2 + mu |B| (mu fixed) only if |B|^2 = B_cov.B^contra.
     VMEC2000 low-pass filters B_u, B_v to the geometry spectrum before writing the wout (jxbforce.f), so bmnc, bsub and
     bsup disagree by up to 1.3e-3 at the edge. B_cov is therefore g_ij B^j, with g_ij = e_i.e_j from the R, Z series,
     and |B| = sqrt(B_cov.B^contra): an identity to rounding, B_i = e_i.B with e_i the columns of d(xyz)/d(s, theta,
-    phi). |B| then differs from bmnc by VMEC's own discretization, at most 4.8e-5 (QA) and 2.1e-4 (ARIES-CS, s = 1)."""
+    phi). |B| then differs from bmnc by VMEC's own discretization, which depends on the equilibrium: on a 24 x 24 angle
+    grid at s = 1, at most 4.4e-5 (QA), 2.1e-4 (ARIES-CS) and 7.4e-4 (QH, 5% beta); 2.2e-5, 4.5e-5 and 5.0e-4 here."""
     vmec = Vmec(wout, ntheta=8, nphi=8)
     k1, k2, k3 = random.split(random.key(0), 3)
     points = jnp.stack([jnp.r_[1e-4, 1.0, random.uniform(k1, (62,))], random.uniform(k2, (64,), maxval=2 * jnp.pi),
@@ -329,7 +331,7 @@ def test_vmec_abs_b_and_b_covariant_come_from_the_metric_and_b_contravariant(wou
     e_dot_B = jnp.einsum('nki,nk->ni', vmap(jax.jacfwd(vmec.to_xyz))(points), vmap(vmec.B)(points))
     np.testing.assert_allclose(B_cov, e_dot_B, rtol=0, atol=1e-12 * jnp.abs(B_cov).max())
     bmnc = vmap(lambda p: vmec._nyquist_series(p)['bmnc'][0])(points)
-    assert jnp.abs(AbsB / bmnc - 1).max() < 2.5e-4
+    assert jnp.abs(AbsB / bmnc - 1).max() < bmnc_bound
 
 
 @pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
@@ -384,7 +386,21 @@ def test_vmec_analytic_derivatives_match_automatic_differentiation():
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     for point in (jnp.array([0.3, 0.4, 0.5]), jnp.array([1e-3, 2.0, 1.0]), jnp.array([0.97, 5.0, 3.0])):
         assert jnp.allclose(vmec.dAbsB_by_dX(point), jax.grad(vmec.AbsB)(point), rtol=1e-12, atol=1e-12)
-        assert jnp.allclose(vmec.grad_B_covariant(point), jax.jacfwd(vmec.B_covariant)(point), rtol=1e-12, atol=1e-12)
+        expected = jax.jacfwd(vmec.B_covariant)(point)  # rounding, relative to the largest entry
+        np.testing.assert_allclose(vmec.grad_B_covariant(point), expected, rtol=0, atol=1e-11 * jnp.abs(expected).max())
+
+
+@pytest.mark.parametrize("make", [lambda: Vmec(WOUT_QA, ntheta=8, nphi=8),
+                                  lambda: Vmec.from_arrays(**_asymmetric_vmec_arrays(0.37, 2), ntheta=8, nphi=8)],
+                         ids=["QA", "asymmetric-nfp1"])
+def test_vmec_basis_derivatives_match_forward_mode(make):
+    """The analytic derivatives d_k e_i of the Jacobian columns, from the second derivatives of the R, Z series
+    (radially, of their spline), equal forward-mode differentiation of the first-derivative series to rounding."""
+    vmec = make()
+    for point in (jnp.array([1e-4, 2.3, 7.1]), jnp.array([0.5, -1.0, 0.4]), jnp.array([1.0, 5.0, -3.0])):
+        d_basis = vmec._basis(point)[1]
+        expected = jax.jacfwd(lambda p: vmec._basis(p)[0])(point)
+        np.testing.assert_allclose(d_basis, expected, rtol=0, atol=1e-14 * jnp.abs(expected).max())
 
 
 def test_vmec_cartesian_field_derivatives_match_the_spectral_field():

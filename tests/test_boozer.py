@@ -762,8 +762,9 @@ def test_unrun_booz_xform_takes_the_magnetic_only_pass(monkeypatch):
     magnetic = BoozerField.from_booz_xform(batched, PSI0, angle_grid=None)
     assert calls == [{"magnetic_only": True}]
     reference = BoozerField.from_booz_xform(host, PSI0, angle_grid=None)
+    # The passes contract modes in a different order (harmonics agree to ~10 ulp of |B|); d|B|/dr of the spline amplifies that.
     for point in ((0.3, 0.7, 0.2), (0.9, 2.0, 1.1)):
-        np.testing.assert_allclose(magnetic.modB_derivatives(*point), reference.modB_derivatives(*point), rtol=1e-12, atol=1e-13)
+        np.testing.assert_allclose(magnetic.modB_derivatives(*point), reference.modB_derivatives(*point), rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(magnetic.profiles(0.5)[0], reference.profiles(0.5)[0], rtol=1e-13)
 
 
