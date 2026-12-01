@@ -388,8 +388,8 @@ def _start(field, y0, mu0):
 def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
              carry, keys, first_interval, count, method="rk4", tolerance=1e-8):
     def one(carry, key):
-        def finish(carry, y1, h, kick=True):
-            """Accept ``y1`` after a step of ``h``: energy, collisions (if ``kick``), loss and failure."""
+        def finish(carry, y1, h):
+            """Accept ``y1`` after a step of ``h``: energy, collisions, loss and failure."""
             y, mu, t, alive, t_loss, t_therm, t_fail, err, e0, h_next, k, terminal, terminal_err = carry
             s1, r1, th1, *_ = _chart(y1)
             B1 = field.modB_derivatives(r1, th1, y1[2])[0]
@@ -407,7 +407,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 ticks = jnp.maximum(j1 - j0, 1)
                 noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (2,)),
                                           jnp.zeros(2))
-                kick = kick & (j1 > j0)
+                kick = j1 > j0
                 v_kick, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, ticks * dt,
                                              noise / jnp.sqrt(ticks))
                 y1 = jnp.where(kick, y1.at[3].set(lam * v_kick), y1)
@@ -443,8 +443,9 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             return lambda state: guiding_center_rhs(field, state, mu, mass, charge)
 
         def fixed(carry):
-            # fixed steps start on a tick: snap the summed time so its roundoff never shifts the tick index
-            carry = carry[:2] + (jnp.round(carry[2] / dt) * dt,) + carry[3:]
+            # collisional fixed steps start on a tick: snap the summed time so its roundoff never shifts the tick index
+            if species is not None:
+                carry = carry[:2] + (jnp.round(carry[2] / dt) * dt,) + carry[3:]
             return finish(carry, _rk_step(rhs_of(carry), carry[0], dt, method), dt)
 
         order = 8 if method == "adaptive8" else 5
