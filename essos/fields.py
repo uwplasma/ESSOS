@@ -322,8 +322,28 @@ class BiotSavart_from_gamma(MagneticField):
     def to_xyz(self, points):
         return points
 
-def _radial_interp(s, grid, table, xm, half_grid=False):
-    """Interpolate every Fourier mode of a wout table at ``s``.
+def _radial_nodes(grid, table, xm, half_grid=False):
+    """The scaled table and nodal slopes of the spline of :func:`_radial_interp` (a tridiagonal solve)."""
+    m = np.asarray(xm).astype(int)
+    k = np.minimum(m, 2 + m % 2)  # 2 p
+    with jax.ensure_compile_time_eval():  # folded at trace time for a concrete table
+        if half_grid:
+            table = table[1:]
+        scaled = table / jnp.where(grid > 0, grid, 1.0)[:, None]**(k / 2)
+        if not half_grid:
+            scaled = scaled.at[0].set(jnp.where(m > 0, 2 * scaled[1] - scaled[2], scaled[0]))
+        # Nodal slopes (per grid interval) of the C2 cubic spline: the first interval keeps the linear form that the
+        # axis rows above are extrapolated with, the last one is a parabola.
+        n, step = len(grid), jnp.diff(scaled, axis=0)
+        interior = np.r_[0, 0, np.ones(n - 3), 1.0]
+        slope = lax.linalg.tridiagonal_solve(
+            interior, np.r_[1, 1, 4 * np.ones(n - 3), 1], np.r_[interior[:-1], 0],
+            jnp.concatenate([step[:1], step[:1], 3 * (scaled[3:] - scaled[1:-2]), 2 * step[-1:]]))
+        return jnp.stack([scaled, slope])
+
+
+def _radial_interp(s, grid, table, xm, half_grid=False, nodes=None):
+    """Interpolate every Fourier mode of a wout table at ``s``, from its :func:`_radial_nodes` if given.
 
     ``table`` is on the full grid, or on the half grid with VMEC's unused
     first row (``half_grid=True``); both grids are uniform. Near the magnetic
@@ -343,19 +363,7 @@ def _radial_interp(s, grid, table, xm, half_grid=False):
     """
     m = np.asarray(xm).astype(int)
     k = np.minimum(m, 2 + m % 2)  # 2 p
-    with jax.ensure_compile_time_eval():  # folded at trace time for a concrete table
-        if half_grid:
-            table = table[1:]
-        scaled = table / jnp.where(grid > 0, grid, 1.0)[:, None]**(k / 2)
-        if not half_grid:
-            scaled = scaled.at[0].set(jnp.where(m > 0, 2 * scaled[1] - scaled[2], scaled[0]))
-        # Nodal slopes (per grid interval) of the C2 cubic spline: the first interval keeps the linear form that the
-        # axis rows above are extrapolated with, the last one is a parabola.
-        n, step = len(grid), jnp.diff(scaled, axis=0)
-        interior = np.r_[0, 0, np.ones(n - 3), 1.0]
-        slope = lax.linalg.tridiagonal_solve(
-            interior, np.r_[1, 1, 4 * np.ones(n - 3), 1], np.r_[interior[:-1], 0],
-            jnp.concatenate([step[:1], step[:1], 3 * (scaled[3:] - scaled[1:-2]), 2 * step[-1:]]))
+    scaled, slope = _radial_nodes(grid, table, xm, half_grid) if nodes is None else nodes
     ds = grid[1] - grid[0]
     i = jnp.clip(jnp.floor((s - grid[0]) / ds).astype(int), 0, len(grid) - 2)
     u = (s - grid[i]) / ds
@@ -488,6 +496,13 @@ class Vmec():
         self.s_full_grid = jnp.linspace(0, 1, self.ns)
         self.ds = self.s_full_grid[1] - self.s_full_grid[0]
         self.s_half_grid = self.s_full_grid[1:] - 0.5 * self.ds
+        # Spline nodes of the summed tables, once per field: traced tables would repeat the solve in every evaluation.
+        for tables, xm in ((self._GEOMETRY, self.xm), (self._NYQUIST, self.xm_nyq)):
+            for name, (half_grid, _) in tables.items():
+                for table in (name, VMEC_WOUT_PARTNERS[name]):
+                    if getattr(self, table) is not None:
+                        setattr(self, '_nodes_' + table, _radial_nodes(
+                            self.s_half_grid if half_grid else self.s_full_grid, getattr(self, table), xm, half_grid))
         self.r_axis = self.rmnc[0, 0]
         self.z_axis = self.zmns[0, 0] if self.zmnc is None else self.zmnc[0, 0]
         with jax.ensure_compile_time_eval():
@@ -522,6 +537,7 @@ class Vmec():
     # Nyquist tables: (on the half grid, cosine series).
     # The bsub tables are not summed: B_cov is built from the metric (see the class docstring).
     _NYQUIST = {'bmnc': (True, True), 'gmnc': (True, True), 'bsupumnc': (True, True), 'bsupvmnc': (True, True)}
+    _GEOMETRY = {'rmnc': (False, True), 'zmns': (False, False)}
 
     @partial(jit, static_argnames=['self'])
     def _nyquist_series(self, points):
@@ -548,7 +564,8 @@ class Vmec():
                 table = getattr(self, partner)
                 if table is None:
                     continue
-                radial = lambda s: jax.jvp(lambda s: _radial_interp(s, grid, table, xm, half_grid=half_grid),
+                nodes = getattr(self, '_nodes_' + partner)
+                radial = lambda s: jax.jvp(lambda s: _radial_interp(s, grid, table, xm, nodes=nodes),
                                            (s,), (jnp.ones_like(s),))
                 (f, df), (_, d2f) = jax.jvp(radial, (s,), (jnp.ones_like(s),))
                 same, shifted = (cos, -sin) if cosine else (sin, cos)  # the term and its angular derivative
@@ -560,7 +577,7 @@ class Vmec():
         return series
 
     def _geometry_series(self, points):
-        return self._series(points, {'rmnc': (False, True), 'zmns': (False, False)}, self.xm, self.xn)
+        return self._series(points, self._GEOMETRY, self.xm, self.xn)
 
     def _basis(self, points):
         """Columns e_s, e_theta, e_phi of the Jacobian of :meth:`to_xyz`, and their derivatives d_k e_i at [:, i, k]."""
@@ -577,7 +594,7 @@ class Vmec():
 
     @partial(jit, static_argnames=['self'])
     def _covariant(self, points):
-        """B_cov = g B^contra, its gradient (component, derivative), |B| and grad |B|."""
+        """B_cov = g B^contra, its gradient (component, derivative), |B|, grad |B|, B^contra and sqrt(g)."""
         series = self._nyquist_series(points)
         B_contra = jnp.array([0.0, series['bsupumnc'][0], series['bsupvmnc'][0]])
         grad_B_contra = jnp.stack([jnp.zeros(3), series['bsupumnc'][1], series['bsupvmnc'][1]])
@@ -587,7 +604,17 @@ class Vmec():
         B_cov = metric @ B_contra
         grad_B_cov = jnp.einsum('ijk,j->ik', grad_metric, B_contra) + metric @ grad_B_contra
         AbsB = jnp.sqrt(B_cov @ B_contra)
-        return B_cov, grad_B_cov, AbsB, (grad_B_cov.T @ B_contra + grad_B_contra.T @ B_cov) / (2 * AbsB)
+        return (B_cov, grad_B_cov, AbsB, (grad_B_cov.T @ B_contra + grad_B_contra.T @ B_cov) / (2 * AbsB), B_contra,
+                series['gmnc'][0])
+
+    @partial(jit, static_argnames=['self'])
+    def gc_quantities(self, points):
+        """:meth:`MagneticField.gc_quantities` from one evaluation of the series, which each method repeats."""
+        B_cov, grad_B_cov, AbsB, dAbsB, B_contra, sqrtg = self._covariant(points)
+        curl_B = jnp.array([grad_B_cov[2][1] - grad_B_cov[1][2], grad_B_cov[0][2] - grad_B_cov[2][0],
+                            grad_B_cov[1][0] - grad_B_cov[0][1]]) / sqrtg
+        curl_b = curl_B / AbsB + jnp.cross(B_cov, dAbsB) / AbsB**2 / sqrtg
+        return B_cov, B_contra, AbsB, dAbsB, curl_b, -jnp.cross(B_contra, curl_b) * sqrtg / AbsB, sqrtg
 
     @partial(jit, static_argnames=['self'])
     def B_covariant(self, points):
@@ -893,8 +920,9 @@ class CombinedField(MagneticField):
         Fused members are Cartesian (sqrtg = 1), so B and dB/dX of the sum come
         from one forward-mode pass and the quantities follow algebraically.
         """
-        if any(getattr(type(f), "gc_quantities", MagneticField.gc_quantities) is MagneticField.gc_quantities
-               for f in self.fields):
+        if self.coordinates != "cartesian" or any(
+                getattr(type(f), "gc_quantities", MagneticField.gc_quantities) is MagneticField.gc_quantities
+                for f in self.fields):
             return MagneticField.gc_quantities(self, points)
         return _cartesian_gc_quantities(self, points)
 

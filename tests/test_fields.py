@@ -99,6 +99,16 @@ def test_vmec_from_arrays_matches_wout_file():
     assert jnp.array_equal(vmap(rebuilt.AbsB)(points), vmap(vmec.AbsB)(points))
     assert jnp.array_equal(rebuilt.surface.gamma, vmec.surface.gamma)
 
+def test_vmec_guiding_center_quantities_are_fused_and_need_no_spline_solve():
+    vmec = Vmec(WOUT_FILE, ntheta=8, nphi=8)
+    for point in jnp.array([[1e-4, 0.4, 0.5], [0.7, 1.2, 0.2], [1.1, 3.0, 1.1]]):
+        separate = (vmec.B_covariant(point), vmec.B_contravariant(point), vmec.AbsB(point), vmec.dAbsB_by_dX(point),
+                    vmec.curl_b(point), vmec.kappa(point), vmec.sqrtg(point))
+        for fused, single in zip(vmec.gc_quantities(point), separate):
+            np.testing.assert_allclose(fused, single, rtol=1e-13, atol=1e-13 * float(jnp.max(jnp.abs(single))))
+    # The spline nodes are pytree leaves: traced tables are solved once per field, not in every evaluation.
+    assert "tridiagonal_solve" not in str(jax.make_jaxpr(lambda field: field.gc_quantities(point))(vmec))
+
 def test_vmec_static_key_compares_numpy_jax_and_list_mode_numbers_by_value():
     from essos.fields import _VmecStatic
     mode = [0, 1, 1]
