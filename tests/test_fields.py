@@ -320,8 +320,8 @@ def test_vmec_abs_b_and_b_covariant_come_from_the_metric_and_b_contravariant(wou
     VMEC2000 low-pass filters B_u, B_v to the geometry spectrum before writing the wout (jxbforce.f), so bmnc, bsub and
     bsup disagree by up to 1.3e-3 at the edge. B_cov is therefore g_ij B^j, with g_ij = e_i.e_j from the R, Z series,
     and |B| = sqrt(B_cov.B^contra): an identity to rounding, B_i = e_i.B with e_i the columns of d(xyz)/d(s, theta,
-    phi). |B| then differs from bmnc by VMEC's own discretization, which depends on the equilibrium: at most 4.8e-5
-    (QA), 2.1e-4 (ARIES-CS, s = 1) and 5.6e-4 (QH, 5% beta, s = 0.997)."""
+    phi). |B| then differs from bmnc by VMEC's own discretization, which depends on the equilibrium: on a 24 x 24 angle
+    grid at s = 1, at most 4.4e-5 (QA), 2.1e-4 (ARIES-CS) and 7.4e-4 (QH, 5% beta); 2.2e-5, 4.5e-5 and 5.0e-4 here."""
     vmec = Vmec(wout, ntheta=8, nphi=8)
     k1, k2, k3 = random.split(random.key(0), 3)
     points = jnp.stack([jnp.r_[1e-4, 1.0, random.uniform(k1, (62,))], random.uniform(k2, (64,), maxval=2 * jnp.pi),
