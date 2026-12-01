@@ -42,6 +42,16 @@ pip install essos
   cylindrical grid and evaluates `B`, `dB/dX` and guiding-centre terms from a
   tricubic spline; it saves to `.npz` or MGRID and works under `jit` and
   `grad`. See [`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py).
+  On a CPU, use it for long traces from coils: for 3.5 MeV alphas in a reactor-size QA
+  (16 coils of 75 segments) a 32^3 table takes about 2 CPU-s to build and tracing
+  on one CPU device costs about 180 ms per particle against 450 ms with Biot-Savart. The energy error
+  stays near 1e-7 to 1e-6 on every grid and does not measure the interpolation
+  error; trace again on a 1.5x finer grid and compare orbits instead (end
+  points of order 1e-2, 1e-3 and 1e-4 m from Biot-Savart at 24^3, 32^3, 48^3).
+  Stop lost orbits with `stopping_criteria=LevelsetStoppingCriterion(...)`;
+  `boundary=` applies to Biot-Savart fields only. On a GPU (A4000) direct
+  Biot-Savart was faster: 3.2 s against 5.7 s for 32 alphas. See
+  [`trace_particles_coils_guidingcenter.py`](examples/particle_tracing/trace_particles_coils_guidingcenter.py).
 - **VMEC MGRID.** Export coil fields and load MGRID files as JAX-compatible
   three-dimensional magnetic fields.
 - **Surfaces.** Fourier-represented toroidal surfaces, from a VMEC `wout` or
@@ -168,9 +178,13 @@ the figure comes from `python docs/make_readme_figures.py wall`.
 
 Transform a VMEC equilibrium with [booz_xform_jax](https://github.com/uwplasma/booz_xform_jax),
 then trace guiding centres in an axis-regular chart with optional Monte Carlo
-collisions. `method="rk4"` (default), `"dopri5"` or `"dopri8"` take fixed
+collisions. `method="dopri8"` (default), `"dopri5"` or `"rk4"` take fixed
 steps; `"adaptive"` (Dopri5) and `"adaptive8"` (Dopri8) control each
-particle's step to `tolerance`. This tracer provides forward diagnostics.
+particle's step to `tolerance`. For an energy error near 1e-6, `"dopri5"`
+costs 0.4-0.5x the CPU time of `"dopri8"` in QA and ARIES-CS. In W7-X
+`"dopri8"` at the default step and `"dopri5"` at half of it cost the same and
+both leave about 3e-4; use `"adaptive"` there.
+This tracer provides forward diagnostics.
 
 Install the transform extra with `pip install 'essos[booz]'`.
 
@@ -271,7 +285,7 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
   and read the per-line mask from `tracing.boundary_hits`.
 - **Step budget.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
   so a trace that cannot finish returns instead of running unbounded.
-- **Progress bars** are off by default; pass `progress=True` when interactive.
+- **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
 - **Model choice.** `FieldLineArclength` traces a fixed physical length so
