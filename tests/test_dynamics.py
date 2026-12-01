@@ -107,10 +107,6 @@ class MockField:
 
     def to_xyz(self, points):
         return points
-    
-class MockElectricField:
-    def E_covariant(self, points):
-        return jnp.array([0.0, 0.0, 0.0])
 
 
 def test_arclength_fieldline_has_unit_speed_without_changing_direction():
@@ -305,7 +301,8 @@ def field():
 
 @pytest.fixture
 def electric_field():
-    return MockElectricField()
+    from essos.electric_field import Electric_field_zero
+    return Electric_field_zero()
 
 def test_particles_initialization(particles):
     assert particles.nparticles == 10
@@ -467,6 +464,23 @@ def test_surface_classifier_signed_distance_for_circular_torus():
         SurfaceClassifier(surface, h=0.1, padding=0.0)
 
 
+def test_surface_classifier_tabulates_half_a_period_of_a_symmetric_surface():
+    import types
+    surface = SurfaceRZFourier.from_wout_file(str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
+                                                  / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"), ntheta=32, nphi=64)
+    half = SurfaceClassifier(surface, h=0.2)
+    full = SurfaceClassifier(types.SimpleNamespace(gamma=surface.gamma, unitnormal=surface.unitnormal), h=0.2)
+    assert (half.stellsym, half.period, full.stellsym, full.period) == (True, np.pi, False, 2 * np.pi)
+    assert half.dist.values.shape[1] * 3 < full.dist.values.shape[1]
+    rng = np.random.default_rng(0)
+    r, phi, z = rng.uniform(8.5, 12.5, 2000), rng.uniform(0, 2 * np.pi, 2000), rng.uniform(-2.3, 2.3, 2000)
+    xyz = jnp.array(np.c_[r * np.cos(phi), r * np.sin(phi), z])
+    a, b = jax.vmap(half.evaluate_xyz)(xyz), jax.vmap(full.evaluate_xyz)(xyz)
+    np.testing.assert_array_equal(jnp.sign(a)[jnp.abs(b) > 0.4], jnp.sign(b)[jnp.abs(b) > 0.4])
+    assert float(jnp.median(jnp.abs(a - b))) < 0.01  # both interpolate the same distance on grids of equal spacing
+    np.testing.assert_allclose(jax.vmap(half.evaluate_xyz)(xyz * jnp.array([1., -1., -1.])), a, atol=1e-12)
+
+
 def test_vmec_fieldline_uses_the_lcfs_event():
     tracing = Tracing(
         field=MockVmec(), model="FieldLineArclength",
@@ -485,6 +499,117 @@ def _near_axis_particles():
     theta = jnp.array([3, 4, 5, 0, 1]) * jnp.pi / 4
     xyz = jnp.stack([jnp.array([0.01, 0.01, 0.01, 0.01, 1e-7]), theta, jnp.zeros(5)], axis=1)
     return Particles(initial_xyz=xyz, initial_vparallel_over_v=jnp.array([0.9, 0.9, 0.9, -0.9, 0.9]))
+
+
+class _LinearPotential:
+    """Electrostatic potential Phi(s) = PHI0 s, PHI0 = 100 kV; E_covariant = -grad Phi = (-PHI0, 0, 0) in V."""
+    PHI0 = 1e5
+
+    def E_covariant(self, points):
+        return jnp.array([-self.PHI0, 0.0, 0.0])
+
+
+class _QuadraticPotential:
+    """Electrostatic potential Phi(x) = PHI0 |x|^2 / (1 m^2), PHI0 = 100 V; E = -grad Phi = -2 PHI0 x in V/m."""
+    PHI0 = 100.0
+
+    def E_covariant(self, points):
+        return -2 * self.PHI0 * points
+
+
+def _alphas_at_s03(n=4):
+    xyz = jnp.array([[0.3] * n, jnp.linspace(0, 2 * jnp.pi, n, endpoint=False), jnp.zeros(n)]).T
+    return Particles(initial_xyz=xyz, initial_vparallel_over_v=jnp.linspace(-0.8, 0.8, n))
+
+
+@pytest.mark.parametrize("model, tol", [("GuidingCenter", None), ("GuidingCenterAdaptative", 1e-10)])
+def test_guiding_center_conserves_kinetic_plus_potential_energy(model, tol):
+    """With mu fixed, dx/dt = v_par b + B x F / (q B.B*), dv_par/dt = -B* . F |B| / (m B.B*), F = mu grad|B|
+    + m v_par^2 kappa + q grad Phi conserve W = m v_par^2 / 2 + mu |B| + q Phi exactly (B.kappa = 0,
+    curl b = tau b + b x kappa). Holding the kinetic energy fixed instead drifts W by q dPhi.
+    5 keV protons in the QA coil field (Biot-Savart, exact derivatives), 1e-5 s; Dopri8 at a fixed 1e-8 s
+    step or at rtol = atol = 1e-10. Analytic result: W constant; tolerance 1e-8 relative (plan step E4)."""
+    from essos.coils import Coils
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import BiotSavart
+    field = BiotSavart(Coils.from_json(str(Path(WOUT_QA).parent / "ESSOS_biot_savart_LandremanPaulQA.json")))
+    xyz = jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02], [1.25, -0.05, 0.0], [1.22, 0.0, -0.03]])
+    particles = Particles(initial_xyz=xyz, mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=5000 * ONE_EV,
+                          initial_vparallel_over_v=jnp.linspace(-0.8, 0.8, 4), field=field)
+    tracing = Tracing(field=field, electric_field=_QuadraticPotential(), model=model, particles=particles,
+                      maxtime=1e-5, timestep=1e-8, times_to_trace=11, rtol=tol, atol=tol)
+    q_phi = particles.charge * _QuadraticPotential.PHI0 * np.sum(np.asarray(tracing.trajectories[:, :, :3])**2, axis=-1)
+    total = np.asarray(tracing.energy()) + q_phi
+    assert np.max(np.abs(q_phi - q_phi[:, :1])) > 1e-2 * particles.energy  # the kinetic energy does change
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-8
+
+
+def test_zero_valued_user_electric_field_gives_mu_state():
+    """Any electric-field object but Electric_field_zero selects the state (x, v_par, mu); at E = 0 the positions agree
+    with those of Electric_field_zero to rounding (QA coil field, W exact; fixed 1e-8 s Dopri8 step, 1e-6 s)."""
+    from essos.coils import Coils
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import BiotSavart
+    field = BiotSavart(Coils.from_json(str(Path(WOUT_QA).parent / "ESSOS_biot_savart_LandremanPaulQA.json")))
+    particles = Particles(initial_xyz=jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02]]), mass=PROTON_MASS,
+                          charge=ELEMENTARY_CHARGE, energy=5000 * ONE_EV, initial_vparallel_over_v=jnp.array([-0.5, 0.5]), field=field)
+    kwargs = {"field": field, "model": "GuidingCenter", "particles": particles, "maxtime": 1e-6, "timestep": 1e-8,
+              "times_to_trace": 3}
+    zero = Tracing(**kwargs).trajectories
+    user = Tracing(electric_field=type("ZeroField", (), {"E_covariant": lambda self, x: 0 * x})(), **kwargs).trajectories
+    assert zero.shape == (2, 3, 4) and user.shape == (2, 3, 5)
+    np.testing.assert_allclose(user[:, :, :4], zero, rtol=1e-12, atol=1e-12)
+
+
+def test_electric_field_flux_reads_er_and_maps_to_s():
+    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), zero on the axis; the bundled Er.h5."""
+    pytest.importorskip("h5py")
+    from essos.electric_field import Electric_field_flux
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    efield = Electric_field_flux(str(Path(WOUT_QA).parent / "Er.h5"), vmec)
+    rho, Er = np.asarray(efield.rho), np.asarray(efield.Er)
+    E_s = [float(efield.E_covariant(jnp.array([r**2, 0.3, 0.1]))[0]) for r in rho[[0, 10, 40]]]
+    np.testing.assert_allclose(E_s, [0.0, *(Er[[10, 40]] * vmec.Aminor_p / (2 * rho[[10, 40]]))], rtol=1e-12)
+    # left='extrapolate' is JAX's extension of np.interp: linear below the first sample; above the last, the edge value.
+    s_grid, E_grid = np.asarray(efield.rho) ** 2, np.asarray(efield.Es)
+    below = E_grid[0] - 0.01 * (E_grid[1] - E_grid[0]) / (s_grid[1] - s_grid[0])
+    got = [float(efield.E_covariant(jnp.array([s, 0.3, 0.1]))[0]) for s in (-0.01, 1.2)]
+    np.testing.assert_allclose(got, [below, E_grid[-1]], rtol=1e-12)
+
+
+def test_vmec_guiding_center_energy_with_electric_potential():
+    """Regression. In the QA reactor VMEC field, 3.5 MeV alphas, Phi(s) = 100 kV s, 2e-5 s, rtol = atol = 1e-10, W
+    drifts by 4.4e-4 when the kinetic energy is held fixed; with mu carried, by 6.6e-6. The rest is not the potential:
+    Vmec takes |B| from bmnc but B_cov and B^contra from the bsub/bsup tables, and |B|^2 differs from B_cov.B^contra by
+    3e-5 to 3e-4, so W does not match the equations (7.1e-6 at Phi = 0, at any tolerance or step). The 1e-8 gate of
+    plan step E4 in a VMEC field waits on a consistent |B|."""
+    particles = _alphas_at_s03()
+    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), electric_field=_LinearPotential(),
+                      model="GuidingCenterAdaptative", particles=particles, maxtime=2e-5, timestep=1e-8,
+                      times_to_trace=11, rtol=1e-10, atol=1e-10)
+    s = np.asarray(tracing.trajectories[:, :, 0])
+    total = np.asarray(tracing.energy()) + particles.charge * _LinearPotential.PHI0 * s
+    assert (tracing.status == 0).all()
+    assert particles.charge * _LinearPotential.PHI0 * np.max(np.abs(s - s[:, :1])) > 1e-3 * particles.energy
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-5
+
+
+# (s, theta, phi, v_par [m/s]) at 1e-6 s of the two alphas of test_guiding_center_without_electric_field_is_unchanged
+REFERENCE_AC3168B = np.array([[2.9676676366178395e-01, 5.9174635236016728e+00, -8.3959444991885968e-01, -1.0411758638556167e+07],
+                              [2.9537957345444688e-01, 3.4461755641930285e+00, 9.0888654548937942e-01, 1.0438725475527925e+07]])
+
+
+def test_guiding_center_without_electric_field_is_unchanged():
+    """Regression: with no electric field the traced state is (x, v_par), as before, and the values match those of
+    ac3168b (fixed 1e-8 s Dopri8 step, 1e-6 s) to 1e-11 relative, i.e. to rounding."""
+    from essos.electric_field import Electric_field_zero
+    kwargs = {"field": Vmec(WOUT_QA, ntheta=8, nphi=8), "model": "GuidingCenter", "particles": _alphas_at_s03(2),
+              "maxtime": 1e-6, "timestep": 1e-8, "times_to_trace": 2}
+    default = Tracing(**kwargs).trajectories
+    zero = Tracing(electric_field=Electric_field_zero(), **kwargs).trajectories
+    assert default.shape == (2, 2, 4)
+    np.testing.assert_array_equal(default, zero)
+    np.testing.assert_allclose(default[:, -1], REFERENCE_AC3168B, rtol=1e-11)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
