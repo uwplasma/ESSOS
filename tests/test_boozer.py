@@ -29,6 +29,15 @@ def tokamak(nfp=1):
                                  np.full_like(s, G), np.zeros_like(s), PSI0, nfp, angle_grid=None)
 
 
+@pytest.mark.parametrize("bad", [[0.0, 0.2, 0.4, 0.6], [0.1, 0.3, 0.3, 0.6], [0.1, 0.5, 0.3, 0.6]])
+def test_half_mesh_must_be_positive_and_increasing(bad):
+    """A full-mesh, repeated or unsorted ``s`` gave a NaN or wrong field without an error."""
+    s = np.array(bad)
+    profile = np.ones_like(s)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        BoozerField.from_booz(s, np.ones((1, 4)), [0], [0], profile, profile, 0 * profile, PSI0, 1)
+
+
 def test_radial_spline_is_the_not_a_knot_cubic():
     """Not-a-knot conditions (de Boor 2001, ch. IV): a cubic is reproduced exactly, and
     on general data the pieces, values and slopes are those of SciPy's CubicSpline."""

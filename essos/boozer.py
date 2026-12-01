@@ -75,6 +75,8 @@ class BoozerField(eqx.Module):
         every evaluation.
         """
         s = np.asarray(s, float)
+        if not (s[0] > 0 and np.all(np.diff(s) > 0)):  # the jitted fit cannot check its knots
+            raise ValueError("s must be positive and strictly increasing (the half mesh)")
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
         sine = None if bmns is None else np.asarray(bmns, float)
