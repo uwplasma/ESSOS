@@ -114,7 +114,8 @@ def test_vmec_with_numpy_mode_numbers_traces_twice_through_the_same_jit():
 
     def build(scale):
         arrays = {name: getattr(vmec, name) for name in VMEC_WOUT_ARRAYS}
-        arrays.update({name: np.asarray(arrays[name]) for name in ("xm", "xn", "xm_nyq", "xn_nyq")}, bmnc=vmec.bmnc * scale)
+        arrays.update({name: np.asarray(arrays[name]) for name in ("xm", "xn", "xm_nyq", "xn_nyq")},
+                      bsupumnc=vmec.bsupumnc * scale, bsupvmnc=vmec.bsupvmnc * scale)  # |B| = sqrt(g_ij B^i B^j) is linear in B^contra
         return Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, ntheta=8, nphi=8, **arrays)
 
     absb = jax.jit(lambda field: field.AbsB(jnp.array([0.5, 0.3, 0.2])))
