@@ -99,6 +99,29 @@ def test_vmec_from_arrays_matches_wout_file():
     assert jnp.array_equal(vmap(rebuilt.AbsB)(points), vmap(vmec.AbsB)(points))
     assert jnp.array_equal(rebuilt.surface.gamma, vmec.surface.gamma)
 
+def test_vmec_static_key_compares_numpy_jax_and_list_mode_numbers_by_value():
+    from essos.fields import _VmecStatic
+    mode = [0, 1, 1]
+    keys = [_VmecStatic((("nfp", 2), ("xm", kind(mode))), ()) for kind in (np.asarray, jnp.asarray, list, tuple)]
+    assert all(key == keys[0] and hash(key) == hash(keys[0]) for key in keys)
+    assert keys[0] != _VmecStatic((("nfp", 2), ("xm", np.asarray([0, 1, 2]))), ())
+    assert keys[0] != _VmecStatic((("nfp", 2), ("xm", np.asarray([[0, 1, 1]]))), ())
+    assert _VmecStatic((("nfp", np.int64(2)),), ()) == _VmecStatic((("nfp", 2),), ())
+
+
+def test_vmec_with_numpy_mode_numbers_traces_twice_through_the_same_jit():
+    vmec = Vmec(WOUT_FILE, ntheta=8, nphi=8)
+
+    def build(scale):
+        arrays = {name: getattr(vmec, name) for name in VMEC_WOUT_ARRAYS}
+        arrays.update({name: np.asarray(arrays[name]) for name in ("xm", "xn", "xm_nyq", "xn_nyq")}, bmnc=vmec.bmnc * scale)
+        return Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, ntheta=8, nphi=8, **arrays)
+
+    absb = jax.jit(lambda field: field.AbsB(jnp.array([0.5, 0.3, 0.2])))
+    first, second = absb(build(1.0)), absb(build(1.1))
+    np.testing.assert_allclose(second, 1.1 * first, rtol=1e-10)
+
+
 def test_vmec_from_an_in_memory_wout_matches_the_file():
     from types import SimpleNamespace
     vmec = Vmec(WOUT_FILE)
@@ -869,6 +892,26 @@ def test_vmec_partner_cutoff_is_phase_invariant():
     np.testing.assert_array_equal(Vmec.from_arrays(**arrays, mode_tolerance=.01).xm_nyq, [0, 1])
     arrays['bmns'] = jnp.zeros_like(arrays['bmns'])
     np.testing.assert_array_equal(Vmec.from_arrays(**arrays, mode_tolerance=.01).xm_nyq, [0])
+
+
+def test_evaluate_maps_single_point_methods_over_point_arrays():
+    from essos.coils import CreateEquallySpacedCurves
+    from essos.fields import CombinedField, evaluate
+
+    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.3, n_segments=20, nfp=2, stellsym=True)
+    coils = BiotSavart(Coils(curves=curves, currents=[1e5] * 2))
+    xyz = random.uniform(random.PRNGKey(1), (2, 4, 3), minval=-0.4, maxval=0.4) + jnp.array([0.8, 0.1, 0.0])
+    looped = jnp.array([[coils.B(p) for p in row] for row in xyz])
+    np.testing.assert_allclose(coils.evaluate(xyz), looped, rtol=1e-12)
+    assert coils.evaluate(xyz, "dB_by_dX").shape == (2, 4, 3, 3)
+    np.testing.assert_allclose(CombinedField(coils, coils).evaluate(xyz[0]), 2 * looped[0], rtol=1e-12)
+
+    vmec = Vmec(WOUT_FILE)  # not a MagneticField subclass: use the function
+    points = jnp.array([[0.3, 0.4, 0.5], [0.7, 1.2, 0.2], [0.9, 3.0, 1.1]])
+    np.testing.assert_allclose(evaluate(vmec, points, "AbsB"), jnp.array([vmec.AbsB(p) for p in points]),
+                               rtol=1e-12)
+    with pytest.raises(ValueError, match="shape"):
+        evaluate(coils, jnp.zeros((4, 2)))
 
 
 def test_half_grid_interpolation_keeps_its_slope_up_to_the_lcfs():

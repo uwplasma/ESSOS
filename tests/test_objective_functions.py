@@ -63,6 +63,33 @@ class DummyField:
                    iota=iota, elongation=elongation, r_axis=r_axis, z_axis=z_axis)
 
 
+
+def _circular_coils(radii, n_segments=64):
+    from essos.coils import Coils, Curves
+    dofs = jnp.zeros((len(radii), 3, 3))
+    dofs = dofs.at[:, 0, 2].set(jnp.array(radii)).at[:, 1, 1].set(jnp.array(radii))
+    return Coils(Curves(dofs, n_segments, nfp=1, stellsym=False), jnp.ones(len(radii)))
+
+
+def test_coil_length_loss_is_a_two_sided_target():
+    coils = _circular_coils([1.0, 2.0])
+    target = 3 * jnp.pi
+    loss = objf.loss_coil_length(coils, max_coil_length=float(target))
+    np.testing.assert_allclose(loss, 2 * (1 / 3) ** 2, rtol=1e-5)
+    assert objf.loss_coil_length(coils, max_coil_length=0) == 0.0
+
+
+def test_coil_curvature_loss_is_scalar():
+    loss = objf.loss_coil_curvature(_circular_coils([1.0, 2.0]), max_coil_curvature=0.75)
+    assert loss.shape == ()
+    np.testing.assert_allclose(loss, 0.25 ** 2 * 2 * jnp.pi, rtol=1e-5)
+
+
+def test_normB_axis_samples_one_full_period_without_duplicates():
+    field = DummyField(r_axis=1.0)
+    np.testing.assert_allclose(objf.loss_normB_axis_average(field, npoints=4, target_B=5.7), 0.0, atol=1e-12)
+
+
 class DummyParticles:
     def __init__(self):
         self.energy = 1.0
@@ -412,3 +439,19 @@ def test_bdotn_constraint_gradient_is_zero_not_nan_when_satisfied(monkeypatch):
     g = jax.grad(lambda b: of.loss_BdotN_constraint(b, None, target_tol=1e-6))(jnp.array([1e-2, 2e-4]))
     assert jnp.isfinite(g).all() and g[0] > 0
 
+
+
+def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():
+    from essos.coils import Coils, Curves
+    rng = np.random.default_rng(1)
+    dofs = jnp.zeros((2, 3, 5)).at[:, 0, 0].set([1.0, 1.1]).at[:, 0, 2].set(0.3).at[:, 2, 1].set(0.3)
+    dofs = dofs.at[:, 1, 0].set([0.2, 0.6]) + 0.02 * rng.standard_normal((2, 3, 5))
+    sym = Coils(curves=Curves(dofs, 24, 3, True), currents=jnp.array([1e6, 1.2e6]))
+    as_all = lambda x: Coils(curves=Curves(Curves(x, 24, 3, True).curves, 24, 1, False), currents=sym.currents)
+    as_sym = lambda x: Coils(curves=Curves(x, 24, 3, True), currents=sym.dofs_currents * sym.currents_scale)
+    for loss in (lambda c: objf.loss_lorentz_force_coils(c, p=2, threshold=1e4, conductor_radius=0.05),
+                 lambda c: objf.loss_coil_separation(c, 1.0),
+                 lambda c: objf.loss_linkingnumber(c)):
+        np.testing.assert_allclose(loss(as_sym(dofs)), loss(as_all(dofs)), rtol=1e-9, atol=1e-14)  # linking is ~1e-10 here
+        g_all = jax.grad(lambda x: loss(as_all(x)))(dofs)
+        np.testing.assert_allclose(jax.grad(lambda x: loss(as_sym(x)))(dofs), g_all, atol=1e-6 * float(jnp.abs(g_all).max()))
