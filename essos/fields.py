@@ -518,10 +518,9 @@ class Vmec():
     def surface(self):
         return self._surface
 
-    # Nyquist tables: (on the half grid, _radial_interp options, cosine series).
+    # Nyquist tables: (on the half grid, cosine series).
     # The bsub tables are not summed: B_cov is built from the metric (see the class docstring).
-    _NYQUIST = {'bmnc': (True, {}, True), 'gmnc': (True, {}, True),
-                'bsupumnc': (True, {}, True), 'bsupvmnc': (True, {}, True)}
+    _NYQUIST = {'bmnc': (True, True), 'gmnc': (True, True), 'bsupumnc': (True, True), 'bsupvmnc': (True, True)}
 
     @partial(jit, static_argnames=['self'])
     def _nyquist_series(self, points):
@@ -535,43 +534,45 @@ class Vmec():
         return self._series(points, self._NYQUIST, self.xm_nyq, self.xn_nyq)
 
     def _series(self, points, tables, xm, xn):
+        """Fourier sums of ``tables``, with their (s, theta, phi) gradient and Hessian (unused ones are not compiled)."""
         s, theta, phi = points
         angle = xm * theta - xn * phi
         cos, sin = jnp.cos(angle), jnp.sin(angle)
+        mn = jnp.stack([xm, -xn])  # d/dtheta, d/dphi of the angle
         series = {}
-        for name, (half_grid, options, is_cos) in tables.items():
+        for name, (half_grid, is_cos) in tables.items():
             grid = self.s_half_grid if half_grid else self.s_full_grid
             total = None
             for partner, cosine in ((name, is_cos), (VMEC_WOUT_PARTNERS[name], not is_cos)):
                 table = getattr(self, partner)
                 if table is None:
                     continue
-                f, df = jax.jvp(lambda s: _radial_interp(s, grid, table, xm,
-                                                        half_grid=half_grid, **options),
-                               (s,), (jnp.ones_like(s),))
-                if cosine:
-                    value = (f @ cos, jnp.array([df @ cos, -(xm * f) @ sin, (xn * f) @ sin]))
-                else:
-                    value = (f @ sin, jnp.array([df @ sin, (xm * f) @ cos, -(xn * f) @ cos]))
+                radial = lambda s: jax.jvp(lambda s: _radial_interp(s, grid, table, xm, half_grid=half_grid),
+                                           (s,), (jnp.ones_like(s),))
+                (f, df), (_, d2f) = jax.jvp(radial, (s,), (jnp.ones_like(s),))
+                same, shifted = (cos, -sin) if cosine else (sin, cos)  # the term and its angular derivative
+                mixed = (mn * df) @ shifted
+                value = (f @ same, jnp.r_[df @ same, (mn * f) @ shifted],
+                         jnp.vstack([jnp.r_[d2f @ same, mixed], jnp.c_[mixed, -(mn[:, None] * mn * f) @ same]]))
                 total = value if total is None else tuple(a + b for a, b in zip(total, value))
             series[name] = total
         return series
 
     def _geometry_series(self, points):
-        return self._series(points, {'rmnc': (False, {}, True), 'zmns': (False, {}, False)}, self.xm, self.xn)
+        return self._series(points, {'rmnc': (False, True), 'zmns': (False, False)}, self.xm, self.xn)
 
     def _basis(self, points):
-        """Columns e_s, e_theta, e_phi: the Cartesian derivatives of :meth:`to_xyz`."""
+        """Columns e_s, e_theta, e_phi of the Jacobian of :meth:`to_xyz`, and their derivatives d_k e_i at [:, i, k]."""
         geometry = self._geometry_series(points)
-        R, dR = geometry['rmnc']
-        _, dZ = geometry['zmns']
+        R, dR, d2R = geometry['rmnc']
+        _, dZ, d2Z = geometry['zmns']
         sin, cos = jnp.sin(points[2]), jnp.cos(points[2])
-        basis = jnp.stack([cos * dR, sin * dR, dZ])
-        return basis.at[:, 2].add(jnp.array([-R * sin, R * cos, 0]))
-
-    def _metric(self, points):
-        basis = self._basis(points)
-        return basis.T @ basis
+        radial, toroidal, z = jnp.array([cos, sin, 0.0]), jnp.array([-sin, cos, 0.0]), jnp.array([0.0, 0.0, 1.0])
+        basis = jnp.outer(radial, dR) + jnp.outer(z, dZ) + jnp.outer(toroidal, R * z)
+        rotation = jnp.outer(dR, z)  # d_i R delta_k,phi: the derivative of the toroidal unit vector
+        hessian = (radial[:, None, None] * (d2R - R * jnp.outer(z, z)) + z[:, None, None] * d2Z
+                   + toroidal[:, None, None] * (rotation + rotation.T))
+        return basis, hessian
 
     @partial(jit, static_argnames=['self'])
     def _covariant(self, points):
@@ -579,7 +580,9 @@ class Vmec():
         series = self._nyquist_series(points)
         B_contra = jnp.array([0.0, series['bsupumnc'][0], series['bsupvmnc'][0]])
         grad_B_contra = jnp.stack([jnp.zeros(3), series['bsupumnc'][1], series['bsupvmnc'][1]])
-        metric, grad_metric = self._metric(points), jacfwd(self._metric)(points)  # grad_metric[i, j, k] = d_k g_ij
+        basis, d_basis = self._basis(points)
+        metric, grad_metric = basis.T @ basis, jnp.einsum('aik,aj->ijk', d_basis, basis)
+        grad_metric = grad_metric + grad_metric.transpose(1, 0, 2)  # d_k g_ij = d_k e_i.e_j + e_i.d_k e_j
         B_cov = metric @ B_contra
         grad_B_cov = jnp.einsum('ijk,j->ik', grad_metric, B_contra) + metric @ grad_B_contra
         AbsB = jnp.sqrt(B_cov @ B_contra)
@@ -602,7 +605,7 @@ class Vmec():
     @partial(jit, static_argnames=['self'])
     def B(self, points):
         """Cartesian B = B^theta e_theta + B^phi e_phi, so that B.grad s = 0 exactly."""
-        return self._basis(points)[:, 1:] @ self.B_contravariant(points)[1:]
+        return self._basis(points)[0][:, 1:] @ self.B_contravariant(points)[1:]
 
     @partial(jit, static_argnames=['self'])
     def AbsB(self, points):

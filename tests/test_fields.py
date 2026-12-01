@@ -386,7 +386,21 @@ def test_vmec_analytic_derivatives_match_automatic_differentiation():
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     for point in (jnp.array([0.3, 0.4, 0.5]), jnp.array([1e-3, 2.0, 1.0]), jnp.array([0.97, 5.0, 3.0])):
         assert jnp.allclose(vmec.dAbsB_by_dX(point), jax.grad(vmec.AbsB)(point), rtol=1e-12, atol=1e-12)
-        assert jnp.allclose(vmec.grad_B_covariant(point), jax.jacfwd(vmec.B_covariant)(point), rtol=1e-12, atol=1e-12)
+        expected = jax.jacfwd(vmec.B_covariant)(point)  # rounding, relative to the largest entry
+        np.testing.assert_allclose(vmec.grad_B_covariant(point), expected, rtol=0, atol=1e-11 * jnp.abs(expected).max())
+
+
+@pytest.mark.parametrize("make", [lambda: Vmec(WOUT_QA, ntheta=8, nphi=8),
+                                  lambda: Vmec.from_arrays(**_asymmetric_vmec_arrays(0.37, 2), ntheta=8, nphi=8)],
+                         ids=["QA", "asymmetric-nfp1"])
+def test_vmec_basis_derivatives_match_forward_mode(make):
+    """The analytic derivatives d_k e_i of the Jacobian columns, from the second derivatives of the R, Z series
+    (radially, of their spline), equal forward-mode differentiation of the first-derivative series to rounding."""
+    vmec = make()
+    for point in (jnp.array([1e-4, 2.3, 7.1]), jnp.array([0.5, -1.0, 0.4]), jnp.array([1.0, 5.0, -3.0])):
+        d_basis = vmec._basis(point)[1]
+        expected = jax.jacfwd(lambda p: vmec._basis(p)[0])(point)
+        np.testing.assert_allclose(d_basis, expected, rtol=0, atol=1e-14 * jnp.abs(expected).max())
 
 
 def test_vmec_cartesian_field_derivatives_match_the_spectral_field():
