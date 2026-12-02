@@ -312,15 +312,15 @@ def test_tableau_matches_diffrax_and_preserves_derivatives(method):
     np.testing.assert_allclose(jax.jacfwd(step)(y), rotation, rtol=1e-11, atol=1e-11)
 
 
-def test_loss_fraction_accepts_finite_drift_and_rejects_failed_states():
+def test_loss_fraction_accepts_finite_drift_and_excludes_failed_orbits():
     out = BoozerTrace(np.array([0.0, 1.0]), np.ones((2, 2, 5)),
                       np.array([0.5, -1.0]), np.full(2, -1.0), np.array([0.002, 0.0]))
     np.testing.assert_array_equal(out.loss_fractions(), [0.0, 0.5])
-    for failed in (dataclasses.replace(out, energy_error=np.array([np.nan, 0.0])),
-                   dataclasses.replace(out, states=np.full_like(out.states, np.nan)),
-                   dataclasses.replace(out, failed_times=np.array([0.0, -1.0]))):
-        with pytest.raises(RuntimeError, match="trajectories fail"):
-            failed.loss_fractions()
+    # Over the orbits resolved at each time (SIMPLE's confined_fraction.dat).
+    failed = dataclasses.replace(out, failed_times=np.array([-1.0, 1.0]))
+    np.testing.assert_array_equal(failed.loss_fractions(), [0.0, 1.0])
+    with pytest.raises(RuntimeError, match="failed_times is missing"):
+        dataclasses.replace(out, energy_error=np.array([np.nan, 0.0])).loss_fractions()
 
 
 def test_nonfinite_step_is_reported_as_failed_not_confined():
@@ -332,11 +332,9 @@ def test_nonfinite_step_is_reported_as_failed_not_confined():
     assert out.failed_times[0] == pytest.approx(1e-7)
     assert np.isfinite(out.states).all()  # frozen at the previous, finite state
     assert np.isinf(out.energy_error[0])
-    with pytest.raises(RuntimeError, match="trajectories fail"):
-        out.loss_fractions()
-    legacy = dataclasses.replace(out, failed_times=None)
-    with pytest.raises(RuntimeError, match="trajectories fail"):
-        legacy.loss_fractions()
+    assert np.isnan(out.loss_fractions()[-1])  # no orbit is resolved after the failure
+    with pytest.raises(RuntimeError, match="failed_times is missing"):
+        dataclasses.replace(out, failed_times=None).loss_fractions()
 
 
 @pytest.mark.parametrize("method", ["rk4", "dopri5"])
@@ -365,8 +363,7 @@ def test_crossing_with_invalid_field_is_failed_not_lost(method):
     assert not out.lost[0] and out.failed[0]
     assert out.failed_times[0] == pytest.approx(1e-7)
     assert np.isfinite(out.states).all() and np.isinf(out.energy_error[0])
-    with pytest.raises(RuntimeError, match="trajectories fail"):
-        out.loss_fractions()
+    np.testing.assert_array_equal(out.loss_fractions(), [0.0, np.nan])  # nothing resolved after the failure
 
 
 def test_invalid_births_and_steps_are_rejected_before_tracing():

@@ -152,6 +152,21 @@ print(tracing.loss_fractions)
 More in [`examples/particle_tracing`](examples/particle_tracing), including
 full-orbit, collisional and electric-field variants.
 
+### Lost, stopped and failed particles
+
+A particle is lost when it reaches the boundary: signed distance `<= 0`, or
+`s >= 1`. Its loss time (`lost_times`, `loss_times` in `trace_boozer`) is the
+crossing time: the root-found event time when the orbit stops there, otherwise
+a linear interpolation between the states on either side (saved states, or the
+integration step in `trace_boozer`). It is `-1` for particles that were not
+lost, including those stopped by another of the `stopping_criteria`
+(`stopped` and `event_mask` tell them apart). An orbit with a non-finite state
+or a solver failure is `failed`, with its time in `failure_times` (`inf`
+otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
+`NaN` unless it crossed the boundary before failing. It is neither lost nor
+confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
+resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+
 ## Tracing to the wall
 
 Inside the last closed flux surface (LCFS), guiding centres move in VMEC
