@@ -12,7 +12,7 @@ from solvax import piecewise_cubic_evaluate
 
 from essos.background_species import BackgroundSpecies, coulomb_logarithm
 from essos.boozer import (AXIS_PIECES, BoozerField, BoozerTrace, _rk_step, _spline, collision_kick,
-                          guiding_center_rhs, psi0_from_vmec, trace_boozer)
+                          guiding_center_rhs, trace_boozer)
 from essos.constants import (ALPHA_PARTICLE_CHARGE as Q, ALPHA_PARTICLE_MASS as M, ELECTRON_MASS,
                              ELEMENTARY_CHARGE, EPSILON_0, FUSION_ALPHA_PARTICLE_ENERGY, PROTON_MASS)
 
@@ -27,7 +27,7 @@ def tokamak(nfp=1):
     s = np.linspace(0.005, 0.995, 50)
     bmnc = np.stack([np.full_like(s, B0), -B0 * EPS * np.sqrt(s)])
     return BoozerField.from_booz(s, bmnc, [0, 1], [0, 0], np.full_like(s, IOTA),
-                                 np.full_like(s, G), np.zeros_like(s), PSI0, nfp, angle_grid=None)
+                                 np.full_like(s, G), np.zeros_like(s), dpsi_ds=-PSI0, nfp=nfp, angle_grid=None)
 
 
 def test_radial_spline_is_the_not_a_knot_cubic():
@@ -84,10 +84,11 @@ def test_angle_table_matches_the_mode_sum():
     s = np.linspace(0.005, 0.995, 50)
     bmnc = np.stack([np.full_like(s, B0), -B0 * EPS * np.sqrt(s), 0.1 * s, 0.05 * s])
     args = (s, bmnc, [0, 1, 0, 2], [0, 0, 4, -8], np.full_like(s, IOTA), np.full_like(s, G),
-            0.1 * s, PSI0, 4)
-    table = BoozerField.from_booz(*args, bmns=0.5 * bmnc, angle_grid=(16, 16))
-    assert BoozerField.from_booz(*args).table is None  # four modes: summed directly
-    exact = BoozerField.from_booz(*args, bmns=0.5 * bmnc, angle_grid=None)
+            0.1 * s)
+    flux = dict(dpsi_ds=-PSI0, nfp=4)
+    table = BoozerField.from_booz(*args, **flux, bmns=0.5 * bmnc, angle_grid=(16, 16))
+    assert BoozerField.from_booz(*args, **flux).table is None  # four modes: summed directly
+    exact = BoozerField.from_booz(*args, **flux, bmns=0.5 * bmnc, angle_grid=None)
     assert table.table.shape[1:3] == (22, 21)
     points = np.random.default_rng(0).uniform(-7, 7, (3, 20))
     points[0] = np.abs(points[0]) / 7
@@ -102,7 +103,7 @@ def test_angle_table_preserves_radial_polynomial_across_knots():
     polynomial = lambda x: np.pi + .23*x - .31*x**2 + .071*x**3
     field = BoozerField.from_booz(
         s, polynomial(r)[None, :], [0], [0], np.full_like(s, .43),
-        np.ones_like(s), np.zeros_like(s), 1., 2, angle_grid=(16, 16))
+        np.ones_like(s), np.zeros_like(s), dpsi_ds=-1., nfp=2, angle_grid=(16, 16))
     points = np.stack([r[1:-1]-1e-11, r[1:-1]+1e-11], axis=1)
 
     def evaluate(x):
@@ -130,7 +131,7 @@ def test_angle_table_orbit_conserves_analytic_energy_across_radial_knots():
     bmns = np.stack([np.zeros_like(r), .011*r, np.zeros_like(r), .003*r**2])
     field = BoozerField.from_booz(
         s, bmnc, [0, 1, 1, 2], [0, 0, nfp, nfp], np.full_like(s, .43),
-        np.ones_like(s), np.zeros_like(s), 1., nfp, bmns=bmns, angle_grid=(64, 64))
+        np.ones_like(s), np.zeros_like(s), dpsi_ds=-1., nfp=nfp, bmns=bmns, angle_grid=(64, 64))
     mu = .23
     initial = jnp.array([.55*np.cos(.7), .55*np.sin(.7), .13, .9])
     sol = diffeqsolve(
@@ -157,9 +158,7 @@ def test_angle_table_orbit_conserves_analytic_energy_across_radial_knots():
 
 def test_vmec_flux_sign_sets_the_analytic_radial_drift():
     """For B=B0(1-eps*r*cos theta), positive ions at theta=pi/2 drift outward."""
-    import equinox as eqx
-
-    field = eqx.tree_at(lambda f: f.psi0, tokamak(), psi0_from_vmec(2 * np.pi * PSI0))
+    field = _from_tokamak_arrays(PSI0)
     r = np.sqrt(0.3)
     y = jnp.array([0.0, r, 0.0, 0.0])
     mu = V0**2 / (2 * B0)
@@ -168,6 +167,116 @@ def test_vmec_flux_sign_sets_the_analytic_radial_drift():
     expected = EPS * r * M * V0**2 / (2 * Q * PSI0)
     assert field.psi0 == pytest.approx(-PSI0)
     assert sdot == pytest.approx(expected, rel=1e-12)
+
+
+def _tokamak_arrays():
+    """The ``tokamak()`` tables as ``from_arrays`` arguments."""
+    s = jnp.linspace(0.005, 0.995, 50)
+    bmnc = jnp.stack([jnp.full_like(s, B0), -B0 * EPS * jnp.sqrt(s)])
+    return (s, bmnc, jnp.array([0, 1]), jnp.array([0, 0]), jnp.full_like(s, IOTA),
+            jnp.full_like(s, G), jnp.zeros_like(s))
+
+
+def _from_tokamak_arrays(dpsi_ds, **kwargs):
+    """``tokamak()`` through ``from_arrays`` with the signed psi' = Phi_edge / 2 pi."""
+    return BoozerField.from_arrays(*_tokamak_arrays(), dpsi_ds=dpsi_ds, nfp=1, **kwargs)
+
+
+@pytest.mark.parametrize("signgs", [-1, 1])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_from_arrays_takes_the_signed_flux_factor(sign, signgs):
+    """psi' of either sign and either handedness: same |B|, G, I; ds/dt = -m mu dB/dtheta / (q signgs psi')."""
+    field = _from_tokamak_arrays(sign * PSI0, signgs=signgs)
+    assert field.psi0 == pytest.approx(signgs * sign * PSI0)
+    r = np.sqrt(0.3)
+    point = (r, 0.7, 0.2)
+    np.testing.assert_allclose(field.modB_derivatives(*point), tokamak().modB_derivatives(*point), rtol=1e-12)
+    np.testing.assert_allclose(field.profiles(0.3), tokamak().profiles(0.3), rtol=1e-12, atol=1e-12)
+    dy = guiding_center_rhs(field, jnp.array([0.0, r, 0.0, 0.0]), V0**2 / (2 * B0), M, Q)
+    expected = -M * V0**2 / (2 * B0) * B0 * EPS * r / (Q * signgs * sign * PSI0)
+    assert 2 * r * float(dy[1]) == pytest.approx(expected, rel=1e-12)
+
+
+def test_from_arrays_rejects_a_handedness_other_than_plus_or_minus_one():
+    with pytest.raises(ValueError, match="signgs"):
+        _from_tokamak_arrays(PSI0, signgs=0)
+
+
+def test_constructors_refuse_the_old_positional_or_psi0_flux():
+    """An old call must not change the sign of the flux silently."""
+    arrays = tuple(np.asarray(a) for a in _tokamak_arrays())
+    from types import SimpleNamespace
+    booz = SimpleNamespace(s_b=arrays[0], bmnc_b=arrays[1], xm_b=arrays[2], xn_b=arrays[3], iota=arrays[4],
+                           Boozer_G=arrays[5], Boozer_I=arrays[6], nfp=1)
+    for constructor in (BoozerField.from_arrays, BoozerField.from_booz):
+        with pytest.raises(TypeError):
+            constructor(*arrays, PSI0, 1)
+        with pytest.raises(TypeError, match="psi0"):
+            constructor(*arrays, psi0=PSI0, nfp=1)
+    with pytest.raises(TypeError):
+        BoozerField.from_booz_xform(booz, PSI0)
+    with pytest.raises(TypeError, match="psi0"):
+        BoozerField.from_booz_xform(booz, psi0=PSI0)
+
+
+@pytest.mark.parametrize("s", [[0.1, 0.3, 0.3, 0.6, 0.9], [0.1, 0.6, 0.3, 0.8, 0.9], [0.0, 0.3, 0.6, 0.8, 0.9]])
+def test_from_arrays_rejects_repeated_unsorted_or_axis_knots(s):
+    s = jnp.array(s)
+    args = (s, jnp.ones((1, 5)), [0], [0], jnp.ones(5), jnp.ones(5), jnp.zeros(5))
+    with pytest.raises(Exception, match="strictly increasing"):
+        jax.block_until_ready(BoozerField.from_arrays(*args, dpsi_ds=1.0, nfp=1).b_coef)
+
+
+def test_fax_geometry_record_gives_the_first_principles_radial_drift():
+    """FAX ``circular_torus`` through ``from_arrays``; the record has no psi', so the test supplies it."""
+    pytest.importorskip("fax")
+    from fax.geometry import circular_torus
+    geo = circular_torus(epsilon_B=0.2)
+    k, theta, mu = 8, np.pi / 2, V0**2 / (2 * 2.7)
+    s, xm = float(geo.s[k]), np.asarray(geo.xm)
+    B = float(np.sum(geo.bmnc[k] * np.cos(xm * theta)))
+    dB_dtheta = float(-np.sum(xm * geo.bmnc[k] * np.sin(xm * theta)))
+    y = jnp.array([0.0, np.sqrt(s), 0.0, 0.0])
+    for dpsi_ds in (0.5, -0.5):
+        field = BoozerField.from_arrays(geo.s, geo.bmnc.T, geo.xm, geo.xn, geo.iota, geo.G, geo.I, dpsi_ds=dpsi_ds,
+                                        nfp=geo.nfp, bmns=geo.bmns.T)
+        assert float(field.modB(s, theta, 0.0)) == pytest.approx(B, rel=1e-13)
+        sdot = 2 * np.sqrt(s) * float(guiding_center_rhs(field, y, mu, M, Q)[1])
+        assert sdot == pytest.approx(-M * mu * dB_dtheta / (Q * -dpsi_ds), rel=1e-12)
+
+
+def test_from_arrays_derivatives_in_the_flux_and_a_harmonic_match_finite_differences():
+    args = _tokamak_arrays()
+    y, w = jnp.array([0.3, 0.4, 0.7, V0 / 3]), jnp.array([1.0, 2.0, 3.0, 1e-7])
+
+    def quantity(dpsi_ds, amplitude):
+        bmnc = args[1].at[1].multiply(amplitude)
+        field = BoozerField.from_arrays(args[0], bmnc, *args[2:], dpsi_ds=dpsi_ds, nfp=1)
+        return jnp.vdot(guiding_center_rhs(field, y, V0**2 / (4 * B0), M, Q), w)
+
+    gradient = jax.jit(jax.grad(quantity, argnums=(0, 1)))(PSI0, 1.0)
+    for i, h in ((0, 1e-5 * PSI0), (1, 1e-5)):
+        step = np.eye(2)[i] * h
+        fd = (quantity(PSI0 + step[0], 1.0 + step[1]) - quantity(PSI0 - step[0], 1.0 - step[1])) / (2 * h)
+        assert abs(gradient[i]) > 0
+        np.testing.assert_allclose(gradient[i], fd, rtol=1e-7)
+
+
+@pytest.mark.parametrize("surfaces", [2, 3, 8])
+def test_traced_spline_matches_the_host_spline(surfaces):
+    from scipy.interpolate import CubicSpline
+    s = jnp.linspace(0.02, 0.98, surfaces)
+    y = jnp.stack((jnp.exp(s), jnp.sin(3 * s), s**3), axis=1)
+    expected = CubicSpline(np.asarray(s), np.asarray(y), axis=0).c
+    np.testing.assert_allclose(_spline(s, y)[1], expected, atol=2e-12, rtol=2e-11)
+
+
+@pytest.mark.parametrize("position", [1, 3, 4, 5, 6])
+def test_from_arrays_rejects_misaligned_tables(position):
+    args = list(_tokamak_arrays())
+    args[position] = jnp.ones(3)
+    with pytest.raises(ValueError, match="shape"):
+        BoozerField.from_arrays(*args, dpsi_ds=PSI0, nfp=1)
 
 
 @pytest.mark.parametrize("method", ["rk4", "dopri8", "dopri5", "adaptive", "adaptive8"])
@@ -292,7 +401,7 @@ def test_repeated_traces_use_current_field_coefficients():
     stronger_ripple = BoozerField.from_booz(
         s, np.stack([np.full_like(s, B0), -2 * B0 * EPS * np.sqrt(s)]),
         [0, 1], [0, 0], np.full_like(s, IOTA), np.full_like(s, G),
-        np.zeros_like(s), PSI0, 1)
+        np.zeros_like(s), dpsi_ds=-PSI0, nfp=1)
     args = (jnp.full(4, 0.3), jnp.linspace(0, 3, 4),
             jnp.zeros(4), jnp.linspace(-0.6, 0.6, 4))
     kwargs = dict(speed=V0, mass=M, charge=Q, tmax=1e-5, timestep=1e-7, n_save=3)
@@ -423,7 +532,7 @@ def test_paired_runs_share_their_collisional_noise():
     s = np.linspace(0.005, 0.995, 50)
     wave = BoozerField.from_booz(s, np.stack([np.full_like(s, B0), -B0 * EPS * np.sqrt(s), 1e-3 * B0 * s]),
                                  [0, 1, 1], [0, 0, 20], np.full_like(s, IOTA), np.full_like(s, G),
-                                 np.zeros_like(s), PSI0, 1, angle_grid=None)
+                                 np.zeros_like(s), dpsi_ds=-PSI0, nfp=1, angle_grid=None)
     births = (np.full(n, 0.3), np.linspace(0, 6, n), np.zeros(n), np.linspace(-0.9, 0.9, n))
     kwargs = dict(speed=V0, mass=M, charge=Q, tmax=2e-4, timestep=2e-7, n_save=3, method="adaptive8",
                   species=electron_background(), devices=jax.devices()[:1], progress=False)
@@ -438,7 +547,7 @@ def uniform_field():
     """|B| = B0 everywhere: no drift and no mirror force, so the pitch changes only by collisions."""
     s = np.linspace(0.005, 0.995, 50)
     return BoozerField.from_booz(s, np.full((1, s.size), B0), [0], [0], np.full_like(s, IOTA), np.full_like(s, G),
-                                 np.zeros_like(s), PSI0, 1, angle_grid=None)
+                                 np.zeros_like(s), dpsi_ds=-PSI0, nfp=1, angle_grid=None)
 
 
 @pytest.mark.parametrize("method", ["rk4", "adaptive8"])
@@ -627,13 +736,14 @@ def test_sine_spectrum_derivatives_cutoff_and_axis():
     cos = np.stack([np.full_like(s, B0), np.zeros_like(s), np.zeros_like(s)])
     sine = np.stack([np.zeros_like(s), 0.2 * np.sqrt(s), np.full_like(s, 0.1)])
     args = (s, cos, [0, 1, 0], [0, 3, 2], np.full_like(s, IOTA),
-            np.full_like(s, G), np.zeros_like(s), PSI0, 3)
-    field = BoozerField.from_booz(*args, bmns=sine, mode_tolerance=1e-4, angle_grid=None)
+            np.full_like(s, G), np.zeros_like(s))
+    flux = dict(dpsi_ds=-PSI0, nfp=3)
+    field = BoozerField.from_booz(*args, **flux, bmns=sine, mode_tolerance=1e-4, angle_grid=None)
     assert field.xm.size == 3  # Retain sine-only modes.
     from types import SimpleNamespace
     booz = SimpleNamespace(s_b=s, bmnc_b=cos, bmns_b=sine, xm_b=args[2], xn_b=args[3],
                            iota=args[4], Boozer_G=args[5], Boozer_I=args[6], nfp=3, asym=True)
-    converted = BoozerField.from_booz_xform(booz, PSI0, angle_grid=None)
+    converted = BoozerField.from_booz_xform(booz, dpsi_ds=-PSI0, angle_grid=None)
     np.testing.assert_array_equal(converted.modB_derivatives(0.4, 0.7, 0.2),
                                   field.modB_derivatives(0.4, 0.7, 0.2))
     for r in (0.0, 0.4):
@@ -644,14 +754,14 @@ def test_sine_spectrum_derivatives_cutoff_and_axis():
                     -0.6*r*np.cos(angle) - 0.2*np.cos(2*zeta))
         np.testing.assert_allclose(field.modB_derivatives(r, theta, zeta), expected, atol=1e-12)
     assert np.isfinite(guiding_center_rhs(field, jnp.array([0., 0., 0.2, V0/2]), 1., M, Q)).all()
-    symmetric = BoozerField.from_booz(*args)
-    zero_sine = BoozerField.from_booz(*args, bmns=np.zeros_like(sine))
+    symmetric = BoozerField.from_booz(*args, **flux)
+    zero_sine = BoozerField.from_booz(*args, **flux, bmns=np.zeros_like(sine))
     assert zero_sine.sine_coef is None
     np.testing.assert_array_equal(symmetric.modB_derivatives(0.4, 0.7, 0.2),
                                   zero_sine.modB_derivatives(0.4, 0.7, 0.2))
     for invalid in (sine[:, :-1], np.full_like(sine, np.nan)):
         with pytest.raises(ValueError, match="bmns"):
-            BoozerField.from_booz(*args, bmns=invalid)
+            BoozerField.from_booz(*args, **flux, bmns=invalid)
 
 
 def test_sine_orbits_match_rotated_cosine_field():
@@ -659,7 +769,7 @@ def test_sine_orbits_match_rotated_cosine_field():
     bmnc = np.stack([np.full_like(s, B0), -B0*EPS*np.sqrt(s)*np.cos(shift)])
     bmns = np.stack([np.zeros_like(s), -B0*EPS*np.sqrt(s)*np.sin(shift)])
     field = BoozerField.from_booz(s, bmnc, [0, 1], [0, 0], np.full_like(s, IOTA),
-                                 np.full_like(s, G), np.zeros_like(s), PSI0, 1, bmns=bmns, angle_grid=None)
+                                 np.full_like(s, G), np.zeros_like(s), dpsi_ds=-PSI0, nfp=1, bmns=bmns, angle_grid=None)
     theta, pitch = np.linspace(0, 6, 8), np.linspace(-0.9, 0.9, 8)
     kwargs = dict(speed=V0, mass=M, charge=Q, tmax=2e-5, timestep=2e-8, n_save=7)
     reference = trace_boozer(tokamak(), np.full(8, 0.3), theta, np.zeros(8), pitch, **kwargs)
@@ -712,7 +822,7 @@ def _bundled_wout_field():
     keep = (v["xm_nyq"] <= 6) & (np.abs(v["xn_nyq"]) <= 6 * v["nfp"])
     return BoozerField.from_booz(s, v["bmnc"][1:, keep].T, v["xm_nyq"][keep], v["xn_nyq"][keep],
                                  v["iotas"][1:], v["bvco"][1:], v["buco"][1:],
-                                 psi0_from_vmec(v["phi"][-1]), int(v["nfp"]))
+                                 dpsi_ds=float(v["phi"][-1]) / (2 * np.pi), nfp=int(v["nfp"]))
 
 
 def test_unrun_booz_xform_takes_the_batched_pass_and_matches_the_host_run():
@@ -727,12 +837,39 @@ def test_unrun_booz_xform_takes_the_batched_pass_and_matches_the_host_run():
         booz = Booz_xform(verbose=0, mboz=8, nboz=8)
         booz.read_wout(str(wout), flux=False)
         run(booz)
-        fields.append(BoozerField.from_booz_xform(booz, PSI0, angle_grid=None))
+        fields.append(BoozerField.from_booz_xform(booz, dpsi_ds=-PSI0, angle_grid=None))
     host, batched = fields
     assert batched.xm.shape == host.xm.shape and np.array_equal(batched.xn, host.xn)
     for point in ((0.3, 0.7, 0.2), (0.9, 2.0, 1.1)):
         np.testing.assert_allclose(batched.modB_derivatives(*point), host.modB_derivatives(*point), rtol=1e-9, atol=1e-10)
     np.testing.assert_allclose(batched.profiles(0.5)[0], host.profiles(0.5)[0], rtol=1e-12)
+
+
+def test_from_arrays_equals_the_field_from_the_wout_file():
+    """The QA reactor wout through ``from_booz_xform`` and through ``from_arrays`` on the same tables."""
+    pytest.importorskip("booz_xform_jax")
+    from pathlib import Path
+    from booz_xform_jax import Booz_xform
+    from netCDF4 import Dataset
+
+    wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    with Dataset(wout) as d:
+        phi_edge = float(d.variables["phi"][-1])
+    booz = Booz_xform(verbose=0, mboz=8, nboz=8)
+    booz.read_wout(str(wout), flux=False)
+    booz.run()
+    host = BoozerField.from_booz_xform(booz, dpsi_ds=phi_edge / (2 * np.pi), mode_tolerance=0.0, angle_grid=None)
+    live = BoozerField.from_arrays(booz.s_b, booz.bmnc_b, booz.xm_b, booz.xn_b, booz.iota, booz.Boozer_G,
+                                   booz.Boozer_I, dpsi_ds=phi_edge / (2 * np.pi), nfp=int(booz.nfp))
+    assert live.psi0 == host.psi0
+    r1 = float(host.r_knots[AXIS_PIECES])
+    for point in ((0.3, 0.7, 0.2), (0.9, 2.0, 1.1), (0.05, 4.0, 0.4), (0.5 * r1, 1.0, 0.3), (0.0, 2.5, 0.7)):
+        np.testing.assert_allclose(live.modB_derivatives(*point), host.modB_derivatives(*point),
+                                   rtol=1e-11, atol=1e-11)
+        y = jnp.array([point[0] * np.cos(point[1]), point[0] * np.sin(point[1]), point[2], V0 / 2])
+        np.testing.assert_allclose(guiding_center_rhs(live, y, V0**2 / (4 * 5.0), M, Q),
+                                   guiding_center_rhs(host, y, V0**2 / (4 * 5.0), M, Q), rtol=1e-10)
+    np.testing.assert_allclose(live.profiles(0.5), host.profiles(0.5), rtol=1e-11, atol=1e-11)
 
 
 def test_unrun_booz_xform_takes_the_magnetic_only_pass(monkeypatch):
@@ -759,9 +896,9 @@ def test_unrun_booz_xform_takes_the_magnetic_only_pass(monkeypatch):
     for booz in (batched, host):
         booz.read_wout(str(wout), flux=False)
     host.run()
-    magnetic = BoozerField.from_booz_xform(batched, PSI0, angle_grid=None)
+    magnetic = BoozerField.from_booz_xform(batched, dpsi_ds=-PSI0, angle_grid=None)
     assert calls == [{"magnetic_only": True}]
-    reference = BoozerField.from_booz_xform(host, PSI0, angle_grid=None)
+    reference = BoozerField.from_booz_xform(host, dpsi_ds=-PSI0, angle_grid=None)
     # The passes contract modes in a different order (harmonics agree to ~10 ulp of |B|); d|B|/dr of the spline amplifies that.
     for point in ((0.3, 0.7, 0.2), (0.9, 2.0, 1.1)):
         np.testing.assert_allclose(magnetic.modB_derivatives(*point), reference.modB_derivatives(*point), rtol=1e-12, atol=1e-12)
@@ -825,7 +962,7 @@ def _analytic_axis_field(angle_grid=None):
     r = np.sqrt(s)
     bmnc = np.stack([5 + 0.02 * s, 0.3 * r, 0.1 * s, 0.05 * r**3])
     return BoozerField.from_booz(s, bmnc, [0, 1, 2, 3], [0, 0, 2, 0], np.full_like(s, IOTA), np.full_like(s, G),
-                                 np.zeros_like(s), PSI0, 1, angle_grid=angle_grid)
+                                 np.zeros_like(s), dpsi_ds=-PSI0, nfp=1, angle_grid=angle_grid)
 
 
 def test_axis_patch_reproduces_an_analytic_field_inside_the_first_surface():
@@ -851,8 +988,8 @@ def _qa_boozer_field():
     booz = booz_xform_jax.Booz_xform(verbose=0, mboz=32, nboz=32)
     booz.read_wout(str(wout), flux=False)
     with Dataset(wout) as d:
-        psi0 = psi0_from_vmec(d.variables["phi"][-1])
-    return BoozerField.from_booz_xform(booz, psi0)
+        dpsi_ds = float(d.variables["phi"][-1]) / (2 * np.pi)
+    return BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds)
 
 
 def _velocity_jump(field, r):
