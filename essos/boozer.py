@@ -1,7 +1,13 @@
 """Fixed-step K=0 Boozer guiding-centre tracing (White, 2014).
 
 Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
-sqrt(s) for axis regularity; interpolate iota, G and I in s. Explicit RK runs in
+sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
+surface r1 each harmonic is two cubic pieces that join the spline at r1 in
+value, slope and curvature and start at the axis value and slope of
+x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
+an analytic |B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so |B| is C1 there; the angle
+table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
 slowing down and energy diffusion (Boozer & Kuo-Petravic, 1981).
@@ -85,11 +91,11 @@ class BoozerField(eqx.Module):
         bmnc, xm, xn = bmnc[keep], xm[keep], np.asarray(xn, int)[keep]
         r = np.sqrt(s)
         scaled = np.where(xm[:, None] > 0, bmnc / r, bmnc)
-        r_knots, b_coef = _spline(r, scaled.T)
+        r_knots, b_coef = _axis_pieces(*_spline(r, scaled.T), xm)
         sine_coef = None
         if sine is not None and np.any(sine[keep]):
             scaled_sine = np.where(xm[:, None] > 0, sine[keep] / r, sine[keep])
-            _, sine_coef = _spline(r, scaled_sine.T)
+            _, sine_coef = _axis_pieces(*_spline(r, scaled_sine.T), xm)
         table = None
         if (angle_grid is not None and np.all(xn % int(nfp) == 0)
                 and (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
@@ -158,6 +164,36 @@ class BoozerField(eqx.Module):
 
     def modB(self, s, theta, zeta):
         return self.modB_derivatives(jnp.sqrt(s), theta, zeta)[0]
+
+
+AXIS_PIECES = 2  # cubic pieces on [0, r1]
+# Cubics on [0, 1/2] and [1/2, 1], highest power first, from the axis value and slope and the value, slope and
+# half curvature at 1; rows: axis conditions, C2 joint at 1/2, conditions at 1.
+_AXIS_PIECE_MAP = np.linalg.solve(np.array(
+    [[0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0],
+     [1 / 8, 1 / 4, 1 / 2, 1, 0, 0, 0, -1], [3 / 4, 1, 1, 0, 0, 0, -1, 0], [3 / 2, 1, 0, 0, 0, -1, 0, 0],
+     [0, 0, 0, 0, 1 / 8, 1 / 4, 1 / 2, 1], [0, 0, 0, 0, 3 / 4, 1, 1, 0], [0, 0, 0, 0, 3 / 2, 1, 0, 0]]),
+    np.eye(8)[:, [0, 1, 5, 6, 7]])
+
+
+def _axis_pieces(knots, coef, xm):
+    """Prepend to a radial spline two cubic pieces on ``[0, r1]`` that start at the axis value and slope of
+    x^m (C0 + C1 x^2 + C2 x^4), x = r / r1, and join the spline at r1 in value, slope and curvature.
+
+    ``coef`` is ``(4, pieces, modes)``, highest power first, of each harmonic divided by r for m > 0; the C_k match
+    it at r1 in value, r1 d/dr and r1^2 d^2/dr^2. At the axis m = 0 has no slope and m >= 2 no value.
+    """
+    r1, (a, da, d2a) = knots[0], (coef[3, 0], coef[2, 0], 2 * coef[1, 0])
+    has_m = xm > 0
+    target = jnp.stack([jnp.where(has_m, r1 * a, a), r1 * jnp.where(has_m, a + r1 * da, da),
+                        r1**2 * jnp.where(has_m, 2 * da + r1 * d2a, d2a)], -1)
+    e = xm[:, None] + 2 * np.arange(3)  # exponents of x; rows: value, first, second derivative at x = 1
+    c0 = jnp.linalg.solve(np.stack([np.ones_like(e), e, e * (e - 1)], 1).astype(float), target[..., None])[:, 0, 0]
+    # In units of r1: B_0 or B_1 / r on the axis, slope of B_2 / r there, and the spline's value, slope, curvature / 2.
+    ends = jnp.stack([jnp.where(xm == 0, c0, jnp.where(xm == 1, c0 / r1, 0.0)), jnp.where(xm == 2, c0 / r1, 0.0),
+                      a, r1 * da, r1**2 * d2a / 2])
+    pieces = (_AXIS_PIECE_MAP @ ends).reshape(2, 4, -1) / r1**np.arange(3, -1, -1)[:, None]
+    return jnp.concatenate([r1 * jnp.array([0.0, 0.5]), knots]), jnp.concatenate([pieces.swapaxes(0, 1), coef], 1)
 
 
 DEGREE = 5  # angular B-spline degree: cubic (C2) breaks Dopri8's order at the cell edges
@@ -230,10 +266,12 @@ def _table_derivatives(knots, table, nfp, r, theta, zeta):
 def _chart(y):
     u, w = y[0], y[1]
     s = u * u + w * w
-    r = jnp.sqrt(s)
-    safe = jnp.where(r > 0, r, 1.0)
-    cos_t, sin_t = jnp.where(r > 0, u / safe, 1.0), jnp.where(r > 0, w / safe, 0.0)
-    return s, r, jnp.arctan2(w, u), cos_t, sin_t, safe
+    # sqrt and arctan2 have no derivative at the origin: their forward-mode tangents there were NaN.
+    off = s > 0
+    safe = jnp.sqrt(jnp.where(off, s, 1.0))
+    r = jnp.where(off, safe, 0.0)
+    cos_t, sin_t = jnp.where(off, u / safe, 1.0), jnp.where(off, w / safe, 0.0)
+    return s, r, jnp.arctan2(jnp.where(off, w, 0.0), jnp.where(off, u, 1.0)), cos_t, sin_t, safe
 
 
 def guiding_center_rhs(field, y, mu, mass, charge):
