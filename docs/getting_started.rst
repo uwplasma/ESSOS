@@ -88,3 +88,15 @@ comparison:
 
 .. image:: _static/vmec_tracing_memory.png
    :alt: Peak resident memory against saved points per orbit, before and after.
+
+Neutral collisions, electric potentials and time-modulated fields
+-----------------------------------------------------------------
+
+``BackgroundSpecies`` accepts neutral gases wherever ``charge_array == 0`` via
+``cross_sections`` (``"Ar"``, ``"H"``, ``"H2"``, ``"He"``, a constant cross
+section in ``m^2``, or ``(energy_eV, sigma_m2)`` tables splined with SOLVAX).
+``essos.electric_field.ElectricField`` builds differentiable Cartesian or
+coordinate electric fields from either ``potential`` or ``field``, and
+``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` with
+optional Faraday induction ``inductive=True`` across guiding-centre and
+full-orbit models.

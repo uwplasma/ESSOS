@@ -25,10 +25,11 @@ pip install essos
   near-axis field, particle confinement, or a finite-beta boundary (VMEX, or
   the plasma field from [virtual_casing_jax](https://github.com/uwplasma/virtual_casing_jax)
   in [`optimize_coils_virtual_casing.py`](examples/coil_optimization/optimize_coils_virtual_casing.py)).
-- **Particle tracing.** Guiding-centre and full-orbit (Boris) models, with
-  Monte Carlo collisions on background species with density and temperature
-  profiles (NRL Coulomb logarithm per species pair), electric fields and
-  alpha-loss diagnostics.
+- **Particle tracing.** Guiding-centre and full-orbit (Boris and adaptive) models,
+  with Monte Carlo collisions on charged (NRL Coulomb logarithm per species pair)
+  and neutral (`"Ar"`, `"H"`, `"H2"`, `"He"`, constant, or tabulated cross sections
+  splined via [SOLVAX](https://github.com/uwplasma/SOLVAX)) background species,
+  differentiable `ElectricField` potentials or vectors, and alpha-loss diagnostics.
 - **Boozer-coordinate tracing.** Guiding-centre diagnostics from the Boozer
   `|B|` spectrum and flux functions `iota`, `G` and `I`, with fixed-step
   (RK4, Dopri5, Dopri8) or adaptive Dormand-Prince stepping and optional collisions.
@@ -36,7 +37,8 @@ pip install essos
   Poincare sections.
 - **Fields.** Biot-Savart from coils, VMEC equilibria (stellarator-symmetric or
   not, analytic derivatives, optional `mode_tolerance` truncation), near-axis
-  expansions, and `CombinedField` to trace a sum of fields as one.
+  expansions, `CombinedField`, and `TimeDependentField` (waveform-modulated fields
+  with optional Faraday induction `-dA/dt`).
 - **Interpolated fields.** `InterpolatedField(source, R=..., Z=..., nr, nz, nphi, nfp)`
   tabulates any Cartesian field (coils, dipoles, MGRID, combined) on a
   cylindrical grid and evaluates `B`, `dB/dX` and guiding-centre terms from a
@@ -166,6 +168,38 @@ otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
 `NaN` unless it crossed the boundary before failing. It is neither lost nor
 confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
 resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+
+## Partially ionized plasmas and Cartesian electric fields
+
+Species with `charge_array == 0` model neutral gases (`"Ar"`, `"H"`, `"H2"`,
+`"He"`, a scalar cross section in $\text{m}^2$, or `(energy_eV, sigma_m2)` tables
+interpolated with `solvax.cubic_spline`), preserving Maxwellian detailed balance,
+Townsend mobility, and Wannier drift heating alongside charged-species Coulomb
+scattering. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
+`E(x)` across guiding-centre, adaptive full-orbit, synchronized Boris, and
+collisional full-orbit solvers, while `TimeDependentField` modulates one or more
+fields in time (optionally adding inductive `-dA/dt`).
+
+![Neutral Argon cross section and ion mobility saturation](docs/readme_neutral_collisions.png)
+
+```python
+from essos.background_species import BackgroundSpecies
+from essos.electric_field import ElectricField
+from essos.fields import TimeDependentField
+
+species = BackgroundSpecies(
+    3, jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948, 39.948]),
+    jnp.array([-1.0, 1.0, 0.0]), jnp.array([2e18, 2e18, 4e22]),
+    jnp.array([2.0, 0.5, 0.1]), cross_sections=[None, None, "Ar"],
+)
+field = TimeDependentField([base_field], lambda t: jnp.array([1.0 + 0.2 * jnp.sin(2 * jnp.pi * 2e6 * t)]))
+efield = ElectricField(potential=lambda x, ez: -ez * x[2], params=4000.0)
+tracing = Tracing(field=field, electric_field=efield, particles=particles,
+                  species=species, model="FullOrbitCollisions", maxtime=4e-7, timestep=4e-9)
+```
+
+See [`trace_particles_neutral_argon_efield.py`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.py)
+and regenerate the figure with `python docs/make_readme_figures.py neutral`.
 
 ## Tracing to the wall
 
