@@ -388,6 +388,9 @@ def test_levelset_stopping_criterion_stops_and_fills_field_line():
     assert jnp.isfinite(tracing.trajectories).all()
     assert jnp.max(tracing.trajectories[0, :, 0]) <= 1.7 + 1e-8
     assert jnp.allclose(tracing.trajectories[0, -1], tracing.trajectories[0, -2])
+    raw_trajectories, event_mask = tracing.trace()
+    assert raw_trajectories.shape == tracing.trajectories.shape
+    np.testing.assert_array_equal(event_mask, tracing.event_mask)
 
 
 def test_poincare_plot_unwraps_toroidal_crossings_and_accepts_line_colors():
@@ -1345,9 +1348,11 @@ def test_vmec_non_finite_steps_are_reported():
     assert failed.any() and jnp.all(tracing.status[failed] == 4)
     assert jnp.all(tracing.failure_times[failed] >= tracing.lcfs_times[failed])
     assert jnp.isinf(tracing.failure_times[~failed]).all()
-    # a failed orbit is neither lost nor confined: the aggregates say so instead of counting it
+    # a failed orbit is neither lost nor confined: fractions are over the orbits resolved at each time
     assert tracing.total_particles_unresolved == failed.sum() and jnp.isnan(tracing.lost_times[failed]).all()
-    assert jnp.isnan(tracing.loss_fractions).all() and jnp.isnan(tracing.total_particles_lost)
+    resolved = len(failed) - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0)
+    lost = (tracing.lost_times[:, None] >= 0) & (tracing.lost_times[:, None] <= tracing.times)
+    assert jnp.allclose(tracing.loss_fractions, jnp.sum(lost, axis=0) / resolved, equal_nan=True)
 
 
 def test_vmec_wall_already_crossed_at_the_exit_point_is_a_hit_at_the_exit_time():
@@ -1537,12 +1542,35 @@ def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
     coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = Particles([[1.05, 0., 0.]], [.5])
-    monkeypatch.setattr(Tracing, "trace", lambda self: jnp.zeros((1, 2, 5)))  # only the setup is tested
+    monkeypatch.setattr(Tracing, "_trace", lambda self: (
+        jnp.zeros((1, 2, 5)), jnp.array([False]), self.times[-1:],
+        jnp.zeros((1, 5)), jnp.array([False]),
+    ))  # only the setup is tested
     trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles,
                     maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
     B = BiotSavart(coils).AbsB(particles.initial_xyz[0])
     mu = particles.initial_vperpendicular[0]**2 / (2 * B * SPEED_OF_LIGHT**2)
     np.testing.assert_allclose(trace.initial_conditions[0, 4], mu, rtol=1e-6)
+
+
+def test_collision_losses_between_saves_report_the_crossing_state():
+    """Saves after a stop are infinite; the energy and position of a loss are those of the root-found crossing."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
+    species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
+    particles = Particles([[1.05, 0., 0.], [1.05, 0., 0.]], [.9, -.9])
+
+    class Slab:  # |y| < 0.02
+        def evaluate_xyz(self, xyz):
+            return 0.02 - jnp.abs(xyz[1])
+
+    trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles, maxtime=4e-9,
+                    timestep=1e-10, times_to_trace=2, species=species, progress=False,
+                    condition=lambda t, y, args, **kwargs: Slab().evaluate_xyz(y[:3]))
+    fractions, count, times, energies, positions = trace.loss_fraction(Slab())
+    assert int(count) == 2 and jnp.all((times > 0) & (times < trace.times[1]))
+    np.testing.assert_allclose(jnp.abs(positions[:, 1]), 0.02, atol=1e-9)
+    np.testing.assert_allclose(energies, particles.energy, rtol=1e-2)  # 1 keV background, a few ns
 
 
 def test_loss_fraction_of_analytic_gyro_orbits():
@@ -1556,6 +1584,7 @@ def test_loss_fraction_of_analytic_gyro_orbits():
         (jnp.cos(times), jnp.sin(times), 0.0 * times), axis=-1)
     tracing = Tracing.__new__(Tracing)
     tracing.times, tracing.trajectories, tracing.model = times, xyz, "Lorentz"
+    tracing.failed, tracing.failure_times = jnp.zeros(4, bool), jnp.full(4, jnp.inf)
 
     fractions, n_lost, lost_times = tracing.loss_fraction(Sphere())
     # d=0.85 only reaches 0.95 < 1 and stays confined; d=1.5 starts outside
@@ -1626,3 +1655,91 @@ def test_implicit_solver_guiding_center_trace():
                       timestep=5e-8, times_to_trace=2, atol=1e-4, rtol=1e-4, solver=diffrax.Kvaerno5())
     assert tracing.trajectories.shape == (1, 2, 4)
     assert jnp.isfinite(tracing.trajectories).all()
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_loss_fraction_counts_particles_stopped_at_the_boundary(boundary):
+    # Unit-speed lines along x from x0 reach the wall x = 1.5 at t = 1.5 - x0: two of five before t = 1.
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return 1.5 - xyz[0]
+
+    tracing = Tracing(
+        field=MockField(), model="FieldLineAdaptative",
+        initial_conditions=jnp.array([[x0, 0.0, 0.0] for x0 in (0.0, 0.2, 0.4, 0.67, 0.93)]),
+        maxtime=1.0, timestep=0.01, times_to_trace=11,
+        stopping_criteria=LevelsetStoppingCriterion(Plane()))
+    fractions, lost, times = tracing.loss_fraction(Plane() if boundary else None, r_max=1.5)
+    assert tracing.boundary_hits.tolist() == [False, False, False, True, True]
+    assert float(fractions[-1]) == pytest.approx(0.4) and float(lost) == pytest.approx(2.0)
+    assert float(fractions[-1]) == pytest.approx(float(jnp.mean(tracing.boundary_hits)))
+    # The loss time is the crossing, not the next save at 0.9 and 0.6, and it differentiates.
+    assert times.tolist() == pytest.approx([-1, -1, -1, 0.83, 0.57], abs=1e-9)
+    if boundary:
+        lost_time = lambda x0: Tracing(
+            field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.array([[x0, 0., 0.]]),
+            maxtime=1.0, timestep=0.01, times_to_trace=11, stopping_criteria=LevelsetStoppingCriterion(Plane()),
+        ).loss_fraction(Plane())[2][0]
+        assert float(jax.grad(lost_time)(0.93)) == pytest.approx(-1.0)
+
+
+def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return 1.5 - xyz[0]
+
+    class FailingField(MockField):
+        def B_contravariant(self, point):
+            speed = jnp.where((point[2] > 0.5) & (point[0] > 0.25), jnp.nan, 1.0)
+            return jnp.array([speed, 0., 0.])
+
+    plane = Plane()
+    criteria = (
+        LevelsetStoppingCriterion(plane),
+        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t >= 0.2),
+    )
+
+    @jax.jit
+    def trace(starts):
+        tracing = Tracing(
+            field=FailingField(), model="FieldLineAdaptative", initial_conditions=starts,
+            maxtime=1., timestep=0.01, times_to_trace=11, stopping_criteria=criteria,
+            max_steps=80,
+        )
+        return (*tracing.loss_fraction(plane), tracing.stopped, tracing.failed,
+                tracing.total_particles_unresolved, tracing.failure_times)
+
+    fractions, count, times, stopped, failed, unresolved, failure_times = trace(jnp.array([
+        [0.93, 0., 0.],  # physical wall
+        [0.93, 1., 0.],  # user stop before reaching the same wall
+        [0., 0., 1.],    # non-finite integration
+        [0., 0., 0.],    # completed without crossing
+    ]))
+    assert stopped.tolist() == [True, True, False, False]
+    assert failed.tolist() == [False, False, True, False]
+    assert int(unresolved) == 1
+    assert 0. < failure_times[2] < 1.
+    assert np.isinf(np.asarray(failure_times)[[0, 1, 3]]).all()
+    np.testing.assert_allclose(times, [0.57, -1., np.nan, -1.], equal_nan=True)
+    # The failed orbit leaves the count of resolved orbits at its failure time.
+    assert float(count) == 1. and float(fractions[-1]) == pytest.approx(1 / 3) and float(fractions[0]) == 0.
+
+
+def test_loss_fraction_of_boris_wall_uses_event_state():
+    period = 2 * np.pi * 1.6726e-27 / 1.602e-19
+    ceiling = 0.5 * 2.0e5 * 100 * period
+
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return ceiling - xyz[2]
+
+    plane = Plane()
+    tracing, *_ = _boris(
+        maxtime=100 * period, timestep=period / 40, times_to_trace=21,
+        stopping_criteria=LevelsetStoppingCriterion(plane),
+    )
+    assert float(tracing.trajectories[0, -1, 2]) < ceiling
+    assert bool(tracing.stopped[0]) and not bool(tracing.failed[0])
+    fractions, count, times = tracing.loss_fraction(plane)
+    assert float(fractions[-1]) == float(count) == 1.
+    assert float(times[0]) > 0.
