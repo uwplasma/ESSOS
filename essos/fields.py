@@ -9,9 +9,110 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
 from essos.plot import fix_matplotlib_3d
 from essos.util import newton
+
+_SHARD_MAP = getattr(jax, "shard_map", None)
+if _SHARD_MAP is None:  # pragma: no cover - older JAX fallback
+    from jax.experimental.shard_map import shard_map as _SHARD_MAP
+
+
+def _in_mapped_axes() -> bool:
+    try:
+        lax.axis_index("_essos_probe_nonexistent")
+    except NameError as exc:
+        return "in scope" in str(exc) or "available" in str(exc)
+    except Exception:  # pragma: no cover
+        return False
+    return False  # pragma: no cover
+
+
+def _biot_savart_point(point, gamma, gamma_dash, currents, coil_chunk: int = 8):
+    """Memory-bounded Biot-Savart field at one point via checkpointed coil scan."""
+    n_coils, n_seg = gamma.shape[0], gamma.shape[1]
+    chunk = min(int(coil_chunk), n_coils)
+    pad = (-n_coils) % chunk
+    if pad:
+        gamma = jnp.concatenate((gamma, jnp.repeat(gamma[-1:], pad, axis=0)), axis=0)
+        gamma_dash = jnp.concatenate((gamma_dash, jnp.repeat(gamma_dash[-1:], pad, axis=0)), axis=0)
+        currents = jnp.concatenate((currents, jnp.zeros((pad,), dtype=currents.dtype)), axis=0)
+    g_chunks = gamma.reshape((-1, chunk, n_seg, 3))
+    gd_chunks = gamma_dash.reshape((-1, chunk, n_seg, 3))
+    i_chunks = currents.reshape((-1, chunk))
+    x = jnp.asarray(point)
+
+    @partial(jax.checkpoint, prevent_cse=False)
+    def step(acc, xs):
+        g, gd, cur = xs
+        dif = x - g
+        r2 = jnp.sum(dif * dif, axis=-1, keepdims=True)
+        w = cur[:, None, None] * lax.rsqrt(r2) ** 3
+        return acc + jnp.sum(w * jnp.cross(gd, dif), axis=(0, 1)), None
+
+    init = jnp.zeros((3,), dtype=jnp.result_type(x, gamma, currents)) + jnp.sum(x[:1] * 0.0)
+    if g_chunks.shape[0] == 1:
+        total, _ = step(init, (g_chunks[0], gd_chunks[0], i_chunks[0]))
+    else:
+        total, _ = lax.scan(step, init, (g_chunks, gd_chunks, i_chunks))
+    return total * (1e-7 / n_seg)
+
+
+def _biot_savart_batch(points, gamma, gamma_dash, currents, *, chunk_size: int = 256, coil_chunk: int = 8):
+    """Batched, checkpointed, multi-device Biot-Savart evaluation on ``(..., 3)`` points."""
+    pts = jnp.asarray(points)
+    orig_shape = pts.shape
+    flat = pts.reshape((-1, 3))
+    n_pts = flat.shape[0]
+    chunk = min(max(int(chunk_size), 1), max(n_pts, 1))
+    pad = (-n_pts) % chunk
+    if pad:
+        flat = jnp.concatenate((flat, jnp.repeat(flat[-1:], pad, axis=0)), axis=0)
+    pt_chunks = flat.reshape((-1, chunk, 3))
+    n_chunks = pt_chunks.shape[0]
+
+    @partial(jax.checkpoint, prevent_cse=False)
+    def eval_chunk(g, gd, cur, x_chunk):
+        return vmap(lambda p: _biot_savart_point(p, g, gd, cur, coil_chunk=coil_chunk))(x_chunk)
+
+    devices = jax.devices()
+    n_dev = len(devices)
+    use_shard = (
+        n_dev > 1
+        and n_chunks >= n_dev
+        and jax.config.jax_default_device is None
+        and not _in_mapped_axes()
+    )
+    if use_shard:
+        dev_pad = (-n_chunks) % n_dev
+        if dev_pad:
+            pt_chunks = jnp.concatenate(
+                (pt_chunks, jnp.repeat(pt_chunks[-1:], dev_pad, axis=0)), axis=0
+            )
+        mesh = Mesh(np.asarray(devices, dtype=object), ("targets",))
+        rep = NamedSharding(mesh, P())
+        g_rep = lax.with_sharding_constraint(gamma, rep)
+        gd_rep = lax.with_sharding_constraint(gamma_dash, rep)
+        cur_rep = lax.with_sharding_constraint(currents, rep)
+        pt_chunks = lax.with_sharding_constraint(pt_chunks, rep)
+
+        def local_fn(g, gd, cur, loc_chunks):
+            return lax.map(lambda c: eval_chunk(g, gd, cur, c), loc_chunks)
+
+        outs = _SHARD_MAP(
+            local_fn,
+            mesh=mesh,
+            in_specs=(P(), P(), P(), P("targets")),
+            out_specs=P("targets"),
+        )(g_rep, gd_rep, cur_rep, pt_chunks)
+        outs = lax.with_sharding_constraint(outs, rep)
+        if dev_pad:
+            outs = outs[:n_chunks]
+    else:
+        outs = lax.map(lambda c: eval_chunk(gamma, gamma_dash, currents, c), pt_chunks)
+
+    return outs.reshape((-1, 3))[:n_pts].reshape(orig_shape)
 
 def evaluate(field, points, quantity="B"):
     """Evaluate a single-point field method on an array of points.
@@ -163,10 +264,19 @@ class BiotSavart(MagneticField):
 
     @jit
     def B(self, points):
-        dif_R = (jnp.array(points) - self.coils.gamma).T
-        dB = jnp.cross(self.coils.gamma_dash.T, dif_R, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif_R, axis=0)**3
-        dB_sum = jnp.einsum("i,bai", self.coils.currents*1e-7, dB, optimize="greedy")
-        return jnp.mean(dB_sum, axis=0)
+        return _biot_savart_point(points, self.coils.gamma, self.coils.gamma_dash, self.coils.currents)
+
+    @partial(jit, static_argnames=("chunk_size", "coil_chunk"))
+    def B_batch(self, points, *, chunk_size: int = 256, coil_chunk: int = 8):
+        """Memory-bounded batched Biot-Savart field on ``(..., 3)`` points.
+
+        Tiles over target points with checkpointing and automatically shards
+        target chunks across multiple visible JAX devices (multi-GPU / multi-node).
+        """
+        return _biot_savart_batch(
+            points, self.coils.gamma, self.coils.gamma_dash, self.coils.currents,
+            chunk_size=chunk_size, coil_chunk=coil_chunk,
+        )
 
     @jit
     def A(self, points):
@@ -192,7 +302,7 @@ class BiotSavart(MagneticField):
         """
         R, phi, Z = jnp.broadcast_arrays(R, phi, Z)
         xyz = jnp.stack((R * jnp.cos(phi), R * jnp.sin(phi), Z), axis=-1)
-        B = evaluate(self, xyz)
+        B = self.B_batch(xyz)
         br = B[..., 0] * jnp.cos(phi) + B[..., 1] * jnp.sin(phi)
         bp = -B[..., 0] * jnp.sin(phi) + B[..., 1] * jnp.cos(phi)
         return br, bp, B[..., 2]

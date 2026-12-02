@@ -59,6 +59,8 @@ def B_on_surface(surface, field):
     ntheta = surface.ntheta
     nphi = surface.nphi
     gamma = surface.gamma
+    if hasattr(field, "B_batch"):
+        return field.B_batch(gamma)
     gamma_reshaped = gamma.reshape(nphi * ntheta, 3)
     # Spread the points over the devices when they divide evenly (sharding the
     # surface pytree itself failed whenever its leaves did not).

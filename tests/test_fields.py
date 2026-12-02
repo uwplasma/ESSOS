@@ -987,3 +987,26 @@ def test_combined_field_fused_gc_quantities_match_generic_path():
         assert jnp.allclose(a, b, rtol=1e-9, atol=1e-12)
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(combined.gc_quantities(x), generic))
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(ext.gc_quantities(x), MagneticField.gc_quantities(ext, x)))
+
+
+def test_biot_savart_B_batch_matches_vmap_and_grad():
+    from essos.coils import Coils, CreateEquallySpacedCurves
+
+    curves = CreateEquallySpacedCurves(n_curves=2, order=2, R=1.7, r=0.6, n_segments=32, nfp=2, stellsym=True)
+    coils = Coils(curves=curves, currents=[1.1e6, 0.9e6])
+    rng = np.random.default_rng(7)
+    pts = jnp.asarray(rng.normal(scale=0.15, size=(4, 5, 3)) + np.array([1.7, 0.0, 0.0]))
+
+    def loss_vmap(dofs, p):
+        fld = BiotSavart(coils.with_dofs(dofs))
+        return jnp.sum(jax.vmap(fld.B)(p.reshape(-1, 3)) ** 2)
+
+    def loss_batch(dofs, p):
+        fld = BiotSavart(coils.with_dofs(dofs))
+        return jnp.sum(fld.B_batch(p, chunk_size=8, coil_chunk=3) ** 2)
+
+    v_ref, (gd_ref, gp_ref) = jax.value_and_grad(loss_vmap, argnums=(0, 1))(coils.dofs, pts)
+    v_bat, (gd_bat, gp_bat) = jax.value_and_grad(loss_batch, argnums=(0, 1))(coils.dofs, pts)
+    np.testing.assert_allclose(v_bat, v_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gd_bat, gd_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gp_bat, gp_ref, rtol=1e-12, atol=1e-12)

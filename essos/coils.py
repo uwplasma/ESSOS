@@ -1042,42 +1042,46 @@ def RotatedCurve(curve, phi, flip):
         rotmat_T = rotmat_T @ jnp.diag(jnp.array([1, -1, -1]))
     return curve @ rotmat_T
 
+def _symmetry_rotmats_T(nfp: int, stellsym: bool):
+    """Transposed 3x3 rotation/flip matrices for ``(k, flip)`` in canonical order."""
+    phis = 2.0 * jnp.pi * jnp.arange(nfp) / nfp
+    c, s = jnp.cos(phis), jnp.sin(phis)
+    z, o = jnp.zeros_like(c), jnp.ones_like(c)
+    rot = jnp.stack(
+        (jnp.stack((c, s, z), axis=-1),
+         jnp.stack((-s, c, z), axis=-1),
+         jnp.stack((z, z, o), axis=-1)),
+        axis=-2,
+    )  # (nfp, 3, 3)
+    if not stellsym:
+        return rot[:, None, :, :]
+    flip_diag = jnp.array([1.0, -1.0, -1.0])
+    return jnp.stack((rot, rot * flip_diag[None, None, :]), axis=1)  # (nfp, 2, 3, 3)
+
+
 @partial(jit, static_argnames=['nfp', 'stellsym'])
 def apply_symmetries_to_curves(base_curves, nfp, stellsym):
-    flip_list = [False, True] if stellsym else [False]
-    curves = []
-    for k in range(0, nfp):
-        for flip in flip_list:
-            for i in range(len(base_curves)):
-                rotcurve = RotatedCurve(base_curves[i].T, 2*jnp.pi*k/nfp, flip)
-                curves.append(rotcurve.T)
-    return jnp.array(curves)
+    mats = _symmetry_rotmats_T(nfp, stellsym)  # (nfp, nf, 3, 3)
+    out = jnp.einsum("kfab,iam->kfibm", mats, base_curves)
+    return out.reshape((-1, 3, base_curves.shape[2]))
+
 
 @partial(jit, static_argnames=['nfp', 'stellsym'])
 def apply_symmetries_to_gammas(base_gammas, nfp, stellsym):
-    flip_list = [False, True] if stellsym else [False]
-    gammas = []
-    for k in range(0, nfp):
-        for flip in flip_list:
-            for i in range(len(base_gammas)):
-                if k == 0 and not flip:
-                    gammas.append(base_gammas[i])
-                else:
-                    rotcurve = RotatedCurve(base_gammas[i], 2*jnp.pi*k/nfp, flip)
-                    gammas.append(rotcurve)
-    return jnp.array(gammas)    
+    mats = _symmetry_rotmats_T(nfp, stellsym)  # (nfp, nf, 3, 3)
+    out = jnp.einsum("isa,kfab->kfisb", base_gammas, mats)
+    return out.reshape((-1, base_gammas.shape[1], 3))
+
 
 @partial(jit, static_argnames=['nfp', 'stellsym'])
-def apply_symmetries_to_currents(base_currents, nfp, stellsym): 
+def apply_symmetries_to_currents(base_currents, nfp, stellsym):
     base_currents = jnp.atleast_1d(jnp.asarray(base_currents))
-    flip_list = [False, True] if stellsym else [False]
-    currents = []
-    for k in range(0, nfp):
-        for flip in flip_list:
-            for i in range(base_currents.shape[0]):
-                current = -base_currents[i] if flip else base_currents[i]
-                currents.append(current)
-    return jnp.array(currents)
+    signs = jnp.array([1.0, -1.0]) if stellsym else jnp.array([1.0])
+    out = jnp.broadcast_to(
+        signs[None, :, None] * base_currents[None, None, :],
+        (nfp, signs.shape[0], base_currents.shape[0]),
+    )
+    return out.reshape((-1,))
 
 def _resample_closed_curve_uniform_one(g: jnp.ndarray, n_segments: int) -> jnp.ndarray:
     """

@@ -211,6 +211,13 @@ def compute_candidates(coils, min_separation):
     return i_vals[mask], j_vals[mask]
 
 
+def _map_blocks(fn, *blocks):
+    """Map ``fn`` sequentially over blocks with checkpointing to bound AD memory."""
+    return jax.lax.map(
+        partial(jax.checkpoint, prevent_cse=False)(lambda xs: fn(*xs)), blocks
+    )
+
+
 # Blockwise, memory-efficient coil separation loss
 @partial(jit, static_argnames=["min_separation", "block_size"])
 def loss_coil_separation(coils, min_separation, candidates=None, block_size=None):
@@ -256,11 +263,14 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
             )
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
         norm = gamma_i.shape[0] * gamma_j.shape[0]
         return total / norm
 
-    losses = jax.vmap(pair_loss)(*candidates)
+    losses = jax.lax.map(
+        partial(jax.checkpoint, prevent_cse=False)(lambda ij: pair_loss(ij[0], ij[1])),
+        candidates,
+    )
     return weight * jnp.sum(losses)
 
 # Blockwise, memory-efficient coil-surface distance loss
@@ -312,11 +322,14 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
             weighted_penalty = jnp.square(penalty_block) * gamma_dash_norm[:, None] * block_valid[None, :]
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(surface_point_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, surface_point_blocks, valid_blocks))
         norm = gamma_i.shape[0] * n_points_surface
         return total / norm
 
-    losses = jax.vmap(single_coil_loss)(unique_coil_indices)
+    losses = jax.lax.map(
+        partial(jax.checkpoint, prevent_cse=False)(single_coil_loss),
+        unique_coil_indices,
+    )
     return jnp.sum(losses)
 
 
@@ -355,11 +368,14 @@ def loss_linkingnumber(coils, candidates=None, block_size=None):
             block_vals = jax.vmap(integrand, in_axes=(0, 0))(block_gamma_j, block_gamma_dash_j)
             return jnp.sum(block_vals * block_valid[:, None])
 
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
         linking = total * (dphi ** 2) / (4 * jnp.pi)
         return jnp.abs(linking)
 
-    losses = jax.vmap(pair_linking)(*candidates)
+    losses = jax.lax.map(
+        partial(jax.checkpoint, prevent_cse=False)(lambda ij: pair_linking(ij[0], ij[1])),
+        candidates,
+    )
     return weight * jnp.sum(losses)
 
 
@@ -426,7 +442,7 @@ def loss_lorentz_force_coils(coils, p=1, threshold=0.5e6, block_size=None, condu
             block_B = jax.vmap(biot_savart.B)(block_gamma_i)
             return block_B * block_valid[:, None]
 
-        block_B_mutual = jax.vmap(block_field)(gamma_i_blocks, valid_blocks).reshape(padded_points, 3)[:n_points]
+        block_B_mutual = _map_blocks(block_field, gamma_i_blocks, valid_blocks).reshape(padded_points, 3)[:n_points]
         block_gammadash_norm = jnp.linalg.norm(gamma_dash_i, axis=1)
         block_tangent = gamma_dash_i / block_gammadash_norm[:, None]
         block_B_self = B_regularized_pure(
