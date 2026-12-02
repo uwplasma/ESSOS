@@ -1075,3 +1075,122 @@ def test_trace_started_on_the_axis_differentiates_in_both_modes():
     central = (value_and_grad(1e-5)[0] - value_and_grad(-1e-5)[0]) / 2e-5
     assert np.isfinite(forward) and np.isfinite(reverse)
     np.testing.assert_allclose([forward, reverse], central, rtol=1e-4)
+
+
+def tokamak_with_K(k1=0.05 * G / PSI0, **kwargs):
+    """The tokamak above with K = k1 sqrt(s) sin(theta), so dK/dpsi != 0."""
+    s = np.linspace(0.005, 0.995, 50)
+    bmnc = np.stack([np.full_like(s, B0), -B0 * EPS * np.sqrt(s)])
+    k = (np.zeros((2, s.size)), np.stack([0 * s, k1 * np.sqrt(s)]))
+    return BoozerField.from_booz(s, bmnc, [0, 1], [0, 0], np.full_like(s, IOTA), np.full_like(s, G),
+                                 np.zeros_like(s), dpsi_ds=-PSI0, nfp=1, angle_grid=None, k=k, **kwargs)
+
+
+def test_zero_K_is_dropped_and_leaves_the_rhs_unchanged():
+    assert tokamak().K is None and tokamak_with_K(0.0).K is None
+    y, mu = jnp.array([0.3, 0.2, 0.1, 1e6]), V0**2 / (2 * B0)
+    np.testing.assert_array_equal(guiding_center_rhs(tokamak_with_K(0.0), y, mu, M, Q),
+                                  guiding_center_rhs(tokamak(), y, mu, M, Q))
+    assert not np.allclose(guiding_center_rhs(tokamak_with_K(), y, mu, M, Q), guiding_center_rhs(tokamak(), y, mu, M, Q))
+
+
+@pytest.mark.parametrize("method", ["rk4", "dopri5"])
+def test_K_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
+    """Axisymmetry with K != 0 (and dK/dpsi != 0): P_zeta = m v_par G / B - q iota psi0 s is exact."""
+    n = 16
+    args = (jnp.full(n, 0.3), jnp.linspace(0, 2 * np.pi, n, endpoint=False), jnp.zeros(n), jnp.linspace(-0.95, 0.95, n))
+    kw = dict(speed=V0, mass=M, charge=Q, tmax=2e-4, timestep=2e-8, n_save=5, devices=jax.devices()[:1], method=method)
+    out = trace_boozer(tokamak_with_K(), *args, **kw)
+    assert not out.lost.any() and np.all(out.energy_error < 1e-8)
+    s, th, ze, vpar, v = np.moveaxis(out.states, -1, 0)
+    p_zeta = M * vpar * G / (B0 * (1 - EPS * np.sqrt(s) * np.cos(th))) - Q * IOTA * PSI0 * s
+    np.testing.assert_allclose(p_zeta - p_zeta[:, :1], 0.0, atol=1e-7 * np.abs(p_zeta).max())
+    assert np.abs(out.states[..., 1] - trace_boozer(tokamak(), *args, **kw).states[..., 1]).max() > 1e-3
+
+
+@pytest.mark.parametrize("delta", [0.0, 0.7])
+def test_k_harmonics_of_shifted_circles_match_the_analytic_K(delta):
+    """R = R0 + d s + a sqrt(s) cos(theta + delta), Z = a sqrt(s) sin(theta + delta), |B| = B0:
+    g_{s theta} = -d a sqrt(s) sin(theta + delta), g_{s zeta} = 0; delta != 0 needs the cosine path."""
+    import types
+    from essos.boozer import k_harmonics
+
+    s = np.linspace(0.005, 0.995, 50)
+    R0, a, d = 6.0, 1.0, 0.3
+    r, z = np.sqrt(s), np.zeros_like(s)
+    booz = types.SimpleNamespace(
+        xm_b=[0, 1], xn_b=[0, 0], nfp=1, s_b=s, asym=delta != 0, iota=np.full_like(s, IOTA),
+        Boozer_G=np.full_like(s, G), Boozer_I=z, bmnc_b=np.stack([np.full_like(s, B0), z]),
+        rmnc_b=np.stack([R0 + d * s, a * r * np.cos(delta)]), rmns_b=np.stack([z, -a * r * np.sin(delta)]),
+        zmnc_b=np.stack([z, a * r * np.sin(delta)]), zmns_b=np.stack([z, a * r * np.cos(delta)]))
+    kc, ks = k_harmonics(booz, PSI0)
+    k = -IOTA * d * a * r * B0**2 / (G * PSI0)  # K = k sin(theta + delta)
+    np.testing.assert_allclose(kc[1], k * np.sin(delta), rtol=1e-6, atol=1e-15)
+    np.testing.assert_allclose(ks[1], k * np.cos(delta), rtol=1e-6)
+    assert np.abs(kc[0]).max() < 1e-12 * np.abs(k).max() and not ks[0].any()
+    field = BoozerField.from_arrays(s, np.stack([B0 + 0 * s, z]), [0, 1], [0, 0], np.full_like(s, IOTA),
+                                    np.full_like(s, G), z, dpsi_ds=PSI0, nfp=1, k=(kc, ks))
+    for r_ in (0.05, 0.6):  # on the axis pieces and on the splines
+        np.testing.assert_allclose(field.K.modB_derivatives(r_, 0.4, 0.0)[0],
+                                   r_ * np.sin(0.4 + delta) * k[0] / r[0], rtol=1e-5)
+
+
+# SIMSOPT 1.10 gc / gc_nok (BoozerRadialInterpolant, order 3, mpol = ntor = 8; InterpolatedBoozerField
+# 15 x 30 x 30; tol 1e-10) final s at 8e-5 s for 3.5 MeV alphas started at s = 0.3, theta = linspace(.3, 5, 6),
+# zeta = 0, pitch = linspace(-.8, .8, 6) in the bundled finite-beta QH wout. SIMSOPT takes psi0 = +Phi_edge/2pi,
+# the tracer's -psi0, so ESSOS traces the opposite charge.
+SIMSOPT_GC = [0.327336, 0.282700, 0.246333, 0.341531, 0.338090, 0.321825]
+SIMSOPT_GC_NOK = [0.327461, 0.282655, 0.246292, 0.341323, 0.337739, 0.321620]
+
+
+@pytest.mark.parametrize("with_K, reference", [(True, SIMSOPT_GC), (False, SIMSOPT_GC_NOK)])
+def test_orbits_match_simsopt_boozer_guiding_centre_at_finite_beta(with_K, reference):
+    pytest.importorskip("booz_xform_jax")
+    from pathlib import Path
+    from netCDF4 import Dataset
+    from booz_xform_jax import Booz_xform
+
+    wout = str(Path(__file__).parents[1] / "examples" / "input_files" / "wout_QH_simple_finite_scaled.nc")
+    booz = Booz_xform(verbose=0, mboz=8, nboz=8)
+    booz.read_wout(wout, flux=False)
+    with Dataset(wout) as d:
+        field = BoozerField.from_booz_xform(booz, dpsi_ds=float(d["phi"][-1]) / (2 * np.pi), with_K=with_K)
+    assert (field.K is not None) == with_K
+    mass = 6.69509884346e-27  # SIMSOPT's alpha mass, 0.75% above essos.constants
+    v = float(np.sqrt(2 * FUSION_ALPHA_PARTICLE_ENERGY / mass))
+    out = trace_boozer(field, np.full(6, 0.3), np.linspace(0.3, 5, 6), np.zeros(6), np.linspace(-0.8, 0.8, 6),
+                       speed=v, mass=mass, charge=-Q, tmax=8e-5, timestep=4e-8, n_save=2, devices=jax.devices()[:1])
+    # K moves the final s by up to 3.5e-4 here; SIMSOPT interpolation limits the agreement to ~3e-5.
+    np.testing.assert_allclose(out.states[:, -1, 0], reference, atol=5e-5)
+
+
+def test_finite_beta_K_satisfies_the_magnetic_differential_equation():
+    """Radial force balance in Boozer coordinates, (d/dzeta + iota d/dtheta) K = mu0 p'(psi) (G + iota I) / B^2
+    + G' + iota I', gives K_mn = mu0 p' (G + iota I) (1/B^2)_mn / (iota m - n): K from geometry must match."""
+    pytest.importorskip("booz_xform_jax")
+    from pathlib import Path
+    from netCDF4 import Dataset
+    from booz_xform_jax import Booz_xform
+    from scipy.interpolate import CubicSpline
+    from essos.boozer import k_harmonics
+
+    wout = str(Path(__file__).parents[1] / "examples" / "input_files" / "wout_QH_simple_finite_scaled.nc")
+    booz = Booz_xform(verbose=0, mboz=8, nboz=8)
+    booz.read_wout(wout, flux=False)
+    booz.run()
+    with Dataset(wout) as d:
+        psi0, presf = -float(d["phi"][-1]) / (2 * np.pi), np.asarray(d["presf"][:])
+    kc, ks = k_harmonics(booz, psi0)
+    s, xm, xn = np.asarray(booz.s_b), np.asarray(booz.xm_b), np.asarray(booz.xn_b)
+    j = np.argmin(np.abs(s - 0.5))
+    iota, G, I = booz.iota[j], booz.Boozer_G[j], booz.Boozer_I[j]
+    dp_dpsi = CubicSpline(np.linspace(0, 1, presf.size), presf)(s[j], 1) / psi0
+    theta, zeta = np.meshgrid(np.linspace(0, 2 * np.pi, 64, endpoint=False),
+                              np.linspace(0, 2 * np.pi / booz.nfp, 64, endpoint=False), indexing="ij")
+    cos = np.cos(xm[:, None, None] * theta - xn[:, None, None] * zeta)
+    inv_b2 = np.tensordot(cos, np.tensordot(np.asarray(booz.bmnc_b)[:, j], cos, 1) ** -2, 2) * 2 / theta.size
+    resonance = iota * xm - xn
+    expected = 4e-7 * np.pi * dp_dpsi * (G + iota * I) * inv_b2 / np.where(resonance == 0, 1, resonance)
+    big = np.abs(ks[:, j]) > 0.05 * np.abs(ks[:, j]).max()
+    assert not kc.any() and big.sum() >= 2
+    np.testing.assert_allclose(ks[big, j], expected[big], rtol=5e-3)
