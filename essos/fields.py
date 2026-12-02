@@ -11,7 +11,6 @@ from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
 from essos.plot import fix_matplotlib_3d
-from essos.util import newton
 
 def evaluate(field, points, quantity="B"):
     """Evaluate a single-point field method on an array of points.

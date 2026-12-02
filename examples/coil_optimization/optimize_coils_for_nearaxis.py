@@ -8,7 +8,6 @@ from essos.fields import BiotSavart
 from pyqsc_jax.near_axis import near_axis
 
 from essos.dynamics import Tracing
-from essos.optimization import optimize_loss_function
 from jax import vmap, jit
 #  In this exmple, `scipy.optimize.least_squares` is used, but any other optimizer, e.g. from 
 #  `scipy.optimize.minimize`, can be used as well and may even be preferable.

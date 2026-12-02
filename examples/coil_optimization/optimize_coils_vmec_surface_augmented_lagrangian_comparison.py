@@ -3,7 +3,6 @@ from time import time
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from essos.optimization import optimize_loss_function
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
