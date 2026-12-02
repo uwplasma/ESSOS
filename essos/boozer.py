@@ -2,13 +2,12 @@
 
 Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
 sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
-surface r1 each harmonic is replaced by x^m (C0 + C1 x^2 + C2 x^4), x = r/r1,
-with value, slope and curvature of the spline at r1: the form of an analytic
-|B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). The patch is
-matched to the radial splines, but with the angle table r >= r1 uses the table;
-the patch is then tabulated as sum_p x^p T_p(theta, zeta) on the same grid, so
-the two agree at r1 to 3e-11 T (a mode-sum patch steps by up to 1.5e-7 T in
-the angular derivatives there, in the QA reactor field). Explicit RK runs in
+surface r1 each harmonic is two cubic pieces that join the spline at r1 in
+value, slope and curvature and start at the axis value and slope of
+x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
+an analytic |B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so |B| is C1 there; the angle
+table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
 slowing down and energy diffusion (Boozer & Kuo-Petravic, 1981).
@@ -33,22 +32,6 @@ from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, J
 jax.config.update("jax_enable_x64", True)
 
 
-def psi0_from_vmec(phi_edge):
-    """Tracer coefficient ``psi0 = -Phi_edge / (2 pi)`` of a ``signgs = -1`` VMEC file (``from_arrays``)."""
-    return -phi_edge / (2 * np.pi)
-
-
-def _refuse_old_flux(old, dpsi_ds):
-    """Old calls passed ``psi0``; refuse them instead of flipping the sign of the flux."""
-    if "psi0" in old:
-        raise TypeError("the flux argument is now dpsi_ds = Phi_edge/2pi, keyword-only; for signgs = -1 it has "
-                        "the opposite sign of the old psi0")
-    if old:
-        raise TypeError(f"unexpected keyword arguments {sorted(old)}")
-    if dpsi_ds is None:
-        raise TypeError("missing keyword argument dpsi_ds = Phi_edge/2pi")
-
-
 @jax.jit  # compiled once per (knots, data) shape: an eager fit dispatches every operation
 def _spline(x, y):
     sp = cubic_spline(jnp.asarray(x, float), jnp.asarray(y, float))
@@ -71,13 +54,10 @@ class BoozerField(eqx.Module):
     nfp: int = eqx.field(static=True)
     sine_coef: jax.Array | None = None
     table: jax.Array | None = None  # theta row 0: m=0; remaining rows: m>0
-    axis_coef: jax.Array | None = None  # (cosine[, sine], modes, 3): C_k of the patch inside r1
-    axis_table: jax.Array | None = None  # (powers of x, theta, zeta): B-spline coefficients of T_p
-    axis_degree: int = eqx.field(static=True, default=0)  # largest m
 
     @classmethod
-    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds=None, nfp, mode_tolerance=1e-6, bmns=None,
-                  angle_grid=6, signgs=-1, **old):
+    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, mode_tolerance=1e-6, bmns=None,
+                  angle_grid=6, signgs=-1):
         """``from_arrays`` after dropping small modes, with an optional angle table.
 
         Modes whose amplitude never exceeds ``mode_tolerance`` times the largest
@@ -90,7 +70,6 @@ class BoozerField(eqx.Module):
         toroidal mode number that is not a multiple of ``nfp``, sums the modes at
         every evaluation. Mode selection and the table need host arrays.
         """
-        _refuse_old_flux(old, dpsi_ds)
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
         sine = None if bmns is None else np.asarray(bmns, float)
@@ -100,7 +79,7 @@ class BoozerField(eqx.Module):
         keep = amplitude > mode_tolerance * amplitude.max()
         xm, xn = xm[keep], np.asarray(xn, int)[keep]
         sine = sine[keep] if sine is not None and np.any(sine[keep]) else None
-        field = cls.from_arrays(s, bmnc[keep], xm, xn, iota, G, I, dpsi_ds, nfp, bmns=sine, signgs=signgs)
+        field = cls.from_arrays(s, bmnc[keep], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=sine, signgs=signgs)
         if (angle_grid is None or not np.all(xn % int(nfp) == 0)
                 or not (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
             return field
@@ -109,11 +88,10 @@ class BoozerField(eqx.Module):
                   if np.ndim(angle_grid) == 0 else map(int, angle_grid))
         table = _angle_table(np.asarray(field.b_coef), None if sine is None else np.asarray(field.sine_coef),
                              xm, xn, int(nfp), nt, nz)
-        axis_table = _axis_angle_table(np.asarray(field.axis_coef), xm, xn, int(nfp), nt, nz)
-        return dataclasses.replace(field, table=table, axis_table=axis_table)
+        return dataclasses.replace(field, table=table)
 
     @classmethod
-    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, dpsi_ds, nfp, *, bmns=None, signgs=-1):
+    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, bmns=None, signgs=-1):
         """Build from half-mesh Boozer tables, differentiable in every array and in ``dpsi_ds``.
 
         ``bmnc`` and optional ``bmns`` are ``(modes, len(s))``; ``xn`` includes the
@@ -128,8 +106,8 @@ class BoozerField(eqx.Module):
         in use) gives ``psi0 = -dpsi_ds``.
 
         No mode is dropped and no angle table is built, so ``|B|`` is the mode
-        sum: at 512 modes a right-hand side costs about 2.3 times that of the
-        tabulated ``from_booz_xform`` field. Use ``from_arrays`` to differentiate
+        sum: in the QA reactor field a right-hand side costs about 2 times that of
+        the tabulated ``from_booz_xform`` field at 128 modes and 8 times at 512. Use ``from_arrays`` to differentiate
         through the tables, and ``from_booz`` or ``from_booz_xform`` to trace at
         fixed geometry.
         """
@@ -146,27 +124,25 @@ class BoozerField(eqx.Module):
         r = jnp.sqrt(s)
 
         def coefficients(table):
-            return _spline(r, jnp.where(xm[:, None] > 0, jnp.asarray(table, float) / r, table).T)[1]
+            return _axis_pieces(*_spline(r, jnp.where(xm[:, None] > 0, jnp.asarray(table, float) / r, table).T), xm)
 
         profiles = jnp.stack(jnp.broadcast_arrays(*(jnp.asarray(p, float) for p in (iota, G, I))), axis=1)
         # Axis row: iota and G extrapolated linearly, I(0) = 0, as in ``from_booz``.
         axis = (profiles[0] - s[0] * (profiles[1] - profiles[0]) / (s[1] - s[0])).at[2].set(0.0)
         s_knots, profile_coef = _spline(jnp.concatenate((jnp.zeros(1), s)), jnp.vstack((axis, profiles)))
-        b_coef = coefficients(bmnc)
-        sine_coef = None if bmns is None else coefficients(bmns)
-        axis_coef = jnp.stack([_axis_patch_coef(r[0], c, xm) for c in (b_coef, sine_coef) if c is not None])
-        return cls(r, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn), signgs * dpsi_ds,
-                   int(nfp), sine_coef, None, axis_coef, None, int(xm.max()))
+        r_knots, b_coef = coefficients(bmnc)
+        sine_coef = None if bmns is None else coefficients(bmns)[1]
+        return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn), signgs * dpsi_ds,
+                   int(nfp), sine_coef)
 
     @classmethod
-    def from_booz_xform(cls, booz, *, dpsi_ds=None, mode_tolerance=1e-6, angle_grid=6, signgs=-1, **old):
+    def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1):
         """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
 
         A transform that has not been run takes one jitted, batched pass over every
         surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
         faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
         """
-        _refuse_old_flux(old, dpsi_ds)
         if getattr(booz, "bmnc_b", None) is None:
             options = {"magnetic_only": True} if "magnetic_only" in inspect.signature(booz.run_jax).parameters else {}
             out = booz.run_jax(**options)
@@ -189,54 +165,6 @@ class BoozerField(eqx.Module):
 
     def modB_derivatives(self, r, theta, zeta):
         """``|B|``, ``d|B|/dr``, ``(d|B|/dtheta)/r`` and ``d|B|/dzeta``."""
-        values = self._spline_derivatives(r, theta, zeta)
-        if self.axis_coef is None:
-            return values
-        patch = (self._axis_patch if self.axis_table is None else self._axis_table_patch)(r, theta, zeta)
-        return tuple(jnp.where(r < self.r_knots[0], p, v) for p, v in zip(patch, values))
-
-    def _axis_powers(self, r, count):
-        """``x**p`` for ``p < count``, ``x = r / r1``, as products: derivatives stay finite at ``r = 0``."""
-        powers = [jnp.ones_like(r)]
-        for _ in range(count - 1):
-            powers.append(powers[-1] * (r / self.r_knots[0]))
-        return jnp.stack(powers)
-
-    def _axis_table_patch(self, r, theta, zeta):
-        """The patch from ``axis_table``: ``sum_p x^p T_p`` and its derivatives."""
-        table, r1 = self.axis_table, self.r_knots[0]
-        n = jnp.array(table.shape[1:]) - DEGREE
-        h = jnp.array([2 * np.pi, 2 * np.pi / self.nfp]) / n
-        x = jnp.mod(jnp.stack([theta, zeta]), n * h) / h
-        i = jnp.minimum(jnp.floor(x), n - 1).astype(int)
-        (wt, dt), (wz, dz) = _bspline(x[0] - i[0]), _bspline(x[1] - i[1])
-        slab = jax.lax.dynamic_slice(table, (0, i[0], i[1]), (table.shape[0], DEGREE + 1, DEGREE + 1))
-        T, T_theta, T_zeta = (jnp.einsum('t,ptz,z->p', a, slab, b) for a, b in ((wt, wz), (dt, wz), (wt, dz)))
-        p = np.arange(table.shape[0])
-        powers = self._axis_powers(r, table.shape[0])
-        lower = powers[np.maximum(p - 1, 0)] / r1  # x^p / r for p > 0; T_0 does not depend on theta
-        return T @ powers, (p * T) @ lower, T_theta @ lower / h[0], T_zeta @ powers / h[1]
-
-    def _axis_patch(self, r, theta, zeta):
-        """``modB_derivatives`` inside the first surface, from ``axis_coef``.
-
-        Powers of ``x`` are products, so derivatives stay finite at ``r = 0``.
-        """
-        r1 = self.r_knots[0]
-        powers = self._axis_powers(r, self.axis_degree + 5)
-        exponent = self.xm[:, None] + 2 * jnp.arange(3)
-        f = jnp.sum(self.axis_coef * powers[exponent], -1)  # (kind, modes)
-        lower = jnp.sum(self.axis_coef * powers[jnp.maximum(exponent - 1, 0)], -1) / r1  # f / r for m > 0
-        df = jnp.sum(self.axis_coef * exponent * powers[jnp.maximum(exponent - 1, 0)], -1) / r1
-        phase = self.xm * theta - self.xn * zeta
-        c, s = jnp.cos(phase), jnp.sin(phase)
-        values = (jnp.sum(f[0] * c), jnp.sum(df[0] * c), -jnp.sum(self.xm * lower[0] * s), jnp.sum(self.xn * f[0] * s))
-        if self.axis_coef.shape[0] > 1:
-            values = tuple(x + y for x, y in zip(values, (
-                jnp.sum(f[1] * s), jnp.sum(df[1] * s), jnp.sum(self.xm * lower[1] * c), -jnp.sum(self.xn * f[1] * c))))
-        return values
-
-    def _spline_derivatives(self, r, theta, zeta):
         if self.table is not None:
             return _table_derivatives(self.r_knots, self.table, self.nfp, r, theta, zeta)
         a, da = piecewise_cubic_evaluate(self.r_knots, self.b_coef, r, derivative=(0, 1))
@@ -260,35 +188,34 @@ class BoozerField(eqx.Module):
         return self.modB_derivatives(jnp.sqrt(s), theta, zeta)[0]
 
 
-def _axis_patch_coef(r1, coef, xm):
-    """C_k of x^m (C0 + C1 x^2 + C2 x^4) matched to the value, r1 d/dr and r1^2 d^2/dr^2 of a harmonic at r1.
+AXIS_PIECES = 2  # cubic pieces on [0, r1]
+# Cubics on [0, 1/2] and [1/2, 1], highest power first, from the axis value and slope and the value, slope and
+# half curvature at 1; rows: axis conditions, C2 joint at 1/2, conditions at 1.
+_AXIS_PIECE_MAP = np.linalg.solve(np.array(
+    [[0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0],
+     [1 / 8, 1 / 4, 1 / 2, 1, 0, 0, 0, -1], [3 / 4, 1, 1, 0, 0, 0, -1, 0], [3 / 2, 1, 0, 0, 0, -1, 0, 0],
+     [0, 0, 0, 0, 1 / 8, 1 / 4, 1 / 2, 1], [0, 0, 0, 0, 3 / 4, 1, 1, 0], [0, 0, 0, 0, 3 / 2, 1, 0, 0]]),
+    np.eye(8)[:, [0, 1, 5, 6, 7]])
 
-    ``coef`` is the radial spline of the harmonic (divided by r for m > 0); its first piece starts at r1.
+
+def _axis_pieces(knots, coef, xm):
+    """Prepend to a radial spline two cubic pieces on ``[0, r1]`` that start at the axis value and slope of
+    x^m (C0 + C1 x^2 + C2 x^4), x = r / r1, and join the spline at r1 in value, slope and curvature.
+
+    ``coef`` is ``(4, pieces, modes)``, highest power first, of each harmonic divided by r for m > 0; the C_k match
+    it at r1 in value, r1 d/dr and r1^2 d^2/dr^2. At the axis m = 0 has no slope and m >= 2 no value.
     """
-    a, da, d2a = coef[3, 0], coef[2, 0], 2 * coef[1, 0]  # first piece, highest power first
+    r1, (a, da, d2a) = knots[0], (coef[3, 0], coef[2, 0], 2 * coef[1, 0])
     has_m = xm > 0
     target = jnp.stack([jnp.where(has_m, r1 * a, a), r1 * jnp.where(has_m, a + r1 * da, da),
                         r1**2 * jnp.where(has_m, 2 * da + r1 * d2a, d2a)], -1)
-    e = xm[:, None] + 2 * np.arange(3)  # exponents of x
-    system = np.stack([np.ones_like(e), e, e * (e - 1)], 1).astype(float)  # rows: value, first, second derivative
-    return jnp.linalg.solve(system, target[..., None])[..., 0]
-
-
-def _axis_angle_table(axis_coef, xm, xn, nfp, nt, nz):
-    """Periodic B-spline coefficients in the angles of T_p = sum of C_k cos (sin) of the modes with m + 2 k = p."""
-    from scipy.ndimage import spline_filter1d
-
-    phase = (xm[:, None, None] * np.linspace(0, 2 * np.pi, nt, endpoint=False)[:, None]
-             - xn[:, None, None] * np.linspace(0, 2 * np.pi / nfp, nz, endpoint=False))
-    weights = np.zeros((len(axis_coef), xm.max() + 5, xm.size))
-    for kind, coef in enumerate(axis_coef):
-        for k in range(3):
-            np.add.at(weights[kind], (xm + 2 * k, np.arange(xm.size)), coef[:, k])
-    table = sum(np.einsum('pm,mtz->ptz', w, f(phase)) for w, f in zip(weights, (np.cos, np.sin)))
-    for axis in (1, 2):
-        table = spline_filter1d(table, DEGREE, axis=axis, mode="grid-wrap")
-    pad = ((DEGREE - 1) // 2, (DEGREE + 1) // 2)
-    return jnp.asarray(np.pad(table, ((0, 0), pad, pad), mode="wrap"))
+    e = xm[:, None] + 2 * np.arange(3)  # exponents of x; rows: value, first, second derivative at x = 1
+    c0 = jnp.linalg.solve(np.stack([np.ones_like(e), e, e * (e - 1)], 1).astype(float), target[..., None])[:, 0, 0]
+    # In units of r1: B_0 or B_1 / r on the axis, slope of B_2 / r there, and the spline's value, slope, curvature / 2.
+    ends = jnp.stack([jnp.where(xm == 0, c0, jnp.where(xm == 1, c0 / r1, 0.0)), jnp.where(xm == 2, c0 / r1, 0.0),
+                      a, r1 * da, r1**2 * d2a / 2])
+    pieces = (_AXIS_PIECE_MAP @ ends).reshape(2, 4, -1) / r1**np.arange(3, -1, -1)[:, None]
+    return jnp.concatenate([r1 * jnp.array([0.0, 0.5]), knots]), jnp.concatenate([pieces.swapaxes(0, 1), coef], 1)
 
 
 DEGREE = 5  # angular B-spline degree: cubic (C2) breaks Dopri8's order at the cell edges
