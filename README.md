@@ -41,7 +41,8 @@ pip install essos
   tabulates any Cartesian field (coils, dipoles, MGRID, combined) on a
   cylindrical grid and evaluates `B`, `dB/dX` and guiding-centre terms from a
   tricubic spline; it saves to `.npz` or MGRID and works under `jit` and
-  `grad`. See [`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py).
+  `grad`. Coils built with `stellsym=True` are tabulated on half a period;
+  other sources only with an explicit `stellsym=True`. See [`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py).
   On a CPU, use it for long traces from coils: for 3.5 MeV alphas in a reactor-size QA
   (16 coils of 75 segments) a 32^3 table takes about 2 CPU-s to build and tracing
   on one CPU device costs about 180 ms per particle against 450 ms with Biot-Savart. The energy error

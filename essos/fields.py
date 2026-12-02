@@ -984,6 +984,13 @@ def _inside(surface, nfp, nphi, z, r):
     return out
 
 
+def _declared_stellsym(field):
+    """Whether ``field`` is a coil field built with stellarator symmetry (``Coils(stellsym=True)``; every term of a sum)."""
+    if isinstance(field, CombinedField):
+        return all(map(_declared_stellsym, field.fields))
+    return isinstance(field, BiotSavart) and bool(getattr(field.coils, "stellsym", False))
+
+
 class InterpolatedField(MagneticField):
     """Any Cartesian field tabulated on a cylindrical grid and evaluated by tricubic B-splines.
 
@@ -991,11 +998,16 @@ class InterpolatedField(MagneticField):
     dipole field, ...) is sampled once with ``field.B`` on ``nphi`` toroidal
     planes of one field period (``nfp``), ``nr`` radii in ``R=(rmin, rmax)``
     and ``nz`` heights in ``Z=(zmin, zmax)``; with ``stellsym`` only half a
-    period is evaluated (Z must then be symmetric), in batches of ``chunk_size``
-    points (by default sized to the source). The cylindrical components
-    are interpolated by a C2 tricubic spline (periodic in phi, not-a-knot in R
-    and Z) that is exact at the nodes, so B converges as h^4 and dB/dX as h^3.
-    ``B``, ``dB_by_dX`` and the fused ``gc_quantities`` come from one 4x4x4
+    period is evaluated (Z must then be symmetric). By default (``None``) this
+    is chosen when nphi is even, Z is symmetric and the source declares the
+    symmetry: a ``BiotSavart`` of coils built with ``stellsym=True``, or a
+    ``CombinedField`` of such fields. It is never inferred from field values,
+    so any other source is tabulated on the full period unless
+    ``stellsym=True`` is passed; ``self.stellsym`` records the choice. Points
+    are evaluated in batches of ``chunk_size`` (by default sized to the source).
+    The cylindrical components are interpolated by a C2 tricubic spline
+    (periodic in phi, not-a-knot in R and Z) that is exact at the nodes, so B
+    converges as h^4 and dB/dX as h^3. ``B``, ``dB_by_dX`` and the fused ``gc_quantities`` come from one 4x4x4
     stencil. Points outside the R, Z box return NaN (no extrapolation).
 
     A source that jumps across a surface (e.g. the exterior field of a
@@ -1012,15 +1024,17 @@ class InterpolatedField(MagneticField):
     """
 
     def __init__(self, field=None, R=(1.0, 2.0), Z=(-0.5, 0.5), nr=32, nz=32, nphi=32, nfp=1,
-                 stellsym=False, chunk_size=None, table=None, exclude=None, guard=3):
+                 stellsym=None, chunk_size=None, table=None, exclude=None, guard=3):
         (self.rmin, self.rmax), (self.zmin, self.zmax), self.nfp = map(float, R), map(float, Z), int(nfp)
         if field is not None and not isinstance(field, MagneticField):
             field = ExternalField(field)  # a batched source, e.g. a VMEX VmecExtender or MgridField
         dims = (nphi, nz, nr) if table is None else table.shape[:3]
         inside = None if exclude is None else _inside(exclude, nfp, dims[0], np.linspace(*Z, dims[1]), np.linspace(*R, dims[2]))
         if table is None:
-            if stellsym and (nphi % 2 or not np.isclose(self.zmin, -self.zmax)):
+            symmetric_grid = nphi % 2 == 0 and np.isclose(self.zmin, -self.zmax)
+            if stellsym and not symmetric_grid:
                 raise ValueError("stellsym needs an even nphi and Z = (-zmax, zmax)")
+            stellsym = bool(symmetric_grid and _declared_stellsym(field)) if stellsym is None else stellsym
             nph = nphi // 2 + 1 if stellsym else nphi
             phi, z, r = np.meshgrid(np.arange(nph) * 2 * np.pi / (nfp * nphi), np.linspace(*Z, nz),
                                     np.linspace(*R, nr), indexing="ij")
@@ -1040,6 +1054,7 @@ class InterpolatedField(MagneticField):
             table = jnp.stack((c * B[..., 0] + s * B[..., 1], c * B[..., 1] - s * B[..., 0], B[..., 2]), -1)
             if stellsym:  # B_R(R, -phi, -Z) = -B_R(R, phi, Z); B_phi, B_Z even
                 table = jnp.concatenate((table, table[1:nphi // 2, ::-1][::-1] * jnp.array([-1., 1., 1.])))
+        self.stellsym = bool(stellsym)  # whether only half a period was evaluated
         self.valid = jnp.ones((dims[0], dims[1] - 1, dims[2] - 1))  # float: a pytree leaf grad can pass through
         if exclude is not None:
             table = jnp.where(~inside[..., None], table, table[tuple(ndimage.distance_transform_edt(inside, return_distances=False, return_indices=True))])
@@ -1154,13 +1169,13 @@ class InterpolatedField(MagneticField):
         return _gc_from_jacobian(*self.B_and_dB_by_dX(points))
 
     def _tree_flatten(self):
-        return (self.table, self.coefficients, self.valid), (self.rmin, self.rmax, self.zmin, self.zmax, self.nfp, self.field)
+        return (self.table, self.coefficients, self.valid), (self.rmin, self.rmax, self.zmin, self.zmax, self.nfp, self.field, self.stellsym)
 
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
         obj = object.__new__(cls)
         obj.table, obj.coefficients, obj.valid = children
-        obj.rmin, obj.rmax, obj.zmin, obj.zmax, obj.nfp, obj.field = aux_data
+        obj.rmin, obj.rmax, obj.zmin, obj.zmax, obj.nfp, obj.field, obj.stellsym = aux_data
         return obj
 
 
