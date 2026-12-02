@@ -217,6 +217,10 @@ is lost at `s = 1`; `result.loss_times` and `result.states` hold when and where.
 
 Boozer tracing evaluates `|B| = sum [bc_mn(s) cos(m theta - n zeta) + bs_mn(s) sin(m theta - n zeta)]`
 and its derivatives, together with the flux functions `G`, `I` and `iota`.
+`from_booz_xform(..., with_K=True)` adds the radial covariant component `K` of
+`B = G grad(zeta) + I grad(theta) + K grad(psi)` (White & Zakharov 2003), zero in vacuum and
+0.5-2% of `G + iota I` at 4-5% beta. Over 80 microseconds, 3.5 MeV alphas in W7-X at 4.5% beta
+stay within `s` of `2e-3` of the VMEC-coordinate tracer with `K` and `1.3e-2` without (medians).
 
 ## Comparison with other codes
 

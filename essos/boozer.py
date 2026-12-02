@@ -1,5 +1,7 @@
-"""Fixed-step K=0 Boozer guiding-centre tracing (White, 2014).
+"""Fixed-step Boozer guiding-centre tracing (White, 2014).
 
+B = G grad(zeta) + I grad(theta) + K grad(psi); the finite-beta K is an optional
+second spectrum (``BoozerField.K``; None means K = 0).
 Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
 sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
 surface r1 each harmonic is two cubic pieces that join the spline at r1 in
@@ -54,10 +56,11 @@ class BoozerField(eqx.Module):
     nfp: int = eqx.field(static=True)
     sine_coef: jax.Array | None = None
     table: jax.Array | None = None  # theta row 0: m=0; remaining rows: m>0
+    K: BoozerField | None = None  # spectrum of K = B . dr/dpsi; None means K = 0
 
     @classmethod
     def from_booz(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, mode_tolerance=1e-6, bmns=None,
-                  angle_grid=6, signgs=-1):
+                  angle_grid=6, signgs=-1, k=None):
         """``from_arrays`` after dropping small modes, with an optional angle table.
 
         Modes whose amplitude never exceeds ``mode_tolerance`` times the largest
@@ -68,8 +71,13 @@ class BoozerField(eqx.Module):
         then costs the same for any number of modes; a scalar ``angle_grid`` is
         used only above ``TABLE_MODES`` modes, below which the sum is cheaper. ``angle_grid=None``, or a
         toroidal mode number that is not a multiple of ``nfp``, sums the modes at
-        every evaluation. Mode selection and the table need host arrays.
+        every evaluation. Mode selection and the table need host arrays. ``k = (kmnc, kmns)`` from
+        :func:`k_harmonics` becomes the field ``K``, built the same way.
         """
+        if k is not None and any(np.any(x) for x in k):
+            options = dict(dpsi_ds=dpsi_ds, nfp=nfp, mode_tolerance=mode_tolerance, angle_grid=angle_grid, signgs=signgs)
+            K = cls.from_booz(s, k[0], xm, xn, iota, G, I, bmns=k[1], **options)
+            return dataclasses.replace(cls.from_booz(s, bmnc, xm, xn, iota, G, I, bmns=bmns, **options), K=K)
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
         sine = None if bmns is None else np.asarray(bmns, float)
@@ -91,7 +99,7 @@ class BoozerField(eqx.Module):
         return dataclasses.replace(field, table=table)
 
     @classmethod
-    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, bmns=None, signgs=-1):
+    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, bmns=None, signgs=-1, k=None):
         """Build from half-mesh Boozer tables, differentiable in every array and in ``dpsi_ds``.
 
         ``bmnc`` and optional ``bmns`` are ``(modes, len(s))``; ``xn`` includes the
@@ -109,7 +117,7 @@ class BoozerField(eqx.Module):
         sum: in the QA reactor field a right-hand side costs about 2 times that of
         the tabulated ``from_booz_xform`` field at 128 modes and 8 times at 512. Use ``from_arrays`` to differentiate
         through the tables, and ``from_booz`` or ``from_booz_xform`` to trace at
-        fixed geometry.
+        fixed geometry. ``k = (kmnc, kmns)`` gives ``K`` the same way.
         """
         if signgs not in (-1, 1):
             raise ValueError("signgs must be -1 or 1")
@@ -132,17 +140,22 @@ class BoozerField(eqx.Module):
         s_knots, profile_coef = _spline(jnp.concatenate((jnp.zeros(1), s)), jnp.vstack((axis, profiles)))
         r_knots, b_coef = coefficients(bmnc)
         sine_coef = None if bmns is None else coefficients(bmns)[1]
+        K = None if k is None else cls.from_arrays(s, k[0], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=k[1],
+                                                   signgs=signgs)
         return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn), signgs * dpsi_ds,
-                   int(nfp), sine_coef)
+                   int(nfp), sine_coef, None, K)
 
     @classmethod
-    def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1):
+    def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1, with_K=False):
         """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
 
         A transform that has not been run takes one jitted, batched pass over every
         surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
         faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
+        ``with_K`` adds the finite-beta ``K`` of :func:`k_harmonics`, which needs ``booz.run()``.
         """
+        if with_K and getattr(booz, "bmnc_b", None) is None:
+            booz.run()
         if getattr(booz, "bmnc_b", None) is None:
             options = {"magnetic_only": True} if "magnetic_only" in inspect.signature(booz.run_jax).parameters else {}
             out = booz.run_jax(**options)
@@ -157,7 +170,8 @@ class BoozerField(eqx.Module):
             raise ValueError("Asymmetric Boozer transform requires bmns_b")
         return cls.from_booz(booz.s_b, booz.bmnc_b, booz.xm_b, booz.xn_b, booz.iota,
                              booz.Boozer_G, booz.Boozer_I, dpsi_ds=dpsi_ds, nfp=int(booz.nfp),
-                             mode_tolerance=mode_tolerance, bmns=sine, angle_grid=angle_grid, signgs=signgs)
+                             mode_tolerance=mode_tolerance, bmns=sine, angle_grid=angle_grid, signgs=signgs,
+                             k=k_harmonics(booz, signgs * dpsi_ds) if with_K else None)
 
     def profiles(self, s):
         """``(iota, G, I)`` and their ``s`` derivatives."""
@@ -186,6 +200,44 @@ class BoozerField(eqx.Module):
 
     def modB(self, s, theta, zeta):
         return self.modB_derivatives(jnp.sqrt(s), theta, zeta)[0]
+
+
+def k_harmonics(booz, psi0):
+    """Harmonics ``(kmnc, kmns)`` of ``K = B . dr/dpsi`` on the surfaces of a run ``booz``, ``psi = psi0 s``.
+
+    ``K = (g_{psi zeta} + iota g_{psi theta}) / sqrt(g)`` with ``sqrt(g) = (G + iota I) / B^2`` and
+    positions ``(R, zeta - nu, Z)`` (SIMSOPT ``BoozerRadialInterpolant.compute_K``); ``d/ds`` of each
+    harmonic divided by ``sqrt(s)^min(m, 1)`` is a cubic spline in ``sqrt(s)``.
+    """
+    from scipy.interpolate import CubicSpline
+
+    xm, xn, nfp = np.asarray(booz.xm_b, int), np.asarray(booz.xn_b, float), int(booz.nfp)
+    s, G, I, iota = (np.asarray(x, float) for x in (booz.s_b, booz.Boozer_G, booz.Boozer_I, booz.iota))
+    rad, zero = np.sqrt(s), np.zeros((xm.size, s.size))
+    harm = {n + p: zero if np.ndim(getattr(booz, n + p, None)) != 2 else np.asarray(getattr(booz, n + p), float)
+            for n in ("b", "r", "z", "nu") for p in ("mnc_b", "mns_b")}
+    p = np.minimum(xm, 1)[:, None]  # dividing by sqrt(s)^m amplifies high-m noise; m <= 1 is enough
+    dharm = {n: (p * x / rad + rad**p * CubicSpline(rad, (x / rad**p).T)(rad, 1).T) / (2 * rad)
+             for n, x in harm.items()}
+    nt, nz = 2 * (2 * xm.max() + 1), 2 * (2 * int(abs(xn).max()) // nfp + 1)
+    angle = (xm[:, None, None] * np.linspace(0, 2 * np.pi, nt, endpoint=False)[:, None]
+             - xn[:, None, None] * np.linspace(0, 2 * np.pi / nfp, nz, endpoint=False)).reshape(xm.size, -1)
+    cos, sin = np.cos(angle), np.sin(angle)
+
+    def total(name, i, h=harm):  # the series, d/dtheta and d/dzeta
+        c, s_ = h[name + "mnc_b"][:, i], h[name + "mns_b"][:, i]
+        return c @ cos + s_ @ sin, (s_ * xm) @ cos - (c * xm) @ sin, (c * xn) @ sin - (s_ * xn) @ cos
+
+    kc, ks = zero.copy(), zero.copy()
+    for i in range(s.size):
+        (R, Rt, Rz), (_, Zt, Zz), (_, nut, nuz) = (total(n, i) for n in ("r", "z", "nu"))
+        Rs, Zs, nus = (total(n, i, dharm)[0] for n in ("r", "z", "nu"))
+        g_theta = Rs * Rt + R**2 * nus * nut + Zs * Zt
+        g_zeta = Rs * Rz - R**2 * nus * (1 - nuz) + Zs * Zz
+        K = (g_zeta + iota[i] * g_theta) * total("b", i)[0] ** 2 / (G[i] + iota[i] * I[i])
+        kc[:, i], ks[:, i] = cos @ K, sin @ K
+    weight = np.where((xm == 0) & (xn == 0), 0.5, 1.0)[:, None] * 2 / (nt * nz)
+    return kc * weight / psi0 * bool(getattr(booz, "asym", False)), ks * weight / psi0
 
 
 AXIS_PIECES = 2  # cubic pieces on [0, r1]
@@ -307,11 +359,19 @@ def guiding_center_rhs(field, y, mu, mass, charge):
     fak1 = mass * (vpar * vpar / B + mu)
     C = -charge * iota + mass * vpar * dG_ds / (psi0 * B)
     F = charge + mass * vpar * dI_ds / (psi0 * B)
+    k_field = getattr(field, "K", None)  # duck-typed fields have no K
+    if k_field is not None:  # K, dK/dtheta, dK/dzeta; dK/dpsi cancels (White & Zakharov 2003, SIMSOPT)
+        K, _, dK_dtheta_r, dK_dzeta = k_field.modB_derivatives(r, theta, zeta)
+        C, F = C - mass * vpar * dK_dzeta / B, F - mass * vpar * r * dK_dtheta_r / B
+    theta_num = G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B
+    zeta_num = F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1
+    if k_field is not None:
+        theta_num, zeta_num = theta_num - r * K * fak1 * dB_dzeta, zeta_num + K * fak1 * r * dB_dtheta_r
     D_iota = F * G - C * I
     # ds/dt / (2 r), r dtheta/dt and dzeta/dt, all regular on the axis.
     sdot_2r = (I_r * dB_dzeta - G * dB_dtheta_r) * fak1 / (2 * D_iota * psi0)
-    r_thetadot = (G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B) / D_iota
-    zetadot = (F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1) / D_iota
+    r_thetadot = theta_num / D_iota
+    zetadot = zeta_num / D_iota
     vpardot = (C * r * dB_dtheta_r - F * dB_dzeta) * mu * B / D_iota
     return jnp.array([cos_t * sdot_2r - sin_t * r_thetadot,
                       sin_t * sdot_2r + cos_t * r_thetadot, zetadot, vpardot])
