@@ -1057,16 +1057,41 @@ tree_util.register_pytree_node(CombinedField,
                                CombinedField._tree_unflatten)
 
 
-def _bspline_prefilter(n, periodic):
-    """Matrix mapping n node values to cubic B-spline coefficients (periodic, or not-a-knot with 2 ghosts)."""
+def _bspline_prefilter_axis(values, axis, periodic):
+    """Exact O(n) differentiable cubic B-spline prefilter along ``axis`` via ``solvax``."""
+    import solvax
+
+    y = jnp.moveaxis(jnp.asarray(values), axis, 0)
+    n, dtype = y.shape[0], y.dtype
     if periodic:
-        A = (4 * np.eye(n) + np.roll(np.eye(n), 1, 1) + np.roll(np.eye(n), -1, 1)) / 6
-        return np.linalg.inv(A)
-    A = np.zeros((n + 2, n + 2))
-    for i in range(n):
-        A[i, i:i + 3] = (1 / 6, 4 / 6, 1 / 6)
-    A[n, :5] = A[n + 1, -5:] = (-1, 4, -6, 4, -1)  # third derivative continuous at the 2nd and penultimate knots
-    return np.linalg.inv(A)[:, :n]
+        d = jnp.full((n,), 4.0 / 6.0, dtype=dtype)
+        off = jnp.full((n,), 1.0 / 6.0, dtype=dtype)
+        c = solvax.cyclic_tridiagonal_solve(off, d, off, y)
+    elif n <= 4:
+        A = np.zeros((n + 2, n + 2))
+        for i in range(n):
+            A[i, i:i + 3] = (1 / 6, 4 / 6, 1 / 6)
+        A[n, :min(5, n + 2)] = (-1, 4, -6, 4, -1)[:min(5, n + 2)]
+        A[n + 1, -min(5, n + 2):] = (-1, 4, -6, 4, -1)[-min(5, n + 2):]
+        c = jnp.tensordot(jnp.asarray(np.linalg.inv(A)[:, :n], dtype=dtype), y, axes=([1], [0]))
+    else:
+        # Eliminating the two not-a-knot ghost equations gives c[1], c[-2] in closed form
+        # and reduces the remaining interior coefficients to an (n - 4) tridiagonal system.
+        c1 = (-y[0] + 8.0 * y[1] - y[2]) / 6.0
+        cn2 = (-y[-1] + 8.0 * y[-2] - y[-3]) / 6.0
+        m = n - 4
+        rhs = 6.0 * y[2:-2]
+        rhs = rhs.at[0].add(-c1).at[-1].add(-cn2)
+        dl = jnp.ones((m,), dtype=dtype).at[0].set(0.0)
+        d = jnp.full((m,), 4.0, dtype=dtype)
+        du = jnp.ones((m,), dtype=dtype).at[-1].set(0.0)
+        c_mid = solvax.tridiagonal_solve(dl, d, du, rhs)
+        c0 = 6.0 * y[1] - 4.0 * c1 - c_mid[0]
+        cm1 = 6.0 * y[0] - 4.0 * c0 - c1
+        cn1 = 6.0 * y[-2] - 4.0 * cn2 - c_mid[-1]
+        cn = 6.0 * y[-1] - 4.0 * cn1 - cn2
+        c = jnp.concatenate([cm1[None], c0[None], c1[None], c_mid, cn2[None], cn1[None], cn[None]], axis=0)
+    return jnp.moveaxis(c, 0, axis)
 
 
 def _bspline_weights(u, n, periodic):
@@ -1137,8 +1162,13 @@ class InterpolatedField(MagneticField):
             xyz = jnp.stack((r * np.cos(phi), r * np.sin(phi), z), -1).reshape(-1, 3)
             keep = np.arange(len(xyz)) if exclude is None else np.flatnonzero(~inside[:nph].ravel())
             source = field.source if isinstance(field, ExternalField) and field.params is None and not hasattr(field.source, "b_cyl") else None
-            batched = getattr(source, "B", source) if source is not None else vmap(field.B)  # one batched call is far cheaper than a vmap of single-point calls
-            if chunk_size is None and source is not None:
+            if source is not None:
+                batched = getattr(source, "B", source)
+            elif hasattr(field, "B_batch"):
+                batched = field.B_batch
+            else:
+                batched = vmap(field.B)  # one batched call is far cheaper than a vmap of single-point calls
+            if chunk_size is None and (source is not None or hasattr(field, "B_batch")):
                 chunk_size = 256  # a batched source bounds its own temporaries; 64 to 256 points per call are equally fast
             elif chunk_size is None:  # as many points per batch as fit in ~64 MiB of the source's compiled temporaries
                 temp = jit(batched).lower(xyz[:8]).compile().memory_analysis().temp_size_in_bytes
@@ -1157,10 +1187,9 @@ class InterpolatedField(MagneticField):
             self.valid = 1. - jnp.asarray(bad[:, :-1, :-1] | bad[:, 1:, :-1] | bad[:, :-1, 1:] | bad[:, 1:, 1:])
         self.field = field if exclude is not None and field is not None else None  # direct evaluation inside the guard band
         self.table = jnp.asarray(table)  # (nphi, nz, nr, 3) node values of (B_R, B_phi, B_Z), mgrid layout
-        nphi, nz, nr, _ = self.table.shape
-        c = jnp.einsum("pi,ijkc->pjkc", _bspline_prefilter(nphi, True), self.table)  # one axis at a time: no large intermediate
-        c = jnp.einsum("zj,pjkc->pzkc", _bspline_prefilter(nz, False), c)
-        self.coefficients = jnp.einsum("rk,pzkc->pzrc", _bspline_prefilter(nr, False), c)
+        c = _bspline_prefilter_axis(self.table, axis=0, periodic=True)
+        c = _bspline_prefilter_axis(c, axis=1, periodic=False)
+        self.coefficients = _bspline_prefilter_axis(c, axis=2, periodic=False)
 
     @classmethod
     def around(cls, field, surface, margin=0.05, n=48, **kwargs):

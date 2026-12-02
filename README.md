@@ -334,6 +334,26 @@ command if it is missing.
 | [`simple_examples`](examples/simple_examples) | Coils from near-axis or BOOZ_XFORM, perturbed coils, combined fields, MGRID |
 | [`paper`](examples/paper) | Integrator, gradient and Poincare figures |
 
+## HPC and multi-device execution
+
+ESSOS uses all visible CPU cores by default (`ESSOS_CPU_DEVICES` overrides the
+logical CPU device count) and automatically distributes batched Biot-Savart
+evaluations (`BiotSavart.B_batch`, used by `B_on_surface`, `b_cyl`, and
+`InterpolatedField`) across multiple GPUs or nodes via `jax.shard_map` while
+bounding reverse-mode memory with checkpointed chunks in both `B_batch` and the
+coil geometry penalties (`loss_coil_separation`, `loss_coil_surface_distance`,
+`loss_linkingnumber`, `loss_lorentz_force_coils`).
+
+On a multi-node GPU cluster with Slurm (such as NERSC Perlmutter with 4 GPUs per
+node), call `solvax.initialize_distributed()` (or `jax.distributed.initialize()`)
+at script startup and launch one task per GPU with the Slingshot NCCL plugin:
+
+```sh
+srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
+  shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
+  python3 optimize_coils.py
+```
+
 ## Testing
 
 ```sh
