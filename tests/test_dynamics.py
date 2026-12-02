@@ -1348,9 +1348,11 @@ def test_vmec_non_finite_steps_are_reported():
     assert failed.any() and jnp.all(tracing.status[failed] == 4)
     assert jnp.all(tracing.failure_times[failed] >= tracing.lcfs_times[failed])
     assert jnp.isinf(tracing.failure_times[~failed]).all()
-    # a failed orbit is neither lost nor confined: the aggregates say so instead of counting it
+    # a failed orbit is neither lost nor confined: fractions are over the orbits resolved at each time
     assert tracing.total_particles_unresolved == failed.sum() and jnp.isnan(tracing.lost_times[failed]).all()
-    assert jnp.isnan(tracing.loss_fractions).all() and jnp.isnan(tracing.total_particles_lost)
+    resolved = len(failed) - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0)
+    lost = (tracing.lost_times[:, None] >= 0) & (tracing.lost_times[:, None] <= tracing.times)
+    assert jnp.allclose(tracing.loss_fractions, jnp.sum(lost, axis=0) / resolved, equal_nan=True)
 
 
 def test_vmec_wall_already_crossed_at_the_exit_point_is_a_hit_at_the_exit_time():
@@ -1551,6 +1553,26 @@ def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
     np.testing.assert_allclose(trace.initial_conditions[0, 4], mu, rtol=1e-6)
 
 
+def test_collision_losses_between_saves_report_the_crossing_state():
+    """Saves after a stop are infinite; the energy and position of a loss are those of the root-found crossing."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
+    species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
+    particles = Particles([[1.05, 0., 0.], [1.05, 0., 0.]], [.9, -.9])
+
+    class Slab:  # |y| < 0.02
+        def evaluate_xyz(self, xyz):
+            return 0.02 - jnp.abs(xyz[1])
+
+    trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles, maxtime=4e-9,
+                    timestep=1e-10, times_to_trace=2, species=species, progress=False,
+                    condition=lambda t, y, args, **kwargs: Slab().evaluate_xyz(y[:3]))
+    fractions, count, times, energies, positions = trace.loss_fraction(Slab())
+    assert int(count) == 2 and jnp.all((times > 0) & (times < trace.times[1]))
+    np.testing.assert_allclose(jnp.abs(positions[:, 1]), 0.02, atol=1e-9)
+    np.testing.assert_allclose(energies, particles.energy, rtol=1e-2)  # 1 keV background, a few ns
+
+
 def test_loss_fraction_of_analytic_gyro_orbits():
     """Gyro-orbits of radius rho about guiding centres at distance d are lost
     iff d + rho > R, at the first sample where the orbit crosses R."""
@@ -1562,6 +1584,7 @@ def test_loss_fraction_of_analytic_gyro_orbits():
         (jnp.cos(times), jnp.sin(times), 0.0 * times), axis=-1)
     tracing = Tracing.__new__(Tracing)
     tracing.times, tracing.trajectories, tracing.model = times, xyz, "Lorentz"
+    tracing.failed, tracing.failure_times = jnp.zeros(4, bool), jnp.full(4, jnp.inf)
 
     fractions, n_lost, lost_times = tracing.loss_fraction(Sphere())
     # d=0.85 only reaches 0.95 < 1 and stays confined; d=1.5 starts outside
@@ -1650,7 +1673,14 @@ def test_loss_fraction_counts_particles_stopped_at_the_boundary(boundary):
     assert tracing.boundary_hits.tolist() == [False, False, False, True, True]
     assert float(fractions[-1]) == pytest.approx(0.4) and float(lost) == pytest.approx(2.0)
     assert float(fractions[-1]) == pytest.approx(float(jnp.mean(tracing.boundary_hits)))
-    assert times.tolist() == pytest.approx([-1, -1, -1, 0.9, 0.6])
+    # The loss time is the crossing, not the next save at 0.9 and 0.6, and it differentiates.
+    assert times.tolist() == pytest.approx([-1, -1, -1, 0.83, 0.57], abs=1e-9)
+    if boundary:
+        lost_time = lambda x0: Tracing(
+            field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.array([[x0, 0., 0.]]),
+            maxtime=1.0, timestep=0.01, times_to_trace=11, stopping_criteria=LevelsetStoppingCriterion(Plane()),
+        ).loss_fraction(Plane())[2][0]
+        assert float(jax.grad(lost_time)(0.93)) == pytest.approx(-1.0)
 
 
 def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
@@ -1690,8 +1720,9 @@ def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
     assert int(unresolved) == 1
     assert 0. < failure_times[2] < 1.
     assert np.isinf(np.asarray(failure_times)[[0, 1, 3]]).all()
-    np.testing.assert_allclose(times, [0.6, -1., np.nan, -1.], equal_nan=True)
-    assert np.isnan(fractions).all() and np.isnan(count)
+    np.testing.assert_allclose(times, [0.57, -1., np.nan, -1.], equal_nan=True)
+    # The failed orbit leaves the count of resolved orbits at its failure time.
+    assert float(count) == 1. and float(fractions[-1]) == pytest.approx(1 / 3) and float(fractions[0]) == 0.
 
 
 def test_loss_fraction_of_boris_wall_uses_event_state():

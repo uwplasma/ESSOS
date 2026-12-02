@@ -410,9 +410,10 @@ class BoozerTrace:
     ``states`` is ``(particles, n_save, 5)``: ``s, theta, zeta, v_par`` and the
     speed ``v``. Every saved state lies inside the plasma: after a loss it is
     held at the last interior state, and after thermalisation at that point.
-    ``loss_times`` is ``-1`` for particles that were not lost;
+    ``loss_times`` is the time at which ``s`` reaches 1, linear in ``s`` over
+    the crossing step, and ``-1`` for particles that were not lost;
     ``thermalized_times`` and ``failed_times`` likewise. A failed orbit
-    is frozen at its last finite state and is not counted as confined.
+    is frozen at its last finite state and is neither lost nor confined.
 
     ``energy_error`` covers interior steps only. The step that crosses the
     LCFS ends outside the field tables, where ``|B|`` is an extrapolation, so
@@ -440,12 +441,13 @@ class BoozerTrace:
                 else self.failed_times >= 0)
 
     def loss_fractions(self):
-        """Cumulative losses; failed or nonfinite trajectories are undefined."""
-        if (self.failed.any() or not np.isfinite(self.energy_error).all()
-                or not np.isfinite(self.states).all()):
-            raise RuntimeError("Loss fraction is undefined when particle trajectories fail; inspect failed_times")
-        lt = self.loss_times[self.lost]
-        return np.searchsorted(np.sort(lt), self.times, side="right") / self.loss_times.size
+        """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined."""
+        if self.failed_times is None and not (np.isfinite(self.energy_error).all() and np.isfinite(self.states).all()):
+            raise RuntimeError("Loss fraction is undefined when trajectories fail and failed_times is missing")
+        failed = np.sort(self.failed_times[self.failed]) if self.failed_times is not None else np.zeros(0)
+        lost = np.searchsorted(np.sort(self.loss_times[self.lost]), self.times, side="right")
+        with np.errstate(invalid="ignore"):  # NaN once no orbit is resolved
+            return lost / (self.loss_times.size - np.searchsorted(failed, self.times, side="right"))
 
 
 def _rk_step(rhs, y, dt, method):
@@ -501,7 +503,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
         def finish(carry, y1, h):
             """Accept ``y1`` after a step of ``h``: energy, collisions, loss and failure."""
             y, mu, t, alive, t_loss, t_therm, t_fail, err, e0, h_next, k, terminal, terminal_err = carry
-            s1, r1, th1, *_ = _chart(y1)
+            s0, (s1, r1, th1, *_) = _chart(y)[0], _chart(y1)
             B1 = field.modB_derivatives(r1, th1, y1[2])[0]
             e_orbit = 0.5 * y1[3] ** 2 + mu * B1
             step_err = jnp.abs(e_orbit / e0 - 1)
@@ -539,7 +541,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             terminal = jnp.where(lost, exterior, terminal)
             terminal_err = jnp.where(lost, step_err, terminal_err)
             therm = alive & ~lost & finite & thermal
-            t_loss = jnp.where(lost, t + h, t_loss)
+            t_loss = jnp.where(lost, t + h * (1 - s0) / (s1 - s0), t_loss)  # s = 1, linear in s
             t_therm = jnp.where(therm, t + h, t_therm)
             keep = alive & ~therm & finite
             y = jnp.where(keep & ~lost, y1, y)

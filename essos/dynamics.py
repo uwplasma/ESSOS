@@ -688,15 +688,11 @@ def _fill_stopped_trajectories(trajectories, times, criteria, args):
             time, current = sample
             active = active & remains_inside(time, current)
             state = jnp.where(active, current, previous)
-            return (state, active), (state, ~active)
+            return (state, active), state
 
         initial_active = remains_inside(times[0], trajectory[0])
-        _, (tail, clipped) = lax.scan(fill_state, (trajectory[0], initial_active), (times[1:], trajectory[1:]))
-        clipped = jnp.concatenate((~initial_active[None], clipped))
-        index = jnp.argmax(clipped)
-        # Retain the first clipped sample for testing a caller's loss surface.
-        first_clip = jnp.where(clipped.any(), index, len(times))
-        return jnp.vstack((trajectory[0], tail)), first_clip, trajectory[index]
+        _, tail = lax.scan(fill_state, (trajectory[0], initial_active), (times[1:], trajectory[1:]))
+        return jnp.vstack((trajectory[0], tail))
 
     return vmap(fill_trajectory)(trajectories)
 
@@ -1218,9 +1214,8 @@ class Tracing():
             return self._set_vmec_outputs(self.trace())
         trajectories, events, end_time, end_state, self.failed = self._trace()
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
-        self._event_times = jnp.where(any_event & ~self.failed, end_time, jnp.inf)
-        self._event_states = end_state
-        self.stopped = jnp.isfinite(self._event_times)
+        self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
+        self.stopped = any_event & ~self.failed
         self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
@@ -1229,7 +1224,7 @@ class Tracing():
         self.boundary_hits = self.stopped if self.stopping_criteria is not None else jnp.zeros_like(self.failed)
         self._trajectories = trajectories
         if self.stopping_criteria is not None:
-            self._trajectories, self._first_clip, self._clipped_state = _fill_stopped_trajectories(
+            self._trajectories = _fill_stopped_trajectories(
                 trajectories, self.times, self.stopping_criteria, self.args
             )
 
@@ -1304,17 +1299,22 @@ class Tracing():
                 trajectory = jnp.vstack([initial_condition, trajectory])
                 event_mask = hits[0] if n_criteria == 1 else tuple(hits[i] for i in range(n_criteria))
                 return trajectory, event_mask, end_time, end_state, failed
-            solution = self._solve(*self._terms(particle_key), 0.0, initial_condition, self.args, Event(self.condition),
+            # The state carries the failure flag of _with_failure_flag, and the events are root-found to their
+            # crossing times, as on the VMEC path.
+            conditions = tree_util.tree_map(lambda c: lambda t, y, args, **kw: c(t, y[:-1], args, **kw), self.condition)
+            solution = self._solve(*self._terms(particle_key, flag=True), 0.0, jnp.append(initial_condition, 0.0),
+                                   self.args, Event((conditions, _failed_event), root_finder=_EVENT_ROOT_FINDER),
                                    throw=self.model in ('GuidingCenter', 'FullOrbit', 'FieldLine'))
-            trajectory, end_state = solution.ys[0], solution.ys[1][0]
+            trajectory, end_state = solution.ys[0][:, :-1], solution.ys[1][0, :-1]
             if self._axis_regular:
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
-            failed = ~jnp.isfinite(end_state).all() | ~(
+            events, bad = solution.event_mask
+            failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
             )
-            return trajectory, solution.event_mask, solution.ts[1][0], end_state, failed
+            return trajectory, events, solution.ts[1][0], end_state, failed
 
         return compute_trajectory
 
@@ -1391,9 +1391,9 @@ class Tracing():
         dt0, model = self.timestep, self.model
         if model in _SDE_MODELS:
             drift, diffusion, solver, dim = _SDE_MODELS[model]
-            # With flag (segments), a vmapped solve of an orbit that starts at maxtime evaluates the path
-            # one step past it.
-            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + flag * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
+            # A vmapped VMEC segment (the only caller with events) of an orbit that starts at maxtime
+            # evaluates the path one step past it.
+            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
             terms = MultiTerm(ODETerm(flagged(self._vector_field(drift))),
                               ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm))
@@ -1579,9 +1579,11 @@ class Tracing():
         r["event_mask"] = r["boundary_hits"]
         wall = self.exterior_field is not None
         lost = r["wall_times"] if wall else r["lcfs_times"]
-        unresolved = jnp.sum(r["failed"])  # a failed orbit is neither lost nor confined: the aggregates are NaN
-        r.update(loss_fractions=jnp.where(unresolved > 0, jnp.nan, jnp.mean(lost[:, None] <= self.times[None, :], axis=0)),
-                 total_particles_lost=jnp.where(unresolved > 0, jnp.nan, jnp.sum(jnp.isfinite(lost))),
+        # A failed orbit is neither lost nor confined: fractions are over the orbits resolved at each time.
+        unresolved = jnp.sum(r["failed"])
+        resolved = len(lost) - jnp.sum(r["failure_times"][:, None] <= self.times, axis=0)
+        r.update(loss_fractions=jnp.sum(lost[:, None] <= self.times, axis=0) / resolved,
+                 total_particles_lost=jnp.sum(jnp.isfinite(lost)),
                  lost_times=jnp.where(r["failed"], jnp.nan, jnp.where(jnp.isfinite(lost), lost, -1)),
                  total_particles_unresolved=unresolved)
         if self.model in _GUIDING_CENTER_COLLISION_MODELS:
@@ -1606,8 +1608,11 @@ class Tracing():
     def trajectories(self, value):
         self._trajectories = value
     
-    def energy(self):
-        """Kinetic energy in J at each saved time, per particle; it does not include the potential energy q Phi."""
+    def energy(self, trajectories=None):
+        """Kinetic energy in J at each saved time, per particle; it does not include the potential energy q Phi.
+
+        ``trajectories`` (particles, times, state) replaces the saved states; mu stays that of the saved launch."""
+        states = self.trajectories if trajectories is None else trajectories
         assert 'GuidingCenter' in self.model or 'FullOrbit' in self.model or 'FullOrbit_Boris' in self.model, "Energy calculation is only available for GuidingCenter and FullOrbit models"
         mass = self.particles.mass
 
@@ -1622,7 +1627,7 @@ class Tracing():
                 vpar = trajectory[:, 3]
                 AbsB = vmap(self.field.AbsB)(xyz)                
                 return 0.5 * mass * jnp.square(vpar) + mu * AbsB
-            energy = vmap(compute_energy)(self.trajectories, mu_array)
+            energy = vmap(compute_energy)(states, mu_array)
         elif self.model == 'GuidingCenterCollisionsMuIto' or self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
             def compute_energy(trajectory):
                 xyz = trajectory[:, :3]                
@@ -1630,18 +1635,18 @@ class Tracing():
                 mu = trajectory[:, 4]*self.particles.mass*SPEED_OF_LIGHT**2
                 AbsB = vmap(self.field.AbsB)(xyz)
                 return self.particles.mass * vpar**2 / 2 + mu*AbsB
-            energy = vmap(compute_energy)(self.trajectories)            
+            energy = vmap(compute_energy)(states)            
         elif self.model == 'GuidingCenterCollisions':
             def compute_energy(trajectory):
                 return 0.5 * mass * trajectory[:, 3]**2
-            energy = vmap(compute_energy)(self.trajectories)
+            energy = vmap(compute_energy)(states)
 
         else:  # the full-orbit models: FullOrbit, FullOrbit_Boris, FullOrbitAdaptative, FullOrbitCollisions
             def compute_energy(trajectory):
                 vxvyvz = trajectory[:, 3:]
                 v_squared = jnp.sum(jnp.square(vxvyvz), axis=1)
                 return 0.5 * mass * v_squared
-            energy = vmap(compute_energy)(self.trajectories)
+            energy = vmap(compute_energy)(states)
 
         return energy
     
@@ -1714,67 +1719,58 @@ class Tracing():
             
     @partial(jit, static_argnums=(0, 1, 2))
     def loss_fraction(self, boundary=None, r_max=1.0):
-        """Cumulative physical loss fraction, number lost and first saved loss time.
+        """Cumulative loss fraction, number lost and loss time of each particle.
 
-        Tests the requested boundary (negative signed distance or s >= r_max).
-        An event endpoint on the requested surface counts at the first save time at
-        or after the event. A stop before this surface has no observed loss (-1);
-        inspect ``stopped`` and ``event_mask`` to distinguish a stop from a full trace.
-        Failed orbits without a confirmed loss have NaN loss times and make the
-        aggregate loss fraction and number lost NaN. These outputs describe returned
-        traces. Fixed-step GuidingCenter, FullOrbit and FieldLine still raise on
-        Diffrax solver exceptions. Collision models also return
-        the energy and position of each lost particle.
+        A particle is lost when it reaches ``boundary`` (signed distance <= 0), or
+        s >= r_max when ``boundary`` is None. The loss time is the crossing time:
+        the root-found event time when the orbit stopped on this boundary, otherwise
+        the linear interpolation of the distance between the states on either side:
+        two saves, or the last save and the end of the solve (FullOrbit_Boris tests
+        its stopping criteria at the saved times only).
+        It is -1 for particles that were not lost, including those stopped by another
+        criterion (see ``stopped`` and ``event_mask``), and NaN for failed orbits
+        (``failed``, ``failure_times``) not lost before failing. Such an orbit is
+        neither lost nor confined: the fraction at each saved time is over the orbits
+        resolved at that time. Fixed-step GuidingCenter, FullOrbit and FieldLine
+        raise when max_steps is reached. Collision models also return the energy and
+        position at the loss.
         """
-        xyz = self.trajectories[:, :, :3]
-        n, nt = xyz.shape[0], len(self.times)
-        finite = jnp.isfinite(self.trajectories).all(axis=2)
-        if boundary is None:
-            lost_mask = finite & (xyz[:, :, 0] >= r_max)
-        else:
-            distances = vmap(boundary.evaluate_xyz)(jnp.where(finite[..., None], xyz, 0).reshape(-1, 3))
-            distances = distances.reshape(n, nt)
-            lost_mask = finite & jnp.isfinite(distances) & (distances < 0)
+        def distance(states):  # positive inside; non-finite states are marked by ``ok``
+            ok = jnp.isfinite(states).all(-1)
+            xyz = jnp.where(ok[..., None], states[..., :3], 0.)
+            d = r_max - xyz[..., 0] if boundary is None else vmap(boundary.evaluate_xyz)(
+                xyz.reshape(-1, 3)).reshape(ok.shape)
+            return jnp.where(ok, d, 1.), ok & jnp.isfinite(d)
 
-        def at_surface(points, valid):
-            points = jnp.where(valid[:, None], points[:, :3], 0)
-            if boundary is None:
-                return valid & (points[:, 0] >= r_max)
-            distances = vmap(boundary.evaluate_xyz)(points)
-            return valid & jnp.isfinite(distances) & (distances <= 0)
+        def crossing(t0, d0, t1, d1):  # zero of the distance, linear between (t0, d0 > 0) and (t1, d1 <= 0)
+            inside = d0 > 0
+            return t1 - (t1 - t0) * jnp.where(inside, jnp.maximum(-d1, 0.) / jnp.where(inside, d0 - d1, 1.), 0.)
 
-        sample_indices = jnp.arange(nt)
-        first_clip = getattr(self, "_first_clip", None)
-        if first_clip is not None:
-            finite_clip = jnp.isfinite(self._clipped_state).all(axis=1)
-            clip_crossed = at_surface(self._clipped_state, finite_clip)
-            lost_mask |= clip_crossed[:, None] & (sample_indices == first_clip[:, None])
-
-        event_times = getattr(self, "_event_times", None)
-        if event_times is not None:
-            event_crossed = at_surface(self._event_states, jnp.isfinite(event_times))
-            save = jnp.searchsorted(self.times, event_times)
-            lost_mask |= event_crossed[:, None] & (sample_indices == save[:, None])
-
-        lost = lost_mask.any(axis=1)
-        index = jnp.where(lost, jnp.argmax(lost_mask, axis=1), -1)
-        failed = getattr(self, "failed", None)
-        if failed is None:
-            failed = ~finite.all(axis=1)
-        unresolved = failed & ~lost
-        lost_times = jnp.where(lost, self.times[index], jnp.where(unresolved, jnp.nan, -1))
-        counts = jnp.bincount(jnp.where(lost, index, nt), length=nt + 1)[:-1]
-        fractions = jnp.cumsum(counts) / n
-        out = (jnp.where(unresolved.any(), jnp.nan, fractions),
-               jnp.where(unresolved.any(), jnp.nan, jnp.sum(lost)), lost_times)
+        times, n = self.times, len(self.trajectories)
+        rows = jnp.arange(n)
+        d, ok = distance(self.trajectories)
+        outside = ok & (d <= 0)
+        i = jnp.argmax(outside, axis=1)
+        before = jnp.where((i > 0) & ok[rows, i - 1], d[rows, i - 1], 0.)
+        t_loss = jnp.where(outside.any(1), crossing(times[i - 1], before, times[i], d[rows, i]), jnp.inf)
+        states = self.trajectories[rows, i]
+        if hasattr(self, "_end_times"):
+            # A root-found stop on this boundary lies on it to the root tolerance.
+            d_end, ok_end = distance(self._end_states)
+            j = jnp.searchsorted(times, self._end_times) - 1  # the last save before the end of the solve
+            before = jnp.where((j >= 0) & ok[rows, j], d[rows, j], 0.)
+            hit = ok_end & (d_end <= 1e-8 * jnp.abs(d[:, 0]))
+            t_end = jnp.where(hit, crossing(times[j], before, self._end_times, d_end), jnp.inf)
+            states = jnp.where((t_end < t_loss)[:, None], self._end_states, states)
+            t_loss = jnp.minimum(t_loss, t_end)
+        lost = jnp.isfinite(t_loss)
+        unresolved = self.failed & ~lost
+        resolved = n - jnp.sum(unresolved[:, None] & (self.failure_times[:, None] <= times), axis=0)
+        out = (jnp.sum(t_loss[:, None] <= times, axis=0) / resolved, jnp.sum(lost),
+               jnp.where(lost, t_loss, jnp.where(unresolved, jnp.nan, -1.)))
         if self.model not in _GUIDING_CENTER_COLLISION_MODELS:
             return out
-        rows, safe = jnp.arange(n), jnp.clip(index, 0, nt - 1)
-        if boundary is None:  # an LCFS event leaves non-finite states behind
-            finite = jnp.isfinite(self.trajectories).all(axis=2)
-            safe = lax.cummax(jnp.where(finite, jnp.arange(nt), 0), axis=1)[rows, safe]
-        return out + (jnp.where(lost, self.energy()[rows, safe], 0.),
-                      jnp.where(lost[:, None], xyz[rows, safe], 0.))
+        return out + (jnp.where(lost, self.energy(states[:, None])[:, 0], 0.), jnp.where(lost[:, None], states[:, :3], 0.))
 
 
     def poincare_plot(self, shifts = [jnp.pi/2], orientation = 'toroidal', length = 1, ax=None, show=True, color=None, **kwargs):
