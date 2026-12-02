@@ -199,7 +199,7 @@ booz = Booz_xform(verbose=0, mboz=32, nboz=32)
 booz.read_wout("wout.nc", flux=False)
 with Dataset("wout.nc") as wout:
     phi_edge = float(wout.variables["phi"][-1])  # boundary toroidal flux
-field = BoozerField.from_booz_xform(booz, psi0=-phi_edge / (2 * np.pi))
+field = BoozerField.from_booz_xform(booz, dpsi_ds=phi_edge / (2 * np.pi))
 
 n = 1000
 speed = np.sqrt(2 * 3.5e6 * ONE_EV / ALPHA_PARTICLE_MASS)
@@ -212,11 +212,15 @@ print(result.lost.mean(), result.loss_fractions())
 
 `BoozerField.from_booz_xform` runs the transform on all surfaces in one jitted pass; a `booz.run()` beforehand (the NumPy loop over surfaces) is accepted and takes about twice as long for the 100-surface ARIES-CS `wout`.
 
-`psi0` is minus VMEC's boundary toroidal flux over `2 pi`. A particle
+`dpsi_ds` is VMEC's signed boundary toroidal flux over `2 pi`; with `signgs=-1` (the default, VMEC's left-handed coordinates) the tracer uses `psi0 = -dpsi_ds`. A particle
 is lost at `s = 1`; `result.loss_times` and `result.states` hold when and where.
 
 Boozer tracing evaluates `|B| = sum [bc_mn(s) cos(m theta - n zeta) + bs_mn(s) sin(m theta - n zeta)]`
 and its derivatives, together with the flux functions `G`, `I` and `iota`.
+`from_booz_xform(..., with_K=True)` adds the radial covariant component `K` of
+`B = G grad(zeta) + I grad(theta) + K grad(psi)` (White & Zakharov 2003), zero in vacuum and
+0.5-2% of `G + iota I` at 4-5% beta. Over 80 microseconds, 3.5 MeV alphas in W7-X at 4.5% beta
+stay within `s` of `2e-3` of the VMEC-coordinate tracer with `K` and `1.3e-2` without (medians).
 
 ## Comparison with other codes
 
@@ -291,6 +295,19 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
 - **Model choice.** `FieldLineArclength` traces a fixed physical length so
   rescaling `B` does not change the run; `FieldLineToroidal` sets coverage
   directly in toroidal angle for flux-coordinate fields.
+
+## Optional extras
+
+`pip install essos` installs the core. Three features need an extra:
+
+```sh
+pip install 'essos[booz]'            # BOOZ_XFORM transform for essos.boozer
+pip install 'essos[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
+pip install 'essos[vmex]'            # examples that build VMEX equilibria
+```
+
+Importing `essos.multiobjectiveoptimizer` without its extra raises an
+`ImportError` with this command.
 
 ## Optional: near-axis fields
 

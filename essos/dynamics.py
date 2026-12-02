@@ -521,9 +521,8 @@ def GuidingCenterCollisionsDrift(t,
 def _gc_quantities(field, points):
     """Guiding-center field quantities, fused when the field provides them.
 
-    Fields that do not override ``MagneticField.gc_quantities`` (for example
-    :class:`Vmec`, or a field that is not a pytree) use their individual
-    methods; the choice is made at trace time.
+    Fields that do not override ``MagneticField.gc_quantities`` use their
+    individual methods; the choice is made at trace time.
     """
     fused = getattr(type(field), "gc_quantities", None)
     if fused is not None and fused is not MagneticField.gc_quantities:

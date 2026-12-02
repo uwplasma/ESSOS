@@ -1,7 +1,15 @@
-"""Fixed-step K=0 Boozer guiding-centre tracing (White, 2014).
+"""Fixed-step Boozer guiding-centre tracing (White, 2014).
 
+B = G grad(zeta) + I grad(theta) + K grad(psi); the finite-beta K is an optional
+second spectrum (``BoozerField.K``; None means K = 0).
 Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
-sqrt(s) for axis regularity; interpolate iota, G and I in s. Explicit RK runs in
+sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
+surface r1 each harmonic is two cubic pieces that join the spline at r1 in
+value, slope and curvature and start at the axis value and slope of
+x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
+an analytic |B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so |B| is C1 there; the angle
+table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
 slowing down and energy diffusion (Boozer & Kuo-Petravic, 1981).
@@ -26,11 +34,6 @@ from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, J
 jax.config.update("jax_enable_x64", True)
 
 
-def psi0_from_vmec(phi_edge):
-    """Boozer guiding-centre psi0 from VMEC's edge toroidal flux [Wb]."""
-    return -float(phi_edge) / (2 * np.pi)
-
-
 @jax.jit  # compiled once per (knots, data) shape: an eager fit dispatches every operation
 def _spline(x, y):
     sp = cubic_spline(jnp.asarray(x, float), jnp.asarray(y, float))
@@ -53,28 +56,28 @@ class BoozerField(eqx.Module):
     nfp: int = eqx.field(static=True)
     sine_coef: jax.Array | None = None
     table: jax.Array | None = None  # theta row 0: m=0; remaining rows: m>0
+    K: BoozerField | None = None  # spectrum of K = B . dr/dpsi; None means K = 0
 
     @classmethod
-    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, psi0, nfp, mode_tolerance=1e-6, *, bmns=None,
-                  angle_grid=6):
-        """Build from half-mesh Boozer tables.
+    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, mode_tolerance=1e-6, bmns=None,
+                  angle_grid=6, signgs=-1, k=None):
+        """``from_arrays`` after dropping small modes, with an optional angle table.
 
-        ``bmnc`` and optional sine coefficients ``bmns`` are ``(modes, len(s))``;
-        ``xn``
-        includes the ``nfp`` factor; ``psi0`` uses the Boozer convention
-        (``-VMEC phi[-1]/(2 pi)``).  Modes whose amplitude never exceeds
-        ``mode_tolerance`` times the largest amplitude are dropped.
-
-        With ``angle_grid`` (default 6 points per shortest wavelength, or a
+        Modes whose amplitude never exceeds ``mode_tolerance`` times the largest
+        amplitude are dropped. With ``angle_grid`` (default 6 points per shortest wavelength, or a
         ``(ntheta, nzeta)`` pair) the spectrum is summed once on a uniform grid in
         ``theta`` and one field period of ``zeta``, and evaluated by periodic
         quintic B-splines in the angles with continuous radial splines. A step
         then costs the same for any number of modes; a scalar ``angle_grid`` is
         used only above ``TABLE_MODES`` modes, below which the sum is cheaper. ``angle_grid=None``, or a
         toroidal mode number that is not a multiple of ``nfp``, sums the modes at
-        every evaluation.
+        every evaluation. Mode selection and the table need host arrays. ``k = (kmnc, kmns)`` from
+        :func:`k_harmonics` becomes the field ``K``, built the same way.
         """
-        s = np.asarray(s, float)
+        if k is not None and any(np.any(x) for x in k):
+            options = dict(dpsi_ds=dpsi_ds, nfp=nfp, mode_tolerance=mode_tolerance, angle_grid=angle_grid, signgs=signgs)
+            K = cls.from_booz(s, k[0], xm, xn, iota, G, I, bmns=k[1], **options)
+            return dataclasses.replace(cls.from_booz(s, bmnc, xm, xn, iota, G, I, bmns=bmns, **options), K=K)
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
         sine = None if bmns is None else np.asarray(bmns, float)
@@ -82,40 +85,77 @@ class BoozerField(eqx.Module):
             raise ValueError("bmns must be finite and have the same shape as bmnc")
         amplitude = (np.abs(bmnc) if sine is None else np.hypot(bmnc, sine)).max(axis=1)
         keep = amplitude > mode_tolerance * amplitude.max()
-        bmnc, xm, xn = bmnc[keep], xm[keep], np.asarray(xn, int)[keep]
-        r = np.sqrt(s)
-        scaled = np.where(xm[:, None] > 0, bmnc / r, bmnc)
-        r_knots, b_coef = _spline(r, scaled.T)
-        sine_coef = None
-        if sine is not None and np.any(sine[keep]):
-            scaled_sine = np.where(xm[:, None] > 0, sine[keep] / r, sine[keep])
-            _, sine_coef = _spline(r, scaled_sine.T)
-        table = None
-        if (angle_grid is not None and np.all(xn % int(nfp) == 0)
-                and (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
-            nt, nz = ((max(16, angle_grid * int(np.abs(xm).max())),
-                       max(16, angle_grid * int(np.abs(xn).max()) // int(nfp)))
-                      if np.ndim(angle_grid) == 0 else map(int, angle_grid))
-            table = _angle_table(np.asarray(b_coef), None if sine_coef is None else np.asarray(sine_coef),
-                                 xm, xn, int(nfp), nt, nz)
-        profiles = np.stack([iota, G, np.asarray(I, float)], axis=1)
-        # Axis row: iota and G extrapolated linearly, I(0) = 0.
-        axis = profiles[0] - s[0] * (profiles[1] - profiles[0]) / (s[1] - s[0])
-        axis[2] = 0.0
-        s_prof = np.concatenate([[0.0], s])
-        profiles = np.vstack([axis, profiles])
-        s_knots, profile_coef = _spline(s_prof, profiles)
-        return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn),
-                   float(psi0), int(nfp), sine_coef, table)
+        xm, xn = xm[keep], np.asarray(xn, int)[keep]
+        sine = sine[keep] if sine is not None and np.any(sine[keep]) else None
+        field = cls.from_arrays(s, bmnc[keep], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=sine, signgs=signgs)
+        if (angle_grid is None or not np.all(xn % int(nfp) == 0)
+                or not (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
+            return field
+        nt, nz = ((max(16, angle_grid * int(np.abs(xm).max())),
+                   max(16, angle_grid * int(np.abs(xn).max()) // int(nfp)))
+                  if np.ndim(angle_grid) == 0 else map(int, angle_grid))
+        table = _angle_table(np.asarray(field.b_coef), None if sine is None else np.asarray(field.sine_coef),
+                             xm, xn, int(nfp), nt, nz)
+        return dataclasses.replace(field, table=table)
 
     @classmethod
-    def from_booz_xform(cls, booz, psi0, mode_tolerance=1e-6, angle_grid=6):
-        """Build from a ``Booz_xform`` that has read a wout.
+    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, bmns=None, signgs=-1, k=None):
+        """Build from half-mesh Boozer tables, differentiable in every array and in ``dpsi_ds``.
+
+        ``bmnc`` and optional ``bmns`` are ``(modes, len(s))``; ``xn`` includes the
+        ``nfp`` factor. ``dpsi_ds`` is the signed flux factor ``Phi_edge / (2 pi)``
+        in Wb/rad. With ``B = c (grad s x grad theta + iota grad zeta x grad s)``,
+        the flux through a ``zeta`` section is ``dPhi/ds = 2 pi B^zeta sqrt(g) =
+        2 pi c`` along ``e_s x e_theta = sqrt(g) grad zeta``; VMEC and
+        ``booz_xform`` orient it by the sign ``signgs`` of ``sqrt(g)`` (VMEC's
+        ``phips = signgs phi' / 2 pi``), so ``c = signgs * dpsi_ds``. The tracer's
+        ``psi0`` is ``c``: its radial drift at ``I = 0`` is
+        ``-mu (dB/dtheta) / (q c)``. ``signgs = -1`` (left-handed, every VMEC file
+        in use) gives ``psi0 = -dpsi_ds``.
+
+        No mode is dropped and no angle table is built, so ``|B|`` is the mode
+        sum: in the QA reactor field a right-hand side costs about 2 times that of
+        the tabulated ``from_booz_xform`` field at 128 modes and 8 times at 512. Use ``from_arrays`` to differentiate
+        through the tables, and ``from_booz`` or ``from_booz_xform`` to trace at
+        fixed geometry. ``k = (kmnc, kmns)`` gives ``K`` the same way.
+        """
+        if signgs not in (-1, 1):
+            raise ValueError("signgs must be -1 or 1")
+        s, bmnc = jnp.asarray(s, float), jnp.asarray(bmnc, float)
+        xm, xn = np.asarray(xm, int), np.asarray(xn, int)
+        if s.ndim != 1 or s.size < 2 or bmnc.shape != (xm.size, s.size) or xn.shape != xm.shape:
+            raise ValueError("bmnc must have shape (modes, len(s)) with len(s) >= 2, and xn the shape of xm")
+        if any(jnp.shape(p) != s.shape for p in (iota, G, I)) or (bmns is not None and jnp.shape(bmns) != bmnc.shape):
+            raise ValueError("iota, G and I need the shape of s, and bmns the shape of bmnc")
+        s = eqx.error_if(s, ~jnp.all(jnp.isfinite(s)) | (s[0] <= 0) | jnp.any(jnp.diff(s) <= 0),
+                         "s must be finite, positive and strictly increasing")
+        r = jnp.sqrt(s)
+
+        def coefficients(table):
+            return _axis_pieces(*_spline(r, jnp.where(xm[:, None] > 0, jnp.asarray(table, float) / r, table).T), xm)
+
+        profiles = jnp.stack(jnp.broadcast_arrays(*(jnp.asarray(p, float) for p in (iota, G, I))), axis=1)
+        # Axis row: iota and G extrapolated linearly, I(0) = 0, as in ``from_booz``.
+        axis = (profiles[0] - s[0] * (profiles[1] - profiles[0]) / (s[1] - s[0])).at[2].set(0.0)
+        s_knots, profile_coef = _spline(jnp.concatenate((jnp.zeros(1), s)), jnp.vstack((axis, profiles)))
+        r_knots, b_coef = coefficients(bmnc)
+        sine_coef = None if bmns is None else coefficients(bmns)[1]
+        K = None if k is None else cls.from_arrays(s, k[0], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=k[1],
+                                                   signgs=signgs)
+        return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn), signgs * dpsi_ds,
+                   int(nfp), sine_coef, None, K)
+
+    @classmethod
+    def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1, with_K=False):
+        """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
 
         A transform that has not been run takes one jitted, batched pass over every
         surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
         faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
+        ``with_K`` adds the finite-beta ``K`` of :func:`k_harmonics`, which needs ``booz.run()``.
         """
+        if with_K and getattr(booz, "bmnc_b", None) is None:
+            booz.run()
         if getattr(booz, "bmnc_b", None) is None:
             options = {"magnetic_only": True} if "magnetic_only" in inspect.signature(booz.run_jax).parameters else {}
             out = booz.run_jax(**options)
@@ -123,13 +163,15 @@ class BoozerField(eqx.Module):
             surfaces = slice(None) if booz.compute_surfs is None else list(booz.compute_surfs)
             return cls.from_booz(np.asarray(booz.s_in)[surfaces], np.asarray(out["bmnc_b"]).T,
                                  out["ixm_b"], out["ixn_b"], out["iota_b"], out["bvco_b"], out["buco_b"],
-                                 psi0, int(booz.nfp), mode_tolerance, bmns=sine, angle_grid=angle_grid)
+                                 dpsi_ds=dpsi_ds, nfp=int(booz.nfp), mode_tolerance=mode_tolerance, bmns=sine,
+                                 angle_grid=angle_grid, signgs=signgs)
         sine = getattr(booz, "bmns_b", None)
         if bool(getattr(booz, "asym", False)) and sine is None:
             raise ValueError("Asymmetric Boozer transform requires bmns_b")
         return cls.from_booz(booz.s_b, booz.bmnc_b, booz.xm_b, booz.xn_b, booz.iota,
-                             booz.Boozer_G, booz.Boozer_I, psi0, int(booz.nfp), mode_tolerance,
-                             bmns=sine, angle_grid=angle_grid)
+                             booz.Boozer_G, booz.Boozer_I, dpsi_ds=dpsi_ds, nfp=int(booz.nfp),
+                             mode_tolerance=mode_tolerance, bmns=sine, angle_grid=angle_grid, signgs=signgs,
+                             k=k_harmonics(booz, signgs * dpsi_ds) if with_K else None)
 
     def profiles(self, s):
         """``(iota, G, I)`` and their ``s`` derivatives."""
@@ -158,6 +200,74 @@ class BoozerField(eqx.Module):
 
     def modB(self, s, theta, zeta):
         return self.modB_derivatives(jnp.sqrt(s), theta, zeta)[0]
+
+
+def k_harmonics(booz, psi0):
+    """Harmonics ``(kmnc, kmns)`` of ``K = B . dr/dpsi`` on the surfaces of a run ``booz``, ``psi = psi0 s``.
+
+    ``K = (g_{psi zeta} + iota g_{psi theta}) / sqrt(g)`` with ``sqrt(g) = (G + iota I) / B^2`` and
+    positions ``(R, zeta - nu, Z)`` (SIMSOPT ``BoozerRadialInterpolant.compute_K``); ``d/ds`` of each
+    harmonic divided by ``sqrt(s)^min(m, 1)`` is a cubic spline in ``sqrt(s)``.
+    """
+    from scipy.interpolate import CubicSpline
+
+    xm, xn, nfp = np.asarray(booz.xm_b, int), np.asarray(booz.xn_b, float), int(booz.nfp)
+    s, G, I, iota = (np.asarray(x, float) for x in (booz.s_b, booz.Boozer_G, booz.Boozer_I, booz.iota))
+    rad, zero = np.sqrt(s), np.zeros((xm.size, s.size))
+    harm = {n + p: zero if np.ndim(getattr(booz, n + p, None)) != 2 else np.asarray(getattr(booz, n + p), float)
+            for n in ("b", "r", "z", "nu") for p in ("mnc_b", "mns_b")}
+    p = np.minimum(xm, 1)[:, None]  # dividing by sqrt(s)^m amplifies high-m noise; m <= 1 is enough
+    dharm = {n: (p * x / rad + rad**p * CubicSpline(rad, (x / rad**p).T)(rad, 1).T) / (2 * rad)
+             for n, x in harm.items()}
+    nt, nz = 2 * (2 * xm.max() + 1), 2 * (2 * int(abs(xn).max()) // nfp + 1)
+    angle = (xm[:, None, None] * np.linspace(0, 2 * np.pi, nt, endpoint=False)[:, None]
+             - xn[:, None, None] * np.linspace(0, 2 * np.pi / nfp, nz, endpoint=False)).reshape(xm.size, -1)
+    cos, sin = np.cos(angle), np.sin(angle)
+
+    def total(name, i, h=harm):  # the series, d/dtheta and d/dzeta
+        c, s_ = h[name + "mnc_b"][:, i], h[name + "mns_b"][:, i]
+        return c @ cos + s_ @ sin, (s_ * xm) @ cos - (c * xm) @ sin, (c * xn) @ sin - (s_ * xn) @ cos
+
+    kc, ks = zero.copy(), zero.copy()
+    for i in range(s.size):
+        (R, Rt, Rz), (_, Zt, Zz), (_, nut, nuz) = (total(n, i) for n in ("r", "z", "nu"))
+        Rs, Zs, nus = (total(n, i, dharm)[0] for n in ("r", "z", "nu"))
+        g_theta = Rs * Rt + R**2 * nus * nut + Zs * Zt
+        g_zeta = Rs * Rz - R**2 * nus * (1 - nuz) + Zs * Zz
+        K = (g_zeta + iota[i] * g_theta) * total("b", i)[0] ** 2 / (G[i] + iota[i] * I[i])
+        kc[:, i], ks[:, i] = cos @ K, sin @ K
+    weight = np.where((xm == 0) & (xn == 0), 0.5, 1.0)[:, None] * 2 / (nt * nz)
+    return kc * weight / psi0 * bool(getattr(booz, "asym", False)), ks * weight / psi0
+
+
+AXIS_PIECES = 2  # cubic pieces on [0, r1]
+# Cubics on [0, 1/2] and [1/2, 1], highest power first, from the axis value and slope and the value, slope and
+# half curvature at 1; rows: axis conditions, C2 joint at 1/2, conditions at 1.
+_AXIS_PIECE_MAP = np.linalg.solve(np.array(
+    [[0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0],
+     [1 / 8, 1 / 4, 1 / 2, 1, 0, 0, 0, -1], [3 / 4, 1, 1, 0, 0, 0, -1, 0], [3 / 2, 1, 0, 0, 0, -1, 0, 0],
+     [0, 0, 0, 0, 1 / 8, 1 / 4, 1 / 2, 1], [0, 0, 0, 0, 3 / 4, 1, 1, 0], [0, 0, 0, 0, 3 / 2, 1, 0, 0]]),
+    np.eye(8)[:, [0, 1, 5, 6, 7]])
+
+
+def _axis_pieces(knots, coef, xm):
+    """Prepend to a radial spline two cubic pieces on ``[0, r1]`` that start at the axis value and slope of
+    x^m (C0 + C1 x^2 + C2 x^4), x = r / r1, and join the spline at r1 in value, slope and curvature.
+
+    ``coef`` is ``(4, pieces, modes)``, highest power first, of each harmonic divided by r for m > 0; the C_k match
+    it at r1 in value, r1 d/dr and r1^2 d^2/dr^2. At the axis m = 0 has no slope and m >= 2 no value.
+    """
+    r1, (a, da, d2a) = knots[0], (coef[3, 0], coef[2, 0], 2 * coef[1, 0])
+    has_m = xm > 0
+    target = jnp.stack([jnp.where(has_m, r1 * a, a), r1 * jnp.where(has_m, a + r1 * da, da),
+                        r1**2 * jnp.where(has_m, 2 * da + r1 * d2a, d2a)], -1)
+    e = xm[:, None] + 2 * np.arange(3)  # exponents of x; rows: value, first, second derivative at x = 1
+    c0 = jnp.linalg.solve(np.stack([np.ones_like(e), e, e * (e - 1)], 1).astype(float), target[..., None])[:, 0, 0]
+    # In units of r1: B_0 or B_1 / r on the axis, slope of B_2 / r there, and the spline's value, slope, curvature / 2.
+    ends = jnp.stack([jnp.where(xm == 0, c0, jnp.where(xm == 1, c0 / r1, 0.0)), jnp.where(xm == 2, c0 / r1, 0.0),
+                      a, r1 * da, r1**2 * d2a / 2])
+    pieces = (_AXIS_PIECE_MAP @ ends).reshape(2, 4, -1) / r1**np.arange(3, -1, -1)[:, None]
+    return jnp.concatenate([r1 * jnp.array([0.0, 0.5]), knots]), jnp.concatenate([pieces.swapaxes(0, 1), coef], 1)
 
 
 DEGREE = 5  # angular B-spline degree: cubic (C2) breaks Dopri8's order at the cell edges
@@ -230,10 +340,12 @@ def _table_derivatives(knots, table, nfp, r, theta, zeta):
 def _chart(y):
     u, w = y[0], y[1]
     s = u * u + w * w
-    r = jnp.sqrt(s)
-    safe = jnp.where(r > 0, r, 1.0)
-    cos_t, sin_t = jnp.where(r > 0, u / safe, 1.0), jnp.where(r > 0, w / safe, 0.0)
-    return s, r, jnp.arctan2(w, u), cos_t, sin_t, safe
+    # sqrt and arctan2 have no derivative at the origin: their forward-mode tangents there were NaN.
+    off = s > 0
+    safe = jnp.sqrt(jnp.where(off, s, 1.0))
+    r = jnp.where(off, safe, 0.0)
+    cos_t, sin_t = jnp.where(off, u / safe, 1.0), jnp.where(off, w / safe, 0.0)
+    return s, r, jnp.arctan2(jnp.where(off, w, 0.0), jnp.where(off, u, 1.0)), cos_t, sin_t, safe
 
 
 def guiding_center_rhs(field, y, mu, mass, charge):
@@ -247,11 +359,19 @@ def guiding_center_rhs(field, y, mu, mass, charge):
     fak1 = mass * (vpar * vpar / B + mu)
     C = -charge * iota + mass * vpar * dG_ds / (psi0 * B)
     F = charge + mass * vpar * dI_ds / (psi0 * B)
+    k_field = getattr(field, "K", None)  # duck-typed fields have no K
+    if k_field is not None:  # K, dK/dtheta, dK/dzeta; dK/dpsi cancels (White & Zakharov 2003, SIMSOPT)
+        K, _, dK_dtheta_r, dK_dzeta = k_field.modB_derivatives(r, theta, zeta)
+        C, F = C - mass * vpar * dK_dzeta / B, F - mass * vpar * r * dK_dtheta_r / B
+    theta_num = G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B
+    zeta_num = F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1
+    if k_field is not None:
+        theta_num, zeta_num = theta_num - r * K * fak1 * dB_dzeta, zeta_num + K * fak1 * r * dB_dtheta_r
     D_iota = F * G - C * I
     # ds/dt / (2 r), r dtheta/dt and dzeta/dt, all regular on the axis.
     sdot_2r = (I_r * dB_dzeta - G * dB_dtheta_r) * fak1 / (2 * D_iota * psi0)
-    r_thetadot = (G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B) / D_iota
-    zetadot = (F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1) / D_iota
+    r_thetadot = theta_num / D_iota
+    zetadot = zeta_num / D_iota
     vpardot = (C * r * dB_dtheta_r - F * dB_dzeta) * mu * B / D_iota
     return jnp.array([cos_t * sdot_2r - sin_t * r_thetadot,
                       sin_t * sdot_2r + cos_t * r_thetadot, zetadot, vpardot])
