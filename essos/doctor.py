@@ -125,8 +125,8 @@ def self_test(device):
         field = BiotSavart(Coils(Curves(dofs, n_segments=16, stellsym=False), jnp.array([current])))
         value, slope = jax.value_and_grad(lambda h: field.B(jnp.array([0.0, 0.0, 1.0]) * h)[2])(z)
         start = jnp.array([[0.0, 0.0, -0.2], [0.0, 0.0, 0.0], [0.0, 0.0, 0.2]])
-        lines = Tracing(field=field, model="FieldLine", initial_conditions=start, maxtime=1e-2, times_to_trace=4,
-                        devices=[device], progress=False).trajectories
+        lines = Tracing(field=field, model="FieldLine", initial_conditions=start, maxtime=1e-2, timestep=1e-3,
+                        times_to_trace=4, devices=[device], progress=False).trajectories
     exact = 2e-7 * jnp.pi * current * radius**2 / (radius**2 + z**2) ** 1.5
     errors = (abs(value / exact - 1), abs(slope / (-3 * z * exact / (radius**2 + z**2)) - 1),
               float(jnp.max(jnp.abs(lines[:, :, :2]))) / radius)
