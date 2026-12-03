@@ -452,6 +452,18 @@ def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():
     for loss in (lambda c: objf.loss_lorentz_force_coils(c, p=2, threshold=1e4, conductor_radius=0.05),
                  lambda c: objf.loss_coil_separation(c, 1.0),
                  lambda c: objf.loss_linkingnumber(c)):
-        np.testing.assert_allclose(loss(as_sym(dofs)), loss(as_all(dofs)), rtol=1e-9, atol=1e-14)  # linking is ~1e-10 here
+        np.testing.assert_allclose(loss(as_sym(dofs)), loss(as_all(dofs)), rtol=1e-9, atol=1e-14)
         g_all = jax.grad(lambda x: loss(as_all(x)))(dofs)
         np.testing.assert_allclose(jax.grad(lambda x: loss(as_sym(x)))(dofs), g_all, atol=1e-6 * float(jnp.abs(g_all).max()))
+
+
+def test_linking_number_is_the_integer_gauss_linking_number():
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # unit circle in the xy plane; unit circles in the xz plane centred at x = 1 (Hopf link with it) and x = 3.5 (unlinked)
+    dofs = jnp.zeros((3, 3, 3)).at[:, 0, 2].set(1).at[0, 1, 1].set(1).at[1:, 2, 1].set(1).at[1:, 0, 0].set(jnp.array([1, 3.5]))
+    linking = lambda d: objf.loss_linkingnumber(Coils(Curves(d, 32, 1, False), jnp.ones(3)))
+    assert linking(dofs) == 1
+    np.testing.assert_array_equal(jax.grad(linking)(dofs), 0)  # topological invariant: no gradient
+    t = 2 * jnp.pi * jnp.arange(64)[:, None] / 64
+    torus = lambda a: jnp.hstack([(2 + jnp.cos(2 * t + a)) * jnp.cos(t), (2 + jnp.cos(2 * t + a)) * jnp.sin(t), jnp.sin(2 * t + a)])
+    assert objf.loss_linkingnumber(DiscretizedCoils(jnp.stack([torus(0), torus(jnp.pi)]), jnp.ones(2))) == 2  # (2,4) torus link

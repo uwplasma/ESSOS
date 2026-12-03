@@ -320,13 +320,14 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     return jnp.sum(losses)
 
 
-# Blockwise vmap linking number loss (memory efficient, fully differentiable)
+# Blockwise vmap Gauss linking number (memory efficient). Each pair's quadrature is rounded to its integer
+# linking number, as in SIMSOPT's LinkingNumber: the value is topological, so its gradient is zero.
 @partial(jit, static_argnames=["block_size"])
 def loss_linkingnumber(coils, candidates=None, block_size=None):
     weight = 1.0
     if candidates is None:
         candidates, weight = _symmetry_pairs(coils)
-    dphi = coils.curves.quadpoints[1] - coils.curves.quadpoints[0]
+    dphi = 1.0 / coils.gamma.shape[1]  # uniform quadrature in [0, 1), also for DiscretizedCoils
 
     def pair_linking(i, j):
         gamma_i = coils.gamma[i]
@@ -357,7 +358,7 @@ def loss_linkingnumber(coils, candidates=None, block_size=None):
 
         total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
         linking = total * (dphi ** 2) / (4 * jnp.pi)
-        return jnp.abs(linking)
+        return jnp.round(jnp.abs(linking))
 
     losses = jax.vmap(pair_linking)(*candidates)
     return weight * jnp.sum(losses)
