@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from importlib import metadata
+from types import SimpleNamespace
 
 PACKAGES = ("essos", "jax", "jaxlib", "jax-cuda12-plugin", "jax-cuda13-plugin", "numpy", "scipy", "solvax",
             "equinox", "diffrax", "optimistix", "lineax", "optax", "jaxkd", "booz_xform_jax", "vmex")
@@ -147,6 +148,8 @@ def report():
     import essos  # sets the CPU device count before JAX starts its backends
     import jax
     import essos.dynamics  # noqa: F401  enables float64 and the compile cache, as any ESSOS run does
+    import numpy as np
+    from essos.surfaces import _points_per_chunk
 
     model, physical, logical, usable, limit = _cpu()
     total, available = _memory_gib()
@@ -180,7 +183,9 @@ def report():
         "ESSOS will use:",
         f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)",
         f"  Tracing:       particles split evenly over the {tracing} {backend} device(s); Tracing(devices=...) to choose",
-        f"  Surface field: B_on_surface spreads the points over the {tracing} device(s) when they divide evenly",
+        f"  Surface field: B_on_surface on {f'the {len(accelerators)} GPUs' if len(accelerators) > 1 else 'one device'}; "
+        f"{_points_per_chunk(SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3)))), 10**6):,} points per "
+        "chunk for 64 coils of 200 segments (ESSOS_SURFACE_CHUNK)",
         "",
         "Self-test (loop field and gradient against the closed form, three field lines):",
     ]
