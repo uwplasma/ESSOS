@@ -49,7 +49,7 @@ def _biot_savart_point(point, gamma, gamma_dash, currents, coil_chunk: int = 8):
     return total * (1e-7 / n_seg)
 
 
-def _biot_savart_batch(points, gamma, gamma_dash, currents, *, chunk_size: int = 256, coil_chunk: int = 8):
+def _biot_savart_batch(points, gamma, gamma_dash, currents, *, chunk_size: int = 1024, coil_chunk: int = 8):
     """Batched, checkpointed, multi-device Biot-Savart evaluation on ``(..., 3)`` points."""
     pts = jnp.asarray(points)
     orig_shape = pts.shape
@@ -249,7 +249,7 @@ class BiotSavart(MagneticField):
         return _biot_savart_point(points, self.coils.gamma, self.coils.gamma_dash, self.coils.currents)
 
     @partial(jit, static_argnames=("chunk_size", "coil_chunk"))
-    def B_batch(self, points, *, chunk_size: int = 256, coil_chunk: int = 8):
+    def B_batch(self, points, *, chunk_size: int = 1024, coil_chunk: int = 8):
         """Memory-bounded batched Biot-Savart field on ``(..., 3)`` points.
 
         Tiles over target points with checkpointing and automatically shards

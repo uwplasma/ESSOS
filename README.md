@@ -343,10 +343,13 @@ node in one process, or the GPUs of several nodes when the script is launched
 as one process per GPU. Inside a caller's own `shard_map` or `pmap` it stays on
 the caller's mesh. Pin `jax_default_device` to keep it on one device.
 
-- `B_batch(points, chunk_size=256, coil_chunk=8)`: `chunk_size` points per
-  chunk (raise it on a GPU, lower it when memory is tight); `coil_chunk` coils
-  per checkpointed scan step, which bounds reverse-mode memory. Pass arrays
-  that are not committed to another device.
+- `B_batch(points, chunk_size=1024, coil_chunk=8)`: `chunk_size` points per
+  chunk and `coil_chunk` coils per checkpointed scan step; together they bound
+  reverse-mode memory (about 0.3 GB at the defaults for 48 coils of 256
+  segments). When everything fits, `chunk_size=len(points)` with
+  `coil_chunk=len(coils)` runs without a loop and is fastest: 30 ms against
+  79 ms for 16,384 points on an A100, for 4.6 GB. Pass arrays that are not
+  committed to another device.
 - `loss_coil_separation(..., block_size=256)` and
   `loss_coil_surface_distance(..., block_size=256)` bound the segment-pair
   temporaries.

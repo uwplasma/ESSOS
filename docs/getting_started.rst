@@ -53,7 +53,7 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
    * - ``BiotSavart.B_batch(chunk_size=, coil_chunk=)``
-     - ``chunk_size=256``, ``coil_chunk=8``
+     - ``chunk_size=1024``, ``coil_chunk=8``
      - Tune per-device point tile (``chunk_size``) and checkpointed coil tile (``coil_chunk``) for GPU occupancy vs VRAM; auto-shards across all visible devices when ``jax_default_device`` is unpinned
    * - ``loss_coil_separation(..., block_size=)``, ``loss_coil_surface_distance(..., block_size=)``
      - ``None`` (auto)
