@@ -596,17 +596,18 @@ WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
 
 
 @pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
-@pytest.mark.parametrize("tol, bound", [(1e-10, 1e-8), (1e-12, 1e-10)])
+@pytest.mark.parametrize("tol, bound", [(None, 3e-8), (1e-10, 1e-8), (1e-12, 1e-10)])
 def test_vmec_guiding_center_energy_follows_the_tolerance(wout, tol, bound):
     """With mu fixed the guiding-centre equations conserve W = m v_par^2/2 + mu |B| exactly (B.kappa = 0 and
     |B|^2 = B_cov.B^contra), so the error is the integrator's and falls with rtol. Two passing (v_par/v = +-0.9) and two
     trapped (0.1, -0.2) 3.5 MeV alphas at s = 0.3, 2e-5 s. With |B| from bmnc and B_cov from the bsub tables the error
     was 1.2e-6 to 5.7e-6 at both tolerances in QA and ARIES-CS; with the consistent field the study measured 3.3e-10
-    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12."""
+    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12. At the default rtol = atol = 1e-8 it is 1.6e-8 and
+    3.8e-9 (5.2e-8 and 4.2e-8 at the former 1e-7)."""
     particles = Particles(initial_xyz=jnp.array([[0.3, 0.0, 0.0], [0.3, 1.0, 0.5], [0.3, 0.0, 0.0], [0.3, 2.0, 0.3]]),
                           initial_vparallel_over_v=jnp.array([0.9, -0.9, 0.1, -0.2]))
     tracing = Tracing(field=Vmec(wout, ntheta=8, nphi=8), model="GuidingCenterAdaptative", particles=particles,
-                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, rtol=tol, atol=tol)
+                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, **({} if tol is None else dict(rtol=tol, atol=tol)))
     assert (tracing.status == 0).all()
     assert np.max(np.abs(np.asarray(tracing.energy()) / particles.energy - 1)) < bound
 
@@ -803,6 +804,12 @@ def test_tracing_max_steps_is_configurable_and_bounded():
     source = inspect.getsource(Tracing)
     assert "max_steps=10000000000" not in source
     assert source.count("max_steps=self.max_steps") == 1  # every solve goes through Tracing._solve
+
+    # An adaptive solve cut short by max_steps is reported as failed, not as a finished orbit.
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((2, 3)),
+                      maxtime=1., timestep=1e-3, times_to_trace=3, max_steps=2, progress=False)
+    assert tracing.failed.tolist() == [True, True] and int(tracing.total_particles_unresolved) == 2
+    assert (tracing.rtol, tracing.atol) == (1e-8, 1e-8)  # atol follows rtol by default
 
 
 
