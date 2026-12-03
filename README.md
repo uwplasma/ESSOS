@@ -171,11 +171,18 @@ resolved at that time, and `total_particles_unresolved` counts the failed orbits
 
 ## Partially ionized plasmas and Cartesian electric fields
 
-Species with `charge_array == 0` model neutral gases (`"Ar"`, `"H"`, `"H2"`,
-`"He"`, a scalar cross section in $\text{m}^2$, or `(energy_eV, sigma_m2)` tables
-interpolated with `solvax.cubic_spline`), preserving Maxwellian detailed balance,
-Townsend mobility, and Wannier drift heating alongside charged-species Coulomb
-scattering. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
+Species with `charge_array == 0` model neutral gases, alongside charged-species
+Coulomb scattering: `"Ar"`, `"H"`, `"H2"` or `"He"` for tabulated elastic
+momentum-transfer cross sections (electrons from the LXCat Hayashi and IST-Lisbon
+databases, Ar+ in Ar from Phelps 1991, other ions on the Langevin polarization
+cross section), a constant cross section in $\text{m}^2$, or an
+`(energy_eV, sigma_m2)` table interpolated with `solvax.cubic_spline`. Ions relax
+to the gas temperature, and Ar+ drift velocities in Ar at 1000 and 10000 Td are
+within 5% of Phelps (1991). Electrons in a gas heat slowly in
+`FullOrbitCollisions`: the step-size error of the fixed-step integrator exceeds
+their small energy exchange with the gas, 2 m_e/M per collision, and after 20
+collision times their mean energy is 1.30 times thermal at `timestep = 0.02/nu`
+and 1.15 times at `0.01/nu`. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
 `E(x)` across guiding-centre, adaptive full-orbit, synchronized Boris, and
 collisional full-orbit solvers, while `TimeDependentField` modulates one or more
 fields in time (optionally adding inductive `-dA/dt`).

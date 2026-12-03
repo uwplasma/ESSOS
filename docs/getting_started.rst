@@ -100,3 +100,9 @@ coordinate electric fields from either ``potential`` or ``field``, and
 ``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` with
 optional Faraday induction ``inductive=True`` across guiding-centre and
 full-orbit models.
+
+Electrons in a neutral gas heat slowly in ``FullOrbitCollisions``, because the
+step-size error of the fixed-step integrator exceeds their 2 m_e/M energy
+exchange per collision: after 20 collision times their mean energy is 1.30
+times thermal at ``timestep = 0.02/nu`` and 1.15 times at ``0.01/nu``. Ions
+are not affected.

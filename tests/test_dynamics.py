@@ -1859,6 +1859,24 @@ def test_full_orbit_collisions_zero_bath_and_langevin_townsend_mobility():
     assert mean_ke == pytest.approx(wannier_ke, rel=0.12)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+def test_full_orbit_collisions_ions_relax_to_the_gas_temperature():
+    """Ar+ ions injected at 1 eV into Ar gas at T_n = 0.0259 eV thermalize to <1/2 m v^2> = 3/2 T_n."""
+    from essos.background_species import _neutral_nu_mt
+    from essos.constants import ELEMENTARY_CHARGE
+
+    m_ar, t_n, n_ens = 39.948 * PROTON_MASS, 0.0259, 256
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]), cross_sections=["Ar"])
+    nu = float(_neutral_nu_mt(m_ar, 0, 1e3, jnp.zeros(3), gas))
+    xyz = jnp.zeros((n_ens, 3))
+    v0 = np.sqrt(ELEMENTARY_CHARGE / m_ar) * jax.random.normal(jax.random.key(0), (n_ens, 3))
+    ions = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0, mass=m_ar, charge=ELEMENTARY_CHARGE)
+    tr = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), particles=ions, species=gas,
+                 model="FullOrbitCollisions", maxtime=20.0 / nu, timestep=0.02 / nu, times_to_trace=3,
+                 rtol=1e-3, atol=1e-3, progress=False)
+    ke = np.asarray(jnp.mean(tr.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
+    assert ke[0] > 30.0 and ke[-1] == pytest.approx(1.0, abs=0.15)  # sampling 1-sigma 0.05
+
 def test_time_dependent_field_faraday_induction_and_grad():
     """TimeDependentField satisfies curl(E_inductive) = -dB/dt for BiotSavart coils and accelerates
     a charged ring orbit according to Faraday's law, with exact jax.grad wrt waveform parameters."""
@@ -1889,6 +1907,11 @@ def test_time_dependent_field_faraday_induction_and_grad():
                      maxtime=1e-6, timestep=5e-8, times_to_trace=3, progress=False)
         return tr.trajectories[0, -1, 4]
 
-    vy_val = float(end_vy(250.0))
-    assert abs(vy_val) > 0.0
+    # From rest in the locally uniform B_z and E_y = -rate A_y, the proton gyrates about the E x B drift:
+    # v_y = E_y / B_z sin(n theta) after n Boris steps of angle theta = 2 atan(omega dt / 2), with B_z taken
+    # at mid-run since the waveform raises it by rate * t.
+    b_z = float(base.B(particles.initial_xyz[0])[2]) * (1.0 + 250.0 * 0.5e-6)
+    e_y = -250.0 * float(base.A(particles.initial_xyz[0])[1])
+    theta = 2.0 * np.arctan(ELEMENTARY_CHARGE * b_z / PROTON_MASS * 5e-8 / 2.0)
+    assert float(end_vy(250.0)) == pytest.approx(e_y / b_z * np.sin(20 * theta), rel=1e-3)
     assert float(jax.grad(end_vy)(250.0)) == pytest.approx(float((end_vy(251.0) - end_vy(249.0)) / 2.0), rel=1e-5)
