@@ -1,4 +1,4 @@
-"""Trace many guiding centres, split over every device of this process and, under Slurm, over the tasks.
+"""Trace 1024 guiding centres per GPU (16 per CPU core), split over every device of this process and, under Slurm, over the tasks.
 
 ``Tracing`` shards the particles over all JAX devices it is given (every GPU, or one CPU device per core). Under
 Slurm each task traces its own share of the particles on the devices it sees and prints its result; the tasks do
@@ -14,8 +14,9 @@ from essos.constants import ONE_EV, PROTON_MASS, ELEMENTARY_CHARGE
 from essos.dynamics import Particles, Tracing
 from essos.fields import BiotSavart
 
-n_particles = 1024 * len(jax.devices()) * int(os.environ.get("SLURM_NTASKS", 1))  # 1024 per device
 task, n_tasks = int(os.environ.get("SLURM_PROCID", 0)), int(os.environ.get("SLURM_NTASKS", 1))
+per_device = 1024 if jax.default_backend() == "gpu" else 16
+n_particles = per_device * len(jax.devices()) * n_tasks
 tmax, timestep = 1e-5, 1e-8
 
 coils = Coils.from_json(os.path.join(os.path.dirname(__file__), "..", "input_files", "ESSOS_biot_savart_LandremanPaulQA.json"))
@@ -31,4 +32,4 @@ end = np.asarray(tracing.trajectories[:, -1])
 elapsed = time() - start
 drift = np.abs(np.hypot(end[:, 0], end[:, 1]) - np.hypot(mine[:, 0], mine[:, 1]))
 print(f"task {task} of {n_tasks}: {len(mine)} particles on {len(jax.devices())} {jax.default_backend()} device(s) in "
-      f"{elapsed:.1f} s (compilation included); largest change of R after {tmax:g} s: {drift.max():.3f} m")
+      f"{elapsed:.1f} s (compilation included); {np.mean(drift < 0.1):.0%} end within 10 cm of their starting major radius")
