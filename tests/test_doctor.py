@@ -1,0 +1,31 @@
+import getpass
+import os
+import socket
+import subprocess
+import sys
+
+from essos import doctor
+
+
+def test_doctor_reports_the_machine_and_passes_its_self_test_without_leaking_names():
+    env = {k: v for k, v in os.environ.items() if k not in ("XLA_FLAGS", "ESSOS_CPU_DEVICES")}
+    env.update(ESSOS_CPU_DEVICES="2", JAX_PLATFORMS="cpu", OMP_NUM_THREADS="1000",
+               ESSOS_SCRATCH=os.path.join(os.path.expanduser("~"), "scratch"))
+    out = subprocess.run([sys.executable, "-m", "essos.doctor"], env=env, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    text = out.stdout
+    for heading in ("essos doctor", "Python:", "CPU:", "Memory:", "Packages:", "JAX backend: cpu", "JAX devices:",
+                    "Environment:", "Compile cache:", "ESSOS will use:", "CPU devices:   2 (ESSOS_CPU_DEVICES",
+                    "Self-test", "passed on cpu:0", "Warnings:", "OMP_NUM_THREADS=1000"):
+        assert heading in text, heading
+    assert "ESSOS_SCRATCH=~/scratch" in text
+    for private in {os.path.expanduser("~"), getpass.getuser(), socket.gethostname().split(".")[0]}:
+        if len(private) > 2:
+            assert private not in text.replace("<user>", "").replace("<host>", ""), private
+
+
+def test_scrub_replaces_home_user_and_host(monkeypatch):
+    monkeypatch.setattr(doctor.getpass, "getuser", lambda: "alice")
+    monkeypatch.setattr(doctor.socket, "gethostname", lambda: "node07.example.org")
+    monkeypatch.setenv("HOME", "/u/alice")
+    assert doctor._scrub("/u/alice/x alice@node07 node07.example.org malice") == "~/x <user>@<host> <host> malice"
