@@ -17,6 +17,19 @@ def test_circular_torus_volume_and_area(close):
                          ntheta=32, nphi=32, close=close)
     np.testing.assert_allclose(s.volume, 2 * np.pi**2 * R0 * a**2, rtol=1e-12)
     np.testing.assert_allclose(s.area, 4 * np.pi**2 * R0 * a, rtol=1e-12)
+    # B = B0 z: B.n = B0 sin(theta), dS = a (R0 + a cos(theta)) dtheta dphi.
+    import equinox as eqx
+    from essos.surfaces import SquaredFlux
+    B0 = 0.7
+
+    class Uniform(eqx.Module):
+        def B(self, x):
+            return jnp.array([0., 0., B0])
+
+    field = Uniform()
+    for definition, expected in (("quadratic flux", np.pi**2 * R0 * a * B0**2), ("local", np.pi**2 * R0 * a),
+                                 ("normalized", 0.25)):
+        np.testing.assert_allclose(SquaredFlux(s, field, definition), expected, rtol=1e-12)
 
 
 @pytest.mark.parametrize("range_torus,close", [("full torus", False), ("full torus", True),
@@ -67,3 +80,41 @@ def test_half_period_integrals_converge_spectrally(close):
     for nphi in (3, 5, 9):
         np.testing.assert_allclose(surface(nphi).volume, 2 * np.pi**2 * R0 * a * b, rtol=1e-13)
         np.testing.assert_allclose(surface(nphi + 6).area, surface(64).area, rtol=1e-8)
+
+
+# SIMSOPT 1.10.7 and 1.11.1, full torus, 32 x 32 points: SquaredFlux(surface, BiotSavart(coils_via_symmetries(...)),
+# definition).J(), dJ along v_k = sin(1 + k) over the base-curve dofs, dJ/dI of the four base currents, and dJ of
+# the first three curve dofs, for the coils and boundary loaded below.
+SIMSOPT_SQUARED_FLUX = {
+    "quadratic flux": (0.0015371102024469593, 0.025811703742100622,
+                       [7.033698235984576e-09, 7.905091637519413e-09, 8.05956941991598e-09, 7.74384475763028e-09],
+                       [0.014905299530073012, 0.0007880556289943546, -0.01159790034524593]),
+    "normalized": (0.0018731053549893475, 0.031188615579313406,
+                   [-1.7573492886413003e-09, -1.6618587392015578e-10, 8.431671898501097e-10, 1.0803679728743138e-09],
+                   [0.0178805393325929, 0.0009361300783638725, -0.013893719972785306]),
+    "local": (0.015014254138214476, 0.2541949351457553,
+              [-3.922300928810166e-08, -1.280132289116158e-08, 1.5622662526605715e-08, 3.6401669656417646e-08],
+              [0.14040513999761287, 0.006853630040430432, -0.10711978406610913]),
+}
+
+
+@pytest.mark.parametrize("definition", list(SIMSOPT_SQUARED_FLUX))
+def test_squared_flux_and_its_coil_derivatives_match_simsopt(definition):
+    from pathlib import Path
+    from essos.coils import Coils
+    from essos.fields import BiotSavart
+    from essos.surfaces import SquaredFlux
+    inputs = Path(__file__).resolve().parents[1] / "examples" / "input_files"
+    coils = Coils.from_json(inputs / "ESSOS_biot_savart_LandremanPaulQA.json")
+    surface = SurfaceRZFourier.from_input_file(inputs / "input.LandremanPaul2021_QA_beta0p5_bootstrap",
+                                               ntheta=32, nphi=32, close=False)
+    value, grad = jax.value_and_grad(lambda dofs: SquaredFlux(surface, BiotSavart(coils.with_dofs(dofs)), definition))(
+        coils.dofs)
+    n = coils.dofs_curves.size
+    j, dj_direction, dj_currents, dj_first = SIMSOPT_SQUARED_FLUX[definition]
+    np.testing.assert_allclose(float(value), j, rtol=1e-10)
+    np.testing.assert_allclose(float(grad[:n] @ np.sin(1.0 + np.arange(n))), dj_direction, rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(grad[:3]), dj_first, rtol=1e-10)
+    # ESSOS optimizes the currents divided by currents_scale, SIMSOPT the currents in A.
+    np.testing.assert_allclose(np.asarray(grad[n:]) / coils.currents_scale, dj_currents, rtol=1e-9,
+                               atol=1e-10 * np.max(np.abs(dj_currents)))
