@@ -147,7 +147,7 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
         g, gd, i = c
         dif = (x - g).T
         dB = jnp.cross(gd.T, dif, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif, axis=0)**3
-        return B + jnp.einsum("i,bai->b", i, dB, optimize="greedy"), None
+        return B + jnp.sum(dB * i, axis=(1, 2)), None
 
     B = jnp.zeros(3, jnp.result_type(x, gamma, currents))
     B = step(B, [a[0] for a in xs])[0] if len(xs[0]) == 1 else lax.scan(jax.checkpoint(step), B, xs)[0]
