@@ -29,6 +29,18 @@ def test_biot_savart_coil_chunks_match_direct_sum():
     for chunk in (2, 3, 8, None):
         assert jnp.allclose(_biot_savart(point, coils.gamma, coils.gamma_dash, coils.currents, chunk), direct, rtol=1e-12)
 
+def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
+    # Reverse mode runs through the checkpointed scan: chunks of 2 pad the last step, chunk 3 is a single step.
+    coils = MockCoils()
+    point = jnp.array([0.3, -0.2, 0.5])
+    def loss(gamma, gamma_dash, currents, chunk):
+        return jnp.sum(_biot_savart(point, gamma, gamma_dash, currents, chunk)**2)
+    args = (coils.gamma, coils.gamma_dash, coils.currents)
+    reference = jax.grad(loss, argnums=(0, 1, 2))(*args, 3)
+    for chunk in (1, 2):
+        for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
+            assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
+
 def test_biot_savart_initialization():
     coils = MockCoils()
     biot_savart = BiotSavart(coils)

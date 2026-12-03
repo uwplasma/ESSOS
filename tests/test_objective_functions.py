@@ -455,3 +455,13 @@ def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():
         np.testing.assert_allclose(loss(as_sym(dofs)), loss(as_all(dofs)), rtol=1e-9, atol=1e-14)  # linking is ~1e-10 here
         g_all = jax.grad(lambda x: loss(as_all(x)))(dofs)
         np.testing.assert_allclose(jax.grad(lambda x: loss(as_sym(x)))(dofs), g_all, atol=1e-6 * float(jnp.abs(g_all).max()))
+
+
+def test_map_blocks_matches_vmap_over_more_than_one_batch():
+    # 150 items: two batches of 64 and a remainder of 22, in value and in reverse mode.
+    xs = jnp.linspace(0.1, 1.0, 150 * 3).reshape(150, 3)
+    valid = jnp.arange(150) % 7 != 0
+    fn = lambda x, v: v * jnp.sum(jnp.sin(x) ** 2, axis=-1)
+    np.testing.assert_allclose(objf._map_blocks(fn, xs, valid), jax.vmap(fn)(xs, valid), rtol=1e-14)
+    got = jax.grad(lambda a: jnp.sum(objf._map_blocks(fn, a, valid)))(xs)
+    np.testing.assert_allclose(got, jax.grad(lambda a: jnp.sum(jax.vmap(fn)(a, valid)))(xs), rtol=1e-14)
