@@ -53,6 +53,12 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
 
+``python -m essos.doctor`` prints the CPU, memory, package versions, JAX devices, the relevant environment
+variables and the compile cache, then what ESSOS will use on this machine and a self-test on every device (the
+on-axis field of a circular loop and its gradient against the closed form, and three field lines). It exits with
+status 1 only when the self-test fails, and prints no user, host or home-directory names, so its output can be
+pasted into a bug report as is.
+
 Optimization geometry
 ---------------------
 
