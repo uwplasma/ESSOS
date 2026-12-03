@@ -52,6 +52,15 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
    * - ``ESSOS_XLA_CACHE``
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
+   * - ``BiotSavart.B_batch(chunk_size=, coil_chunk=)``
+     - ``chunk_size=256``, ``coil_chunk=8``
+     - Tune per-device point tile (``chunk_size``) and checkpointed coil tile (``coil_chunk``) for GPU occupancy vs VRAM; auto-shards across all visible devices when ``jax_default_device`` is unpinned
+   * - ``loss_coil_separation(..., block_size=)``, ``loss_coil_surface_distance(..., block_size=)``
+     - ``None`` (auto)
+     - Set e.g. ``block_size=256`` to cap reverse-mode AD memory on high-segment coils; pair with ``nfp`` / ``stellsym=True``
+   * - ``solvax.initialize_distributed()`` + ``--module=gpu,nccl-cu13-plugin``
+     - single process
+     - Multi-node Slurm/Perlmutter runs (1 rank per GPU, ``JAX_ENABLE_X64=1``, ``XLA_PYTHON_CLIENT_PREALLOCATE=false``)
 
 Optimization geometry
 ---------------------

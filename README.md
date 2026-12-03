@@ -336,19 +336,33 @@ command if it is missing.
 
 ## HPC and multi-device execution
 
-ESSOS uses all visible CPU cores by default (`ESSOS_CPU_DEVICES` overrides the
-logical CPU device count) and automatically distributes batched Biot-Savart
-evaluations (`BiotSavart.B_batch`, used by `B_on_surface`, `b_cyl`, and
-`InterpolatedField`) across multiple GPUs or nodes via `jax.shard_map` while
-bounding reverse-mode memory with checkpointed chunks in both `B_batch` and the
-coil geometry penalties (`loss_coil_separation`, `loss_coil_surface_distance`,
-`loss_linkingnumber`, `loss_lorentz_force_coils`).
+ESSOS uses all visible CPU cores by default and automatically distributes
+batched Biot-Savart evaluations (`BiotSavart.B_batch`, used by `B_on_surface`,
+`b_cyl`, and `InterpolatedField`) across multiple GPUs or nodes via
+`jax.shard_map` (whenever `jax_default_device` is not pinned).
 
-On a multi-node GPU cluster with Slurm (such as NERSC Perlmutter with 4 GPUs per
-node), call `solvax.initialize_distributed()` (or `jax.distributed.initialize()`)
-at script startup and launch one task per GPU with the Slingshot NCCL plugin:
+Key parameters and settings:
+- **`BiotSavart(coils).B_batch(points, chunk_size=256, coil_chunk=8)`:**
+  `chunk_size` sets target points per chunk per device (increase to `256`–`1024`
+  on GPUs, lower if tight on VRAM); `coil_chunk` caps coils per checkpointed
+  scan step to bound reverse-mode AD memory.
+- **Coil penalties (`loss_coil_separation(..., block_size=256)`,
+  `loss_coil_surface_distance(..., block_size=256)`):** pass `block_size` to
+  bound segment-pair temporaries in checkpointed scans; keep `nfp` and
+  `stellsym=True` on `Coils` to enable symmetry-reduced pair counts.
+- **`InterpolatedField(..., chunk_size=256)`:** tabulates via `B_batch` and
+  prefilters cubic B-splines in `O(n)` with `solvax` tridiagonal solves.
+- **Multi-core CPUs:** set `ESSOS_CPU_DEVICES=N` (defaults to usable cores;
+  honors `SLURM_CPUS_PER_TASK` and affinity) or
+  `XLA_FLAGS="--xla_force_host_platform_device_count=N"`.
+- **Multi-node GPUs (Slurm / NERSC Perlmutter):** call
+  `solvax.initialize_distributed()` (or `jax.distributed.initialize()`) at script
+  startup, promote host inputs to global arrays
+  (`jax.make_array_from_process_local_data`), and launch one task per GPU with
+  the Slingshot NCCL plugin:
 
 ```sh
+export JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
 srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
   shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
   python3 optimize_coils.py
