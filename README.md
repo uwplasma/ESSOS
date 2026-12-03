@@ -59,7 +59,8 @@ pip install essos
   built directly.
 - **Parallel by default.** ESSOS asks JAX for one device per CPU core and
   shards particles over every CPU core or GPU (`ESSOS_CPU_DEVICES` overrides
-  the count; `devices=` picks). Compiled traces are cached on disk
+  the count; `devices=` picks). Normal-field losses evaluate the surface in
+  memory-bounded chunks split over the GPUs (`ESSOS_SURFACE_CHUNK`). Compiled traces are cached on disk
   (`ESSOS_XLA_CACHE`, default `~/.cache/essos/xla`).
   `python -m essos.doctor` prints the machine, the installed stack, what ESSOS
   will use on it and a short self-test; paste its output into a bug report.
