@@ -23,7 +23,7 @@ def _points(n=100, seed=0):
 
 
 def test_nodes_symmetry_and_save_load(field, tmp_path):
-    full = InterpolatedField(field, nr=8, nz=8, nphi=12, **BOX)
+    full = InterpolatedField(field, nr=8, nz=8, nphi=12, stellsym=False, **BOX)
     half = InterpolatedField(field, nr=8, nz=8, nphi=12, stellsym=True, **BOX)
     np.testing.assert_allclose(half.table, full.table, atol=1e-12)
     grid = np.meshgrid(np.arange(12) * np.pi / 12, np.linspace(-0.3, 0.3, 8), np.linspace(1.35, 2.05, 8), indexing="ij")
@@ -35,6 +35,14 @@ def test_nodes_symmetry_and_save_load(field, tmp_path):
         np.testing.assert_allclose(InterpolatedField.load(tmp_path / name).coefficients, full.coefficients, atol=1e-12)
     with pytest.raises(ValueError):
         InterpolatedField(field, R=(1.4, 2.0), Z=(-0.2, 0.3), nphi=12, stellsym=True)
+
+
+def test_stellsym_only_when_declared(field):
+    c = jnp.array([1.9 * np.cos(0.4), 1.9 * np.sin(0.4), 0.1])  # a 5 cm, 1e-4 T bump breaks the symmetry locally
+    bump = lambda xyz: vmap(field.B)(xyz) + 1e-4 * jnp.exp(-jnp.sum((xyz - c)**2, -1) / 0.05**2)[:, None] * jnp.array([1., 0., 0.])
+    assert InterpolatedField(field, nr=6, nz=6, nphi=8, **BOX).stellsym
+    assert not InterpolatedField(bump, nr=6, nz=6, nphi=8, **BOX).stellsym
+    assert not InterpolatedField(field, nr=6, nz=6, nphi=7, **BOX).stellsym  # odd nphi: full period
 
 
 def test_convergence_div_curl_and_fused_quantities(field):
