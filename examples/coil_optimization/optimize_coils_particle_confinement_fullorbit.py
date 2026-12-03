@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from essos.dynamics import Particles, Tracing
 from essos.coils import Coils, CreateEquallySpacedCurves
 from jax import vmap, jit
-#  In this exmple, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
+#  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 from essos.losses import custom_loss
 from essos.fields import BiotSavart
@@ -100,7 +100,7 @@ L_total.dependencies = {"field": init_field}
 
 """ Optimizing the total loss """
 t_start = time()
-res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options=dict(maxiter=MAXIMUM_FUNCTION_EVALUATIONS, disp=True))
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": MAXIMUM_FUNCTION_EVALUATIONS})
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")

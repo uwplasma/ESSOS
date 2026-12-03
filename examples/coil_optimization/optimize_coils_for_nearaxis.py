@@ -9,7 +9,7 @@ from pyqsc_jax.near_axis import near_axis
 
 from essos.dynamics import Tracing
 from jax import vmap, jit
-#  In this exmple, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
+#  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 from essos.losses import custom_loss
 
@@ -95,7 +95,7 @@ L_total.dependencies = {"field": init_field, "field_nearaxis": field_nearaxis_in
 
 """ Optimizing the total loss """
 t_start = time()
-res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options=dict(maxiter=200, disp=True))
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": maximum_function_evaluations})
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")

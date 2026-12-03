@@ -83,7 +83,7 @@ L_total.dependencies = {"field": init_field}
 """ Optimizing the total loss """
 report("Initial coils", init_field)
 t_start = time()
-res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options=dict(maxiter=500, disp=True))
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 500})
 print(f"\nOptimization took {time() - t_start:.2f} seconds")
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils

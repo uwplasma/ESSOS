@@ -94,7 +94,7 @@ L = (custom_loss(lambda field, surface: abs(BdotN_over_B(surface, field)).sum(),
      + custom_loss(lambda field: (field.coils.curvature - 0.1).clip(0).mean(), "field"))
 L.dependencies = {"field": BiotSavart(coils)}
 
-result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B")
+result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 400})
 optimized = L.dofs_to_pytree(result.x)["field"].coils
 ```
 

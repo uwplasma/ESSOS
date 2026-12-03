@@ -49,7 +49,7 @@ L_total.dependencies = {"field": init_field}
 
 """ Optimizing the total loss """
 t_start = time()
-res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options=dict(maxiter=200, disp=True))
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 200})
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
