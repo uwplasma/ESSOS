@@ -1036,3 +1036,23 @@ def test_biot_savart_B_batch_at_the_centre_of_a_circular_coil():
     centre = jnp.mean(coils.gamma[0], axis=0)
     B = BiotSavart(coils).B_batch(centre[None])[0]
     np.testing.assert_allclose(jnp.linalg.norm(B), 4.0e-7 * np.pi * current / (2.0 * radius), rtol=1e-10)
+
+
+def test_bspline_prefilter_axis_matches_dense_inverse():
+    from essos.fields import _bspline_prefilter_axis
+
+    rng = np.random.default_rng(3)
+    for periodic in (True, False):
+        for n in (4, 5, 8, 33):
+            if periodic:
+                a = (4 * np.eye(n) + np.roll(np.eye(n), 1, 1) + np.roll(np.eye(n), -1, 1)) / 6
+                dense = np.linalg.inv(a)
+            else:
+                a = np.zeros((n + 2, n + 2))
+                for i in range(n):
+                    a[i, i:i + 3] = (1 / 6, 4 / 6, 1 / 6)
+                a[n, :5] = a[n + 1, -5:] = (-1, 4, -6, 4, -1)
+                dense = np.linalg.inv(a)[:, :n]
+            y = rng.normal(size=(n, 3))
+            got = np.asarray(_bspline_prefilter_axis(jnp.asarray(y), 0, periodic))
+            np.testing.assert_allclose(got, dense @ y, rtol=1e-12, atol=1e-12)
