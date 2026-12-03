@@ -67,3 +67,25 @@ def test_half_period_integrals_converge_spectrally(close):
     for nphi in (3, 5, 9):
         np.testing.assert_allclose(surface(nphi).volume, 2 * np.pi**2 * R0 * a * b, rtol=1e-13)
         np.testing.assert_allclose(surface(nphi + 6).area, surface(64).area, rtol=1e-8)
+
+
+def test_field_on_surface_in_chunks_and_over_devices_matches_one_vmap(monkeypatch):
+    # Chunks of 7 points (the last one shorter), split over two devices, in value and in reverse mode.
+    import essos.surfaces as surfaces
+    from jax.sharding import Mesh
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+    s = SurfaceRZFourier(RC, ZS, nfp=3, mpol=1, ntor=2, ntheta=9, nphi=6)
+    coils = Coils(curves=CreateEquallySpacedCurves(2, 2, 1.0, 0.6, n_segments=24, nfp=3, stellsym=True), currents=[1e6, 8e5])
+    direct = lambda d: jax.vmap(BiotSavart(coils.with_dofs(d)).B)(s.gamma.reshape(-1, 3)).reshape(6, 9, 3)
+    loss = lambda B: jnp.sum(jnp.sum(B * s.unitnormal, axis=2) ** 2 / jnp.sum(B**2, axis=2))
+    ref, gref = direct(coils.dofs), jax.grad(lambda d: loss(direct(d)))(coils.dofs)
+    meshes = [None] + [Mesh(np.asarray(jax.devices()[:2]), ("points",))] * (len(jax.devices()) > 1)
+    for mesh in meshes:
+        monkeypatch.setattr(surfaces, "_accelerator_mesh", lambda: mesh)
+        surfaces.B_on_surface.clear_cache()
+        for chunk in (None, 7):
+            got = lambda d: surfaces.B_on_surface(s, BiotSavart(coils.with_dofs(d)), chunk)
+            np.testing.assert_allclose(got(coils.dofs), ref, rtol=1e-13, atol=1e-13 * float(jnp.abs(ref).max()))
+            np.testing.assert_allclose(jax.grad(lambda d: loss(got(d)))(coils.dofs), gref, rtol=1e-10,
+                                       atol=1e-12 * float(jnp.abs(gref).max()))
