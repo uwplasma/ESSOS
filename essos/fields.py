@@ -19,16 +19,6 @@ if _SHARD_MAP is None:  # pragma: no cover - older JAX fallback
     from jax.experimental.shard_map import shard_map as _SHARD_MAP
 
 
-def _in_mapped_axes() -> bool:
-    try:
-        lax.axis_index("_essos_probe_nonexistent")
-    except NameError as exc:
-        return "in scope" in str(exc) or "available" in str(exc)
-    except Exception:  # pragma: no cover
-        return False
-    return False  # pragma: no cover
-
-
 def _biot_savart_point(point, gamma, gamma_dash, currents, coil_chunk: int = 8):
     """Memory-bounded Biot-Savart field at one point via checkpointed coil scan."""
     n_coils, n_seg = gamma.shape[0], gamma.shape[1]
@@ -76,41 +66,33 @@ def _biot_savart_batch(points, gamma, gamma_dash, currents, *, chunk_size: int =
     def eval_chunk(g, gd, cur, x_chunk):
         return vmap(lambda p: _biot_savart_point(p, g, gd, cur, coil_chunk=coil_chunk))(x_chunk)
 
-    devices = jax.devices()
-    n_dev = len(devices)
-    use_shard = (
-        n_dev > 1
-        and n_chunks >= n_dev
-        and jax.config.jax_default_device is None
-        and not _in_mapped_axes()
-    )
-    if use_shard:
+    def local(chunks):
+        return lax.map(lambda c: eval_chunk(gamma, gamma_dash, currents, c), chunks)
+
+    def sharded(chunks):
         dev_pad = (-n_chunks) % n_dev
         if dev_pad:
-            pt_chunks = jnp.concatenate(
-                (pt_chunks, jnp.repeat(pt_chunks[-1:], dev_pad, axis=0)), axis=0
-            )
+            chunks = jnp.concatenate((chunks, jnp.repeat(chunks[-1:], dev_pad, axis=0)), axis=0)
         mesh = Mesh(np.asarray(devices, dtype=object), ("targets",))
         rep = NamedSharding(mesh, P())
-        g_rep = lax.with_sharding_constraint(gamma, rep)
-        gd_rep = lax.with_sharding_constraint(gamma_dash, rep)
-        cur_rep = lax.with_sharding_constraint(currents, rep)
-        pt_chunks = lax.with_sharding_constraint(pt_chunks, rep)
-
-        def local_fn(g, gd, cur, loc_chunks):
-            return lax.map(lambda c: eval_chunk(g, gd, cur, c), loc_chunks)
-
+        args = [lax.with_sharding_constraint(a, rep) for a in (gamma, gamma_dash, currents, chunks)]
         outs = _SHARD_MAP(
-            local_fn,
+            lambda g, gd, cur, loc: lax.map(lambda c: eval_chunk(g, gd, cur, c), loc),
             mesh=mesh,
             in_specs=(P(), P(), P(), P("targets")),
             out_specs=P("targets"),
-        )(g_rep, gd_rep, cur_rep, pt_chunks)
-        outs = lax.with_sharding_constraint(outs, rep)
-        if dev_pad:
-            outs = outs[:n_chunks]
+        )(*args)
+        return lax.with_sharding_constraint(outs, rep)[:n_chunks]
+
+    devices = jax.devices()
+    n_dev = len(devices)
+    if n_dev > 1 and n_chunks >= n_dev and jax.config.jax_default_device is None:
+        try:
+            outs = sharded(pt_chunks)
+        except ValueError:  # inside a caller's shard_map or pmap, whose mesh already splits the work
+            outs = local(pt_chunks)
     else:
-        outs = lax.map(lambda c: eval_chunk(gamma, gamma_dash, currents, c), pt_chunks)
+        outs = local(pt_chunks)
 
     return outs.reshape((-1, 3))[:n_pts].reshape(orig_shape)
 
@@ -1063,11 +1045,16 @@ def _bspline_prefilter_axis(values, axis, periodic):
 
     y = jnp.moveaxis(jnp.asarray(values), axis, 0)
     n, dtype = y.shape[0], y.dtype
-    if periodic:
+    if periodic and n < 3:  # too few planes for the cyclic solve (one plane: axisymmetric)
+        A = np.eye(n) * (4 / 6) + (np.roll(np.eye(n), 1, 0) + np.roll(np.eye(n), -1, 0)) / 6
+        c = jnp.tensordot(jnp.asarray(np.linalg.inv(A), dtype=dtype), y, axes=1)
+    elif periodic:
         d = jnp.full((n,), 4.0 / 6.0, dtype=dtype)
         off = jnp.full((n,), 1.0 / 6.0, dtype=dtype)
         c = solvax.cyclic_tridiagonal_solve(off, d, off, y)
-    elif n <= 4:
+    elif n < 4:
+        raise ValueError("a non-periodic cubic B-spline table needs at least 4 points")
+    elif n == 4:
         A = np.zeros((n + 2, n + 2))
         for i in range(n):
             A[i, i:i + 3] = (1 / 6, 4 / 6, 1 / 6)

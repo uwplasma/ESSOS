@@ -1003,10 +1003,36 @@ def test_biot_savart_B_batch_matches_vmap_and_grad():
 
     def loss_batch(dofs, p):
         fld = BiotSavart(coils.with_dofs(dofs))
-        return jnp.sum(fld.B_batch(p, chunk_size=8, coil_chunk=3) ** 2)
+        return jnp.sum(fld.B_batch(p, chunk_size=chunk_size, coil_chunk=3) ** 2)
 
     v_ref, (gd_ref, gp_ref) = jax.value_and_grad(loss_vmap, argnums=(0, 1))(coils.dofs, pts)
-    v_bat, (gd_bat, gp_bat) = jax.value_and_grad(loss_batch, argnums=(0, 1))(coils.dofs, pts)
-    np.testing.assert_allclose(v_bat, v_ref, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(gd_bat, gd_ref, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(gp_bat, gp_ref, rtol=1e-12, atol=1e-12)
+    # 20 points: chunks of 8 stay on one device, chunks of 1 are split over the
+    # devices (padded when their count does not divide 20).
+    for chunk_size in (8, 1):
+        v_bat, (gd_bat, gp_bat) = jax.value_and_grad(loss_batch, argnums=(0, 1))(coils.dofs, pts)
+        np.testing.assert_allclose(v_bat, v_ref, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(gd_bat, gd_ref, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(gp_bat, gp_ref, rtol=1e-12, atol=1e-12)
+    # Inside a caller's shard_map the field stays on the caller's mesh.
+    field, flat = BiotSavart(coils), pts.reshape(-1, 3)
+    mesh = jax.sharding.Mesh(np.asarray(jax.devices()[:1], dtype=object), ("outer",))
+    from essos.fields import _SHARD_MAP
+
+    nested = _SHARD_MAP(
+        lambda p: field.B_batch(p, chunk_size=1),
+        mesh=mesh,
+        in_specs=jax.sharding.PartitionSpec(),
+        out_specs=jax.sharding.PartitionSpec(),
+    )(flat)
+    np.testing.assert_allclose(nested, jax.vmap(field.B)(flat), rtol=1e-12, atol=1e-12)
+
+
+def test_biot_savart_B_batch_at_the_centre_of_a_circular_coil():
+    from essos.coils import Coils, CreateEquallySpacedCurves
+
+    radius, current = 0.5, 2.0e5
+    curves = CreateEquallySpacedCurves(n_curves=1, order=1, R=3.0, r=radius, n_segments=64, nfp=1, stellsym=False)
+    coils = Coils(curves=curves, currents=[current])
+    centre = jnp.mean(coils.gamma[0], axis=0)
+    B = BiotSavart(coils).B_batch(centre[None])[0]
+    np.testing.assert_allclose(jnp.linalg.norm(B), 4.0e-7 * np.pi * current / (2.0 * radius), rtol=1e-10)
