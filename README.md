@@ -41,7 +41,18 @@ pip install essos
   tabulates any Cartesian field (coils, dipoles, MGRID, combined) on a
   cylindrical grid and evaluates `B`, `dB/dX` and guiding-centre terms from a
   tricubic spline; it saves to `.npz` or MGRID and works under `jit` and
-  `grad`. See [`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py).
+  `grad`. Coils built with `stellsym=True` are tabulated on half a period;
+  other sources only with an explicit `stellsym=True`. See [`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py).
+  On a CPU, use it for long traces from coils: for 3.5 MeV alphas in a reactor-size QA
+  (16 coils of 75 segments) a 32^3 table takes about 2 CPU-s to build and tracing
+  on one CPU device costs about 180 ms per particle against 450 ms with Biot-Savart. The energy error
+  stays near 1e-7 to 1e-6 on every grid and does not measure the interpolation
+  error; trace again on a 1.5x finer grid and compare orbits instead (end
+  points of order 1e-2, 1e-3 and 1e-4 m from Biot-Savart at 24^3, 32^3, 48^3).
+  Stop lost orbits with `stopping_criteria=LevelsetStoppingCriterion(...)`;
+  `boundary=` applies to Biot-Savart fields only. On a GPU (A4000) direct
+  Biot-Savart was faster: 3.2 s against 5.7 s for 32 alphas. See
+  [`trace_particles_coils_guidingcenter.py`](examples/particle_tracing/trace_particles_coils_guidingcenter.py).
 - **VMEC MGRID.** Export coil fields and load MGRID files as JAX-compatible
   three-dimensional magnetic fields.
 - **Surfaces.** Fourier-represented toroidal surfaces, from a VMEC `wout` or
@@ -142,6 +153,21 @@ print(tracing.loss_fractions)
 More in [`examples/particle_tracing`](examples/particle_tracing), including
 full-orbit, collisional and electric-field variants.
 
+### Lost, stopped and failed particles
+
+A particle is lost when it reaches the boundary: signed distance `<= 0`, or
+`s >= 1`. Its loss time (`lost_times`, `loss_times` in `trace_boozer`) is the
+crossing time: the root-found event time when the orbit stops there, otherwise
+a linear interpolation between the states on either side (saved states, or the
+integration step in `trace_boozer`). It is `-1` for particles that were not
+lost, including those stopped by another of the `stopping_criteria`
+(`stopped` and `event_mask` tell them apart). An orbit with a non-finite state
+or a solver failure is `failed`, with its time in `failure_times` (`inf`
+otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
+`NaN` unless it crossed the boundary before failing. It is neither lost nor
+confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
+resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+
 ## Tracing to the wall
 
 Inside the last closed flux surface (LCFS), guiding centres move in VMEC
@@ -169,9 +195,13 @@ the figure comes from `python docs/make_readme_figures.py wall`.
 
 Transform a VMEC equilibrium with [booz_xform_jax](https://github.com/uwplasma/booz_xform_jax),
 then trace guiding centres in an axis-regular chart with optional Monte Carlo
-collisions. `method="rk4"` (default), `"dopri5"` or `"dopri8"` take fixed
+collisions. `method="dopri8"` (default), `"dopri5"` or `"rk4"` take fixed
 steps; `"adaptive"` (Dopri5) and `"adaptive8"` (Dopri8) control each
-particle's step to `tolerance`. This tracer provides forward diagnostics.
+particle's step to `tolerance`. For an energy error near 1e-6, `"dopri5"`
+costs 0.4-0.5x the CPU time of `"dopri8"` in QA and ARIES-CS. In W7-X
+`"dopri8"` at the default step and `"dopri5"` at half of it cost the same and
+both leave about 3e-4; use `"adaptive"` there.
+This tracer provides forward diagnostics.
 
 Install the transform extra with `pip install 'essos[booz]'`.
 
@@ -186,7 +216,7 @@ booz = Booz_xform(verbose=0, mboz=32, nboz=32)
 booz.read_wout("wout.nc", flux=False)
 with Dataset("wout.nc") as wout:
     phi_edge = float(wout.variables["phi"][-1])  # boundary toroidal flux
-field = BoozerField.from_booz_xform(booz, psi0=-phi_edge / (2 * np.pi))
+field = BoozerField.from_booz_xform(booz, dpsi_ds=phi_edge / (2 * np.pi))
 
 n = 1000
 speed = np.sqrt(2 * 3.5e6 * ONE_EV / ALPHA_PARTICLE_MASS)
@@ -199,11 +229,15 @@ print(result.lost.mean(), result.loss_fractions())
 
 `BoozerField.from_booz_xform` runs the transform on all surfaces in one jitted pass; a `booz.run()` beforehand (the NumPy loop over surfaces) is accepted and takes about twice as long for the 100-surface ARIES-CS `wout`.
 
-`psi0` is minus VMEC's boundary toroidal flux over `2 pi`. A particle
+`dpsi_ds` is VMEC's signed boundary toroidal flux over `2 pi`; with `signgs=-1` (the default, VMEC's left-handed coordinates) the tracer uses `psi0 = -dpsi_ds`. A particle
 is lost at `s = 1`; `result.loss_times` and `result.states` hold when and where.
 
 Boozer tracing evaluates `|B| = sum [bc_mn(s) cos(m theta - n zeta) + bs_mn(s) sin(m theta - n zeta)]`
 and its derivatives, together with the flux functions `G`, `I` and `iota`.
+`from_booz_xform(..., with_K=True)` adds the radial covariant component `K` of
+`B = G grad(zeta) + I grad(theta) + K grad(psi)` (White & Zakharov 2003), zero in vacuum and
+0.5-2% of `G + iota I` at 4-5% beta. Over 80 microseconds, 3.5 MeV alphas in W7-X at 4.5% beta
+stay within `s` of `2e-3` of the VMEC-coordinate tracer with `K` and `1.3e-2` without (medians).
 
 ## Comparison with other codes
 
@@ -272,12 +306,25 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
   and read the per-line mask from `tracing.boundary_hits`.
 - **Step budget.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
   so a trace that cannot finish returns instead of running unbounded.
-- **Progress bars** are off by default; pass `progress=True` when interactive.
+- **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
 - **Model choice.** `FieldLineArclength` traces a fixed physical length so
   rescaling `B` does not change the run; `FieldLineToroidal` sets coverage
   directly in toroidal angle for flux-coordinate fields.
+
+## Optional extras
+
+`pip install essos` installs the core. Three features need an extra:
+
+```sh
+pip install 'essos[booz]'            # BOOZ_XFORM transform for essos.boozer
+pip install 'essos[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
+pip install 'essos[vmex]'            # examples that build VMEX equilibria
+```
+
+Importing `essos.multiobjectiveoptimizer` without its extra raises an
+`ImportError` with this command.
 
 ## Optional: near-axis fields
 

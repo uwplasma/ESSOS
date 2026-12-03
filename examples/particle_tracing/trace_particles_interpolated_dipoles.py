@@ -94,11 +94,11 @@ for name, f in (("direct", field), ("interpolated", interp)):
                                      times_to_trace=200, atol=1e-8, rtol=1e-8,
                                      condition=lambda t, y, args, **kwargs: classifier.evaluate_xyz(y[:3]))
     tracing.trajectories.block_until_ready()
-    tracing.lost_times = tracing.loss_fraction(classifier)[2]
+    fractions, _, tracing.lost_times = tracing.loss_fraction(classifier)  # lost_times: -1 confined, NaN failed
     print(f"GC tracing of {nparticles} particles, {name}: {time() - time0:.2f} s, "
-          f"loss fraction {float(jnp.mean(tracing.lost_times > 0)):.3f}")
-lost = (traces["direct"].lost_times > 0) | (traces["interpolated"].lost_times > 0)
-final = [traces[name].trajectories[~lost, -1, :3] for name in ("direct", "interpolated")]
+          f"loss fraction {float(fractions[-1]):.3f}")
+confined = (traces["direct"].lost_times == -1) & (traces["interpolated"].lost_times == -1)
+final = [traces[name].trajectories[confined, -1, :3] for name in ("direct", "interpolated")]
 deviation = jnp.linalg.norm(final[0] - final[1], axis=1)
-print(f"final-position deviation of the {int((~lost).sum())} confined orbits after {tmax:.0e} s: "
+print(f"final-position deviation of the {int(confined.sum())} confined orbits after {tmax:.0e} s: "
       f"median {float(jnp.median(deviation)):.2e} m, max {float(jnp.max(deviation)):.2e} m")

@@ -6,7 +6,6 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from pyqsc_jax.near_axis import near_axis
 from essos.dynamics import Tracing
-from essos.optimization import optimize_loss_function
 from jax import vmap, jit
 #  In this exmple, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
