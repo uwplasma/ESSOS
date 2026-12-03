@@ -19,7 +19,7 @@ permissions:
 env:
   # Pull requests run the full suite on Python 3.12 and a short smoke subset on 3.10, 3.11 and 3.14;
   # main, the nightly schedule and manual runs keep the full matrix.
-  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py
+  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_doctor.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py
   JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
   JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "0"
 
