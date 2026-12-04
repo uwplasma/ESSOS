@@ -342,6 +342,18 @@ pip install git+https://github.com/uwplasma/pyQSC_JAX.git
 Everything else works without it; the near-axis entry points raise with this
 command if it is missing.
 
+## Several GPUs and nodes
+
+![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
+
+Tracing splits the particles over every GPU of a process; the normal-field loss splits the surface points. Across
+nodes, one Slurm task per node takes its share of the particles, or its own coil set, and the tasks do not
+communicate ([`trace_particles_many_devices.sbatch`](examples/particle_tracing/trace_particles_many_devices.sbatch)).
+Each point of the figure is one `python docs/scaling.py trace|coil N` call on Perlmutter, recorded in
+[`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit and JAX version; `python docs/scaling.py` redraws the
+figure. The defaults and how to change them are in
+[Getting started](docs/getting_started.rst#cpu-gpu-and-multi-device-defaults).
+
 ## Examples
 
 | Folder | Contents |

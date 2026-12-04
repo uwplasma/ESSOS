@@ -88,37 +88,53 @@ def measure(workload, size):
 
 
 def plot():
+    """Strong and weak scaling against the GPU count, from the records of the most frequent GPU kind."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    import matplotlib.ticker
+    from collections import Counter
 
+    records = [json.loads(line) for line in RECORDS.read_text().splitlines() if line.strip()]
+    kind = Counter(r["machine"].split(" x ")[-1] for r in records).most_common(1)[0][0]
     runs = {}
-    for line in RECORDS.read_text().splitlines():
-        r = json.loads(line)
-        key = (r["workload"], r["size"], r["devices"], r["tasks"], r["machine"].split(" x ")[-1], r["run"])
-        old = runs.get(key)
-        runs[key] = r if old is None or r["time_s"] > old["time_s"] else old  # the slowest task
-    fig, axes = plt.subplots(2, 2, figsize=(8, 5.6), sharex="col")
-    for col, workload in enumerate(("trace", "coil")):
-        series = {}
-        for (w, size, devices, tasks, kind, _), r in sorted(runs.items()):
-            if w == workload:
-                series.setdefault((kind, size), []).append((devices * tasks, r["time_s"], r["peak_mib"]))
-        for (kind, size), points in series.items():
-            points.sort()
-            n, t, m = zip(*points)
-            label = f"{size} {'particles' if workload == 'trace' else 'points'}, {kind}"
-            axes[0, col].plot(n, t, "o-", label=label)
-            axes[1, col].plot(n, m, "o-", label=label)
-        axes[0, col].set_title("Guiding-centre tracing" if workload == "trace" else "Coil objective and gradient")
+    for r in records:
+        if r["machine"].split(" x ")[-1] == kind:
+            key = (r["workload"], r["size"], r["devices"] * r["tasks"], r["run"])
+            if key not in runs or r["time_s"] > runs[key]["time_s"]:
+                runs[key] = r  # the slowest task of the run
+    series = {
+        ("trace", "16384 particles in total"): lambda size, n: size == 16384,
+        ("trace", "4096 particles per GPU"): lambda size, n: size == 4096 * n,
+        ("coil", "65536 surface points per node"): lambda size, n: size == 65536,
+    }
+    fig, axes = plt.subplots(2, 2, figsize=(8, 5.6), sharex=True)
+    for (workload, label), keep in series.items():
+        col = 0 if workload == "trace" else 1
+        best = {}
+        for (w, size, n, _), r in runs.items():
+            if w == workload and keep(size, n) and (n not in best or r["time_s"] < best[n]["time_s"]):
+                best[n] = r  # the fastest repeat of the same point
+        n = sorted(best)
+        axes[0, col].plot(n, [best[k]["time_s"] for k in n], "o-", label=label)
+        axes[1, col].plot(n, [best[k]["peak_mib"] for k in n], "o-", label=label)
+    for col, title in enumerate(("Guiding-centre tracing, 1e-5 s", "Coil objective and its gradient")):
+        axes[0, col].set_title(title)
         axes[0, col].set_ylabel("time per call [s]")
-        axes[1, col].set_ylabel("peak memory per device [MiB]")
-        axes[1, col].set_xlabel("GPUs (one Slurm task per node)")
+        axes[1, col].set_ylabel("peak memory per GPU [MiB]")
+        axes[1, col].set_xlabel("GPUs (4 per node, one Slurm task per node)")
         for ax in axes[:, col]:
             ax.set_xscale("log", base=2)
             ax.set_yscale("log")
             ax.grid(alpha=0.3, which="both")
-        axes[0, col].legend(fontsize=7)
+            ax.legend(fontsize=7)
+            values = [v for line in ax.lines for v in line.get_ydata()]
+            ax.set_ylim(min(values) / 2, max(values) * 2)  # at least a decade, so flat lines look flat
+            ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1, 2, 5)))
+            ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+            ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+            ax.xaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+    fig.suptitle(f"ESSOS on {kind}", fontsize=10)
     fig.tight_layout()
     fig.savefig(HERE / "readme_scaling.png", dpi=90)
 
