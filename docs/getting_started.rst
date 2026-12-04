@@ -42,7 +42,10 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - Sharing a node, or some devices are busy
    * - ``ESSOS_CPU_DEVICES``
      - one per usable core (affinity, ``SLURM_CPUS_PER_TASK``)
-     - Sharing a node; ``1`` gives a single device
+     - Sharing a node; ``1`` gives a single device. Use ``1`` on CPU for a coil loss that adds separation,
+       coil-surface distance, linking-number or force penalties to BdotN: the surface points are sharded,
+       so every device repeats those penalties, which makes the gradient 3-13x slower and larger on 8-64 cores.
+       Tracing and BdotN with length and curvature terms are faster with the default.
    * - ``JAX_PLATFORMS=cpu``
      - GPU when a CUDA ``jaxlib`` is installed
      - The GPU is busy, or a small trace runs faster on CPU

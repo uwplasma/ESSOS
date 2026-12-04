@@ -596,17 +596,18 @@ WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
 
 
 @pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
-@pytest.mark.parametrize("tol, bound", [(1e-10, 1e-8), (1e-12, 1e-10)])
+@pytest.mark.parametrize("tol, bound", [(None, 3e-8), (1e-10, 1e-8), (1e-12, 1e-10)])
 def test_vmec_guiding_center_energy_follows_the_tolerance(wout, tol, bound):
     """With mu fixed the guiding-centre equations conserve W = m v_par^2/2 + mu |B| exactly (B.kappa = 0 and
     |B|^2 = B_cov.B^contra), so the error is the integrator's and falls with rtol. Two passing (v_par/v = +-0.9) and two
     trapped (0.1, -0.2) 3.5 MeV alphas at s = 0.3, 2e-5 s. With |B| from bmnc and B_cov from the bsub tables the error
     was 1.2e-6 to 5.7e-6 at both tolerances in QA and ARIES-CS; with the consistent field the study measured 3.3e-10
-    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12."""
+    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12. At the default rtol = atol = 1e-8 it is 1.6e-8 and
+    3.8e-9 (5.2e-8 and 4.2e-8 at the former 1e-7)."""
     particles = Particles(initial_xyz=jnp.array([[0.3, 0.0, 0.0], [0.3, 1.0, 0.5], [0.3, 0.0, 0.0], [0.3, 2.0, 0.3]]),
                           initial_vparallel_over_v=jnp.array([0.9, -0.9, 0.1, -0.2]))
     tracing = Tracing(field=Vmec(wout, ntheta=8, nphi=8), model="GuidingCenterAdaptative", particles=particles,
-                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, rtol=tol, atol=tol)
+                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, **({} if tol is None else dict(rtol=tol, atol=tol)))
     assert (tracing.status == 0).all()
     assert np.max(np.abs(np.asarray(tracing.energy()) / particles.energy - 1)) < bound
 
@@ -803,6 +804,12 @@ def test_tracing_max_steps_is_configurable_and_bounded():
     source = inspect.getsource(Tracing)
     assert "max_steps=10000000000" not in source
     assert source.count("max_steps=self.max_steps") == 1  # every solve goes through Tracing._solve
+
+    # An adaptive solve cut short by max_steps is reported as failed, not as a finished orbit.
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((2, 3)),
+                      maxtime=1., timestep=1e-3, times_to_trace=3, max_steps=2, progress=False)
+    assert tracing.failed.tolist() == [True, True] and int(tracing.total_particles_unresolved) == 2
+    assert (tracing.rtol, tracing.atol) == (1e-8, 1e-8)  # atol follows rtol by default
 
 
 
@@ -1273,6 +1280,7 @@ STRIKING = ([[0.9732, 2.2941, 5.0876], [0.9821, 0.6628, 3.5216], [0.9554, 0.7221
             [-0.9872, 0.5453, 0.747, -0.8145])
 
 
+@pytest.mark.slow
 def test_wall_given_as_a_gap_or_a_surface():
     from essos.surfaces import SurfaceRZFourier
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
@@ -1311,6 +1319,7 @@ def test_vmec_orbits_continue_outside_and_strike_the_wall_exactly():
         assert jnp.isfinite(tracing.trajectories_xyz[i][region >= 0]).all()
 
 
+@pytest.mark.slow
 def test_vmec_orbits_that_come_back_inside_return_to_flux_coordinates():
     xyz, vpar = [[0.9037, 1.2536, 3.6827]], [0.9639]
     tracing = _exterior_tracing(xyz, vpar, maxtime=5e-6)
@@ -1396,6 +1405,7 @@ def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and
     np.testing.assert_allclose(grad_s @ ds + grad_p @ dparams, forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_orbit_crossing_radial_nodes():
     """The orbit starts inside the last two half-grid nodes of the radial interpolation and crosses them on its way out: with
     a second derivative that jumps there, the forward and reverse programs take different steps and disagree at 1e-8."""
@@ -1417,6 +1427,7 @@ def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_or
     np.testing.assert_allclose(reverse, forward, rtol=1e-9)
 
 
+@pytest.mark.slow
 def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_modes():
     """Orbits stopped by a non-finite exterior field contribute exactly zero to the gradient, as in forward mode."""
     import diffrax
@@ -1439,6 +1450,7 @@ def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_mod
     np.testing.assert_allclose(reverse[1], forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_reverse_mode():
     """Saves of orbits that are not in a segment must not put NaN partials into the VMEC coefficient gradients."""
     import diffrax
@@ -1464,6 +1476,7 @@ def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_rever
     assert jnp.isfinite(jax.grad(objective)(1.0))
 
 
+@pytest.mark.slow
 def test_vmec_lcfs_crossing_time_gradient_stays_finite_near_a_grazing_orbit():
     """Trapped protons whose radial excursion just reaches the LCFS (pitch 0.0757233) cross, graze or stay inside.
     Regression values: the pitch is 1.3e-4 above the critical pitch found by bisection, 0.0756919 (the same offset
@@ -1696,7 +1709,9 @@ def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
     plane = Plane()
     criteria = (
         LevelsetStoppingCriterion(plane),
-        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t >= 0.2),
+        # A boolean criterion is checked at step ends only, so it fires at the end of the first step: with t >= 0.2
+        # a single step from before 0.2 to past the wall at 0.57 (on GPU at rtol 1e-8) ended the orbit at the wall.
+        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t > 0.),
     )
 
     @jax.jit
