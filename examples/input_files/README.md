@@ -6,7 +6,7 @@ file and the history do not say how it was made.
 | File | Content | Recorded in the file | Added |
 |---|---|---|---|
 | `wout_LandremanPaul2021_QA_reactorScale_lowres.nc` (0.55 MB) | VMEC equilibrium, precise QA of Landreman & Paul, PRL 128, 035001 (2022), scaled to R = 10.2 m, <B> = 5.86 T; vacuum | VMEC 9.0, nfp 2, ns 50, mpol = ntor = 5; input `input.LandremanPaul2021_QA_reactorScale_lowres` (this folder) | 23bddff, 2025-03-23 |
-| `wout_n3are_R7.75B5.7.nc` (3.98 MB) | ARIES-CS (NCSX-like n3are), scaled to R = 7.75 m, <B> = 5.86 T, beta 4.1 % | VMEC 9.0, nfp 3, ns 100, mpol = ntor = 12; input and scaling not recorded | 9fb9c15, 2025-03-03 |
+| `wout_n3are_R7.75B5.7.nc` (3.98 MB) | ARIES-CS (`n3are`), scaled to R = 7.75 m, <B> = 5.86 T, beta 4.1 % | VMEC 9.0, nfp 3, ns 100, mpol = ntor = 12; input and scaling not recorded | 9fb9c15, 2025-03-03 |
 | `wout_QH_simple_scaled.nc` (1.70 MB) | QH, scaled to R = 14.4 m, <B> = 5.67 T; vacuum | VMEC 9.0, nfp 4, ns 151, mpol = ntor = 6; input extension `QH_simple_scaled_000_000000` (a SIMSOPT run); input not recorded | 0398de6, 2025-07-30 |
 | `wout_QH_simple_finite_scaled.nc` (1.70 MB) | same QH at beta 5.1 % | as above, extension `QH_simple_finite_scaled_000_000000` | 0398de6, 2025-07-30 |
 | `SIMSOPT_biot_savart_LandremanPaulQA.json` (170 kB) | SIMSOPT `BiotSavart` of the QA coils at R = 1 m | SIMSOPT 0.11.0.post21+g59b5e211 (a modified build) | 23c6c72, 2025-03-17 |
