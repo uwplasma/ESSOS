@@ -49,6 +49,14 @@ def _eval_E(electric_field, field, points, t=0.0):
     return E
 
 
+def _db_dt_force(field, points, t, m, vpar):
+    """m v_par db/dt, the force added to F_gc by a time-dependent field direction b: the guiding-centre
+    E* = E - (mu grad|B| + m v_par db/dt) / q (Cary & Brizard 2009, Rev. Mod. Phys. 81, 693)."""
+    if not isinstance(field, TimeDependentField):
+        return 0.0
+    return m*vpar*jax.jacfwd(lambda tau: field.B_covariant(points, tau)/field.AbsB(points, tau))(t)
+
+
 
 def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, charge, phase_angle_full_orbit=0):
     """
@@ -385,7 +393,7 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
     xi=vpar/v
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
     indeces_species=species.species_indeces
     nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -446,7 +454,7 @@ def GuidingCenterCollisionsDriftMuIto(t,
 
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
     indeces_species=species.species_indeces
     nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -519,7 +527,7 @@ def GuidingCenterCollisionsDrift(t,
     p=m*v
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
     indeces_species=species.species_indeces
     nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -530,8 +538,11 @@ def GuidingCenterCollisionsDrift(t,
     d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
     dxdt =  tag_gc*(Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg)
 
-    dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
-    dxidt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5
+    # Work done by E and by d|B|/dt at fixed mu, d(m v^2/2)/dt = q E.dx/dt + mu d|B|/dt, which changes v and xi = v_par/v.
+    dAbsB_dt = jax.jacfwd(lambda tau: field.AbsB(points, tau))(t) if isinstance(field, TimeDependentField) else 0.0
+    power = (q*jnp.dot(_eval_E(electric_field, field, points, t), dxdt) + tag_gc*mu*dAbsB_dt)/(m*v)
+    dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m+power  #equation format was in p=m*v so we divide by m)
+    dxidt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5-xi*power/v
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
@@ -561,7 +572,7 @@ def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None,
     mu = (energy - m*vpar**2/2)/AbsB if mu is None else mu
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points)
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
     dxdt =  Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg
     dvdt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m
     return dxdt, dvdt

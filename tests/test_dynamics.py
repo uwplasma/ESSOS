@@ -1915,3 +1915,73 @@ def test_time_dependent_field_faraday_induction_and_grad():
     theta = 2.0 * np.arctan(ELEMENTARY_CHARGE * b_z / PROTON_MASS * 5e-8 / 2.0)
     assert float(end_vy(250.0)) == pytest.approx(e_y / b_z * np.sin(20 * theta), rel=1e-3)
     assert float(jax.grad(end_vy)(250.0)) == pytest.approx(float((end_vy(251.0) - end_vy(249.0)) / 2.0), rel=1e-5)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+def test_guiding_center_db_dt_drift_and_parallel_work_in_time_dependent_fields():
+    """A uniform B whose direction turns at rate Omega gives the guiding centre the drift
+    (m v_par / q B) b x db/dt = -m v_par Omega / (q B) y-hat, which the full orbit follows; and a parallel E
+    accelerates the (v, xi) collisional guiding centre as q E t / m."""
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+    from essos.fields import ExternalField, TimeDependentField
+
+    def Uniform(direction, magnitude):
+        vector = magnitude * jnp.asarray(direction, dtype=float)
+        return ExternalField(lambda xyz: jnp.broadcast_to(vector, xyz.shape))
+
+    b0, v_par = 1.0, 1.0e5
+    omega_c = ELEMENTARY_CHARGE * b0 / PROTON_MASS
+    turn = 1e-3 * omega_c
+    rotating = TimeDependentField([Uniform((1, 0, 0), b0), Uniform((0, 0, 1), b0)],
+                                  lambda t: jnp.array([jnp.cos(turn * t), jnp.sin(turn * t)]))
+    tmax = 0.5 * np.pi / turn
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.array([[v_par, 0.0, 0.0]]), initial_vparallel_over_v=jnp.array([1.0]),
+                          mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_par**2)
+    y_drift = -PROTON_MASS * v_par * turn / (ELEMENTARY_CHARGE * b0) * tmax
+    gc = Tracing(field=rotating, particles=particles, model="GuidingCenterAdaptative", maxtime=tmax,
+                 timestep=tmax / 200, times_to_trace=2, rtol=1e-10, atol=1e-12, progress=False)
+    fo = Tracing(field=rotating, particles=particles, model="FullOrbit_Boris", maxtime=tmax,
+                 timestep=2 * np.pi / omega_c / 40, times_to_trace=2, progress=False)
+    assert float(gc.trajectories[0, -1, 1]) == pytest.approx(y_drift, rel=1e-6)
+    assert float(fo.trajectories[0, -1, 1]) == pytest.approx(y_drift, rel=2e-3)
+
+    e_par = 1.0e3
+    static = TimeDependentField([Uniform((1, 0, 0), b0)], lambda t: jnp.array([1.0]))
+    tenuous = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]))
+    oblique = Particles(initial_xyz=jnp.zeros((1, 3)), initial_vparallel_over_v=jnp.array([0.6]), mass=PROTON_MASS,
+                        charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_par**2)
+    tr = Tracing(field=static, electric_field=ElectricField(field=jnp.array([e_par, 0.0, 0.0])), particles=oblique,
+                 species=tenuous, model="GuidingCenterCollisions", maxtime=1e-6, timestep=2.5e-9, times_to_trace=2,
+                 progress=False)
+    v_par_end = 0.6 * v_par + ELEMENTARY_CHARGE * e_par / PROTON_MASS * 1e-6
+    v_end = np.hypot(0.8 * v_par, v_par_end)
+    # The fixed-step scheme is first order: the error is 1.5e-3 at timestep 1e-8 and 3.8e-4 at 2.5e-9.
+    np.testing.assert_allclose(tr.trajectories[0, -1, 3:], [v_end, v_par_end / v_end], rtol=5e-4)
+
+
+def test_betatron_heating_conserves_mu_in_a_ramped_field():
+    """A uniform B_z ramped from 1 to 2 T over 200 gyro-periods, with the inductive E = -(dB/dt / 2) z x r, doubles
+    the perpendicular energy of a proton gyrating about the axis (mu = m v_perp^2 / 2B conserved), in the full orbit
+    and in the guiding centre, whose energy m v_par^2 / 2 + mu B(t) follows the field."""
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+    from essos.fields import ExternalField, TimeDependentField
+
+    b0, v_perp = 1.0, 1.0e5
+    omega = ELEMENTARY_CHARGE * b0 / PROTON_MASS
+    tmax = 200 * 2 * np.pi / omega
+    ramp = TimeDependentField([ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, b0]), xyz.shape))],
+                              lambda t: jnp.array([1.0 + t / tmax]))
+    induction = ElectricField(field=lambda x, t: -0.5 * b0 / tmax * jnp.array([-x[1], x[0], 0.0]), time_dependent=True)
+    rho = v_perp / omega
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.array([[rho, 0.0, 0.0]]),
+                          initial_vxvyvz=jnp.array([[0.0, -v_perp, 0.0]]), initial_vparallel_over_v=jnp.array([0.0]),
+                          mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_perp**2)
+    fo = Tracing(field=ramp, electric_field=induction, particles=particles, model="FullOrbit_Boris", maxtime=tmax,
+                 timestep=tmax / 8000, times_to_trace=2, progress=False)
+    gc = Tracing(field=ramp, particles=particles, model="GuidingCenterAdaptative", maxtime=tmax, timestep=tmax / 100,
+                 times_to_trace=2, rtol=1e-10, atol=1e-10, progress=False)
+    assert float(jnp.sum(fo.trajectories[0, -1, 3:5]**2)) / v_perp**2 == pytest.approx(2.0, rel=2e-3)
+    assert float(gc.energy()[0, -1] / gc.energy()[0, 0]) == pytest.approx(2.0, rel=1e-10)
