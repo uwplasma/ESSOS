@@ -629,7 +629,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     keeps the Dopri8 energy error of 3.5 MeV alphas below about 1e-3 in QA, ARIES-CS
     and W7-X fields of reactor size. The step is shortened so that a whole number of steps fits between the
     ``n_save`` saved times (``t = 0`` included).  Particles are sharded over
-    ``devices`` (default: every local device).
+    ``devices`` (default: ``jax.local_devices()``, the devices of this process).
 
     ``progress`` (default ``True``, a terminal bar; off with ``False`` or
     ``ESSOS_PROGRESS=0``) may be a callable ``progress(done, total)`` in saved
@@ -705,7 +705,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
     keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
 
-    devices = jax.devices() if devices is None else devices
+    devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
     pad = (-n) % ndev
     args = [jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) for a in (y0, mu0, keys)]
