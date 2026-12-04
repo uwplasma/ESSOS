@@ -19,7 +19,7 @@ pip install essos
 - **Automatic differentiation.** `jax.grad` works through coil geometry,
   Biot-Savart fields and adaptive tracing.
 - **Coil optimization.** Fit coils to a plasma boundary under length, curvature,
-  separation, coil-surface-distance and force constraints, with `least_squares`,
+  separation, coil-surface-distance and force constraints, with L-BFGS-B,
   an augmented Lagrangian, multi-objective (Pareto) search, or stochastic
   optimization over Gaussian coil perturbations. Coils can also target a
   near-axis field, particle confinement, or a finite-beta boundary (VMEX, or
@@ -73,7 +73,8 @@ pip install essos
 ## Coil optimization
 
 Fit coils to a VMEC boundary, trading normal-field error against coil length and
-curvature. Losses compose with `+`, and `L.grad` is the exact gradient.
+curvature. Losses compose with `+`; `L.grad` is the exact gradient and
+`L.value_and_grad` returns both from one pass.
 
 ![Coils fitted to a QA boundary](docs/readme_coil_optimization.png)
 
@@ -82,7 +83,7 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.losses import custom_loss
 from essos.surfaces import BdotN_over_B, SurfaceRZFourier
-from scipy.optimize import least_squares
+from scipy.optimize import minimize
 
 surface = SurfaceRZFourier.from_wout_file("wout.nc", s=1, ntheta=30, nphi=30,
                                           range_torus="half period")
@@ -96,7 +97,7 @@ L = (custom_loss(lambda field, surface: abs(BdotN_over_B(surface, field)).sum(),
      + custom_loss(lambda field: (field.coils.curvature - 0.1).clip(0).mean(), "field"))
 L.dependencies = {"field": BiotSavart(coils)}
 
-result = least_squares(L, L.starting_dofs, L.grad, max_nfev=400)
+result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 400})
 optimized = L.dofs_to_pytree(result.x)["field"].coils
 ```
 
@@ -306,8 +307,9 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
 - **Stopping coil-field traces.** Pass `stopping_criteria=LevelsetStoppingCriterion(...)`
   to end Cartesian traces once they leave a prescribed distance from a surface,
   and read the per-line mask from `tracing.boundary_hits`.
-- **Step budget.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
-  so a trace that cannot finish returns instead of running unbounded.
+- **Step budget and tolerances.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
+  so a trace that cannot finish returns instead of running unbounded; an adaptive orbit that reaches it is `failed`.
+  Adaptive models default to `rtol=1e-8` and `atol=rtol`; fixed-step models to `timestep=1e-8`.
 - **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
