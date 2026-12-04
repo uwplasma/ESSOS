@@ -9,5 +9,6 @@ scipy
 solvax
 jaxkd
 netcdf4
+solvax
 f90nml
 pyevtk

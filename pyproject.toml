@@ -54,6 +54,7 @@ dependencies = [
     "solvax>=0.37.0",  # cubic_spline; the first release with it
     "jaxkd",
     "netcdf4",
+    "solvax",
     # SurfaceRZFourier.from_input_file parses VMEC input namelists.
     "f90nml",
     # Used internally by SurfaceRZFourier.to_vtk() and Coils.to_vtk().
