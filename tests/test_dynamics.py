@@ -2048,6 +2048,15 @@ def test_full_orbit_collisions_hold_electron_energy_and_relax_at_the_exchange_ra
         _warn_unresolved_full_orbit_collisions(_UniformField((0.0, 0.0, 1.0), magnitude=0.1), electrons, nobody,
                                                gyration / 10)
 
+    from essos.dynamics import _warn_relativistic
+    fast = Particles(initial_xyz=xyz[:1], initial_xyz_fullorbit=xyz[:1], initial_vxvyvz=jnp.array([[8.4e7, 0.0, 0.0]]),
+                     mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE)  # 20 keV
+    with pytest.warns(UserWarning, match="non-relativistic"):
+        _warn_relativistic(fast, "FullOrbitCollisions")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_relativistic(Particles(initial_xyz=xyz[:1]), "GuidingCenter")  # 3.5 MeV alpha
+
 
 def test_ramped_field_heats_and_compresses_orbits_by_faraday_induction():
     """B_z ramped from 1 to 2 T over 200 gyro-periods, with the induced E of the Poincare gauge

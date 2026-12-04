@@ -297,12 +297,13 @@ def test_ion_neutral_cross_sections_follow_phelps():
     cross section is 11% and 15% above it."""
     from essos.background_species import _neutral_nu_mt
     ar = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1.0]), jnp.array([1e-8]), cross_sections=["Ar"])
+    # Ar+: the table itself, to its spline error; H+: the Langevin cross section, 11% and 15% above Phelps.
     for ma, energies, reference in ((39.948, (1.0, 10.0, 100.0), (113e-20, 94.2e-20, 75e-20)),
-                                    (1.00728, (0.1, 1.0), (69e-20, 21e-20))):
+                                    (1.00728, (0.1, 1.0), (1.11 * 69e-20, 1.15 * 21e-20))):
         for e_lab, q_m in zip(energies, reference):
             g = np.sqrt(2 * e_lab * ELEMENTARY_CHARGE / (ma * PROTON_MASS))  # relative speed, Ar at rest
             sigma = float(_neutral_nu_mt(ma * PROTON_MASS, 0, g, jnp.zeros(3), ar)) / g
-            assert sigma == pytest.approx(q_m, rel=0.16)
+            assert sigma == pytest.approx(q_m, rel=0.02)
     with pytest.raises(ValueError, match="needs cross_sections"):
         BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]))
 

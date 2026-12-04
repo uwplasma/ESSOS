@@ -186,9 +186,14 @@ at the rate 2 m M/(m+M)^2 nu, and the Ar+ reduced mobility at 15 Td is
 within 3% of Ellis et al. (1976). Only elastic collisions are modelled, so
 electrons above a few eV, where excitation and ionisation dominate, are not
 physical. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
-`E(x)` across guiding-centre, adaptive full-orbit, synchronized Boris, and
-collisional full-orbit solvers, while `TimeDependentField` modulates one or more
-fields in time (optionally adding inductive `-dA/dt`).
+`E(x, t)` in the guiding-centre, adaptive full-orbit, Boris and collisional
+full-orbit models. The guiding-centre models use the drift ordering
+(E x B / B^2 of order the thermal speed times rho/L): they have no polarisation
+drift (m/qB^2) dE_perp/dt, which a full orbit shows when E changes on the
+gyro-period scale. `TimeDependentField` modulates one or more fields in time and
+adds the induced field `-dA/dt` of Faraday's law by default. Every model is
+non-relativistic: gamma - 1 is 2e-3 for a 1 keV electron, 2% at 10 keV and
+9.4e-4 for a 3.5 MeV alpha, and `Tracing` warns above 2%.
 
 ![Neutral Argon cross section and ion mobility saturation](docs/readme_neutral_collisions.png)
 

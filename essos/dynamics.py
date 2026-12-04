@@ -979,6 +979,21 @@ def _collide(v, x, key, dt, particles, species):
     return v * jnp.exp(-nu_s * dt) + jnp.where(moving, dD * drift / u, 0.0) * v + kick
 
 
+def _warn_relativistic(particles, model):
+    """Warn above a kinetic energy of 2% of the rest energy (10 keV for electrons; 3.5 MeV alphas are at 9.4e-4):
+    every model is non-relativistic, with errors of order gamma - 1."""
+    try:
+        if model.startswith('FullOrbit') and particles.initial_vxvyvz is not None:
+            kinetic = 0.5 * particles.mass * float(jnp.max(jnp.sum(jnp.square(particles.initial_vxvyvz), axis=-1)))
+        else:
+            kinetic = float(jnp.max(jnp.asarray(particles.energy)))
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if kinetic > 0.02 * particles.mass * SPEED_OF_LIGHT**2:
+        warnings.warn(f"Kinetic energy {kinetic / ELEMENTARY_CHARGE:.3g} eV is {kinetic / (particles.mass * SPEED_OF_LIGHT**2):.2g} "
+                      "of the rest energy; ESSOS is non-relativistic and errs by about that fraction.", stacklevel=3)
+
+
 def _warn_unresolved_full_orbit_collisions(field, particles, species, timestep):
     """Warn when the split step of FullOrbitCollisions errs by more than about 1%: the Boris gyration
     frequency by (omega_c dt)^2 / 12 at omega_c dt > 0.35, and the Strang splitting of acceleration and drag,
@@ -1336,6 +1351,8 @@ class Tracing():
             self.ODE_term = ODETerm(field_line_rhs)
             self.args = self.field
         
+        if self.particles is not None and model is not None and not model.startswith('FieldLine'):
+            _warn_relativistic(self.particles, model)
         if self.times_to_trace is None:
             self.times = jnp.linspace(0, self.maxtime, 100,endpoint=True)
         else:
