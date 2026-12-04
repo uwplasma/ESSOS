@@ -140,13 +140,12 @@ loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, c
 value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
 ```
 
-The default, `chunk_size=None`, evaluates all points at once, which is fastest
-while it fits. The Biot-Savart temporaries grow as chunk x coils x segments:
-on a GPU the gradient takes about 60 bytes per point and coil quadrature
-point, so 48 coils of 256 segments need about 0.8 GB with `chunk_size=1024`
-and 3 GB with 4096. On a CPU the coil sum is already split into groups of 8
-coils, so a chunk of a few thousand points is enough. Larger chunks are faster
-on a GPU until memory runs out.
+The default, `chunk_size=None`, evaluates all points at once. The Biot-Savart
+temporaries grow as chunk x coils x segments: the gradient takes up to about
+90 bytes per point and coil quadrature point, so 48 coils of 256 segments
+need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
+points. Without a chunk the same gradient needs 15 GB at 16,384 points. On a
+GPU, chunks of 1024 to 4096 points cost 5-10% of the time of one batch.
 
 ## VMEC MGRID fields
 
