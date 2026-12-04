@@ -89,3 +89,18 @@ def test_field_on_surface_in_chunks_and_over_devices_matches_one_vmap(monkeypatc
             np.testing.assert_allclose(got(coils.dofs), ref, rtol=1e-13, atol=1e-13 * float(jnp.abs(ref).max()))
             np.testing.assert_allclose(jax.grad(lambda d: loss(got(d)))(coils.dofs), gref, rtol=1e-10,
                                        atol=1e-12 * float(jnp.abs(gref).max()))
+
+
+def test_points_per_chunk_override_coil_free_fields_and_equal_chunks(monkeypatch):
+    from types import SimpleNamespace
+    import essos.surfaces as surfaces
+    coils = SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3))))
+    monkeypatch.setenv("ESSOS_SURFACE_CHUNK", "100")
+    assert surfaces._points_per_chunk(coils, 1000) == 100
+    monkeypatch.setenv("ESSOS_SURFACE_CHUNK", "0")
+    assert surfaces._points_per_chunk(coils, 1000) == 1000
+    monkeypatch.delenv("ESSOS_SURFACE_CHUNK")
+    assert surfaces._points_per_chunk(SimpleNamespace(), 1000) == 1000  # no coils: one map
+    chunk = surfaces._points_per_chunk(coils, 10**6)
+    assert 1 <= chunk <= 2**30 // (200 * 64 * 200) + 1
+    assert -(-10**6 // chunk) * chunk - 10**6 < -(-10**6 // chunk)  # equal chunks: less than one point of padding each
