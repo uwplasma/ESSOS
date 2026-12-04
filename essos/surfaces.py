@@ -55,9 +55,9 @@ def poloidal_flux(surface, field, idx=0) -> jnp.ndarray:
 
 @lru_cache(maxsize=None)
 def _accelerator_mesh():
-    """Every GPU of the default backend, or None: CPU devices share the same cores, and splitting the points over
-    them was no faster and used more memory."""
-    devices = jax.devices()
+    """Every GPU of this process, or None: CPU devices share the same cores, and splitting the points over them
+    used several times the memory. Local devices, so that every task of a multi-process run evaluates its own loss."""
+    devices = jax.local_devices()
     return Mesh(np.asarray(devices), ("points",)) if devices[0].platform != "cpu" and len(devices) > 1 else None
 
 
@@ -70,7 +70,7 @@ def _points_per_chunk(field, n_points):
     gamma = getattr(getattr(field, "coils", None), "gamma", None)
     if gamma is None:
         return n_points
-    stats = jax.devices()[0].memory_stats() or {}
+    stats = jax.local_devices()[0].memory_stats() or {}
     free = stats.get("bytes_limit", 0) - stats.get("bytes_in_use", 0)
     if free <= 0:
         free = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2
