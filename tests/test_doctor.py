@@ -29,3 +29,11 @@ def test_scrub_replaces_home_user_and_host(monkeypatch):
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "node07.example.org")
     monkeypatch.setenv("HOME", "/u/alice")
     assert doctor._scrub("/u/alice/x alice@node07 node07.example.org malice") == "~/x <user>@<host> <host> malice"
+
+
+def test_doctor_main_in_process(monkeypatch, capsys):
+    # The same report from the running test process, so coverage sees it; the warnings branch fires on the thread count.
+    monkeypatch.setenv("OMP_NUM_THREADS", "1000")
+    assert doctor.main() == 0
+    text = capsys.readouterr().out
+    assert "passed on cpu:0" in text and "Warnings:" in text and "OMP_NUM_THREADS=1000" in text
