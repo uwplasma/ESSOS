@@ -61,8 +61,9 @@ class ElectricField:
 
     Give either ``potential`` (so ``E = -grad Phi`` via ``jax.grad``) or ``field`` (a constant 3-vector, which
     becomes ``params``, or a callable). A callable is called as ``fn(points)``, with ``t`` after ``points`` when
-    ``time_dependent=True`` and ``params`` last when given: ``fn(points[, t][, params])``. A static callable with
-    an argument named ``t`` is rejected, since t would stay at its default. ``params`` are pytree children, so
+    ``time_dependent=True`` and ``params`` last when given: ``fn(points[, t][, params])``. A callable whose
+    number of positional arguments differs from that call is rejected, so a time argument cannot stay at its
+    default unnoticed. ``params`` are pytree children, so
     trajectories differentiate with respect to them.
     """
 
@@ -80,11 +81,14 @@ class ElectricField:
             self._potential_fn, self._field_fn, self.params = None, None, vec
             return
         try:
-            names = inspect.signature(fn).parameters
+            kinds = [q.kind for q in inspect.signature(fn).parameters.values()]
         except (TypeError, ValueError):
-            names = {}
-        if not self.time_dependent and "t" in names:
-            raise ValueError("The callable takes t: pass time_dependent=True, or it is called without t")
+            kinds = [inspect.Parameter.VAR_POSITIONAL]
+        n_positional = sum(k in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for k in kinds)
+        n_called = 1 + self.time_dependent + (params is not None)
+        if inspect.Parameter.VAR_POSITIONAL not in kinds and n_positional != n_called:
+            raise ValueError(f"The callable takes {n_positional} positional arguments but is called with {n_called}, "
+                             "fn(points[, t][, params]): set time_dependent and params to match it")
         self._potential_fn, self._field_fn, self.params = potential, field, params
 
     def _call(self, fn, points, t):
