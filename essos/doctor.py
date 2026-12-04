@@ -28,7 +28,8 @@ ENVIRONMENT = re.compile(r"(XLA|JAX|ESSOS)_\w+|CUDA_VISIBLE_DEVICES|(OMP|MKL|OPE
 
 
 def _scrub(text):
-    text = str(text).replace(os.path.expanduser("~"), "~")
+    home = os.path.expanduser("~").rstrip("/")
+    text = str(text).replace(home, "~") if home else str(text)
     for name, label in ((_safe(getpass.getuser), "<user>"), (_safe(socket.gethostname), "<host>")):
         for word in sorted({name, name.split(".")[0]}, key=len, reverse=True):
             text = re.sub(rf"(?<![\w-]){re.escape(word)}(?![\w-])", label, text) if len(word) > 2 else text
