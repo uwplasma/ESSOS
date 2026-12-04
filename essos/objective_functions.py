@@ -353,8 +353,8 @@ def _segment_distance_squared(p0, p1, q0, q1):
     a, b, c, d, e = _dot(u, u), _dot(u, v), _dot(v, v), _dot(u, w), _dot(v, w)
     a_, c_ = jnp.where(a > 0, a, 1.0), jnp.where(c > 0, c, 1.0)
     den = a * c - b * b
-    skew = den > 1e-14 * a * c  # else parallel: start from s = 0
-    s = jnp.where(skew, jnp.clip((b * e - c * d) / jnp.where(skew, den, 1.0), 0, 1), 0.0)
+    skew = den > 1e-14 * a * c  # else parallel: start from s = 0, or a point q0 = q1: closest s directly
+    s = jnp.where(skew, jnp.clip((b * e - c * d) / jnp.where(skew, den, 1.0), 0, 1), jnp.where(c > 0, 0.0, jnp.clip(-d / a_, 0, 1)))
     t = (b * s + e) / c_
     s = jnp.where(t < 0, jnp.clip(-d / a_, 0, 1), jnp.where(t > 1, jnp.clip((b - d) / a_, 0, 1), s))
     t = jnp.clip(t, 0, 1)
@@ -382,7 +382,8 @@ def coil_separation(coils, candidates=None, block_size=None):
     crossing between quadrature points gives 0. Differentiable almost everywhere."""
     if candidates is None:
         candidates, _ = _symmetry_pairs(coils)
-    return jnp.sqrt(jnp.min(_polyline_pairs(_segment_distance_squared, jnp.min, jnp.inf, coils.gamma, candidates, block_size)))
+    d2 = jnp.min(_polyline_pairs(_segment_distance_squared, jnp.min, jnp.inf, coils.gamma, candidates, block_size))
+    return jnp.where(d2 > 0, jnp.sqrt(jnp.where(d2 > 0, d2, 1.0)), 0.0)  # gradient 0, not NaN, where coils touch
 
 
 # Sum over coil pairs of |linking number|, exact for the closed polylines through coils.gamma at any separation

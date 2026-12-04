@@ -512,7 +512,8 @@ def test_coil_separation_is_the_exact_polyline_distance():
     np.testing.assert_allclose(d2(o, x, [.5, 2, 0], [2, 2, 0]), 4)  # parallel and overlapping
     np.testing.assert_allclose(d2(o, x, [2, 1, 0], [3, 5, 0]), 2)  # closest at two endpoints
     np.testing.assert_allclose(d2(o, x, [.5, -1, 0], [.5, 1, 0]), 0, atol=1e-30)  # crossing
-    from essos.coils import Coils, Curves
+    np.testing.assert_allclose(d2(o, x, [.5, 1, 0], [.5, 1, 0]), 1)  # a point
+    from essos.coils import Coils, Curves, DiscretizedCoils
     # Unit circles in z = 0 and z = 0.5, 0.3 apart in x: their 16-gons cross in projection, so they are 0.5 apart
     dofs = jnp.zeros((2, 3, 3)).at[:, 0, 2].set(1).at[:, 1, 1].set(1).at[1, 0, 0].set(0.3).at[1, 2, 0].set(0.5)
     separation = lambda d: objf.coil_separation(Coils(Curves(d, 16, 1, False), jnp.ones(2)))
@@ -523,3 +524,9 @@ def test_coil_separation_is_the_exact_polyline_distance():
     step = 1e-6
     fd = (separation(dofs + step * direction) - separation(dofs - step * direction)) / (2 * step)
     np.testing.assert_allclose(jnp.vdot(jax.grad(separation)(dofs), direction), fd, rtol=1e-6)
+    # Crossing squares: separation 0 with a finite gradient
+    square = jnp.array([[0., 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    crossing = jnp.array([[.5, 0, -1], [.5, 0, 1], [.5, -1, 1], [.5, -1, -1]])
+    touching = lambda g: objf.coil_separation(DiscretizedCoils(g, jnp.ones(2)))
+    assert touching(jnp.stack([square, crossing])) == 0
+    assert jnp.isfinite(jax.grad(touching)(jnp.stack([square, crossing]))).all()
