@@ -40,6 +40,7 @@ class BackgroundSpecies():
         self.charge=charge_array*ELEMENTARY_CHARGE
         charge_np = np.asarray(charge_array, dtype=np.float64)[:number_species]
         self.has_neutrals = bool(np.any(charge_np == 0.0))
+        self.named_gases = tuple(c for c in (cross_sections or ()) if isinstance(c, str))
         if self.has_neutrals:
             self._sigma_e_spline, self._sigma_i_spline, self._polarizability = _neutral_tables(
                 number_species, charge_np, cross_sections)

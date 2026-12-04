@@ -30,7 +30,7 @@ from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, TimeDependentField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
-from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT
+from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
 from essos.plot import fix_matplotlib_3d
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab
 
@@ -67,6 +67,9 @@ def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, ch
     The full-orbit start satisfies ``x - b x v / Omega = X`` with the signed
     gyrofrequency ``Omega = charge |B| / mass``, so the guiding center of the
     returned state is the requested point for either sign of the charge.
+    The velocity has no E x B drift: with an electric field (including the
+    induced field of a TimeDependentField) add it, or the full orbit starts
+    with a magnetic moment different from the guiding centre's.
     """
     def compute_orbit_params(xyz, vpar):
         Bs = _B_contravariant(field, xyz, 0.0)
@@ -994,6 +997,44 @@ def _warn_relativistic(particles, model):
                       "of the rest energy; ESSOS is non-relativistic and errs by about that fraction.", stacklevel=3)
 
 
+def _warn_electron_table_range(particles, species, model):
+    """Warn when the mean electron energy is outside 0.01-12 eV in a built-in gas: inside it the Ar momentum-transfer table is
+    within 6% of Biagi's (Magboltz 11.17), 20% at the 0.2-0.3 eV Ramsauer minimum; above 100 eV it is 1.35-4.5
+    times larger, as integral elastic data would be."""
+    if particles.mass > 0.01 * PROTON_MASS or not getattr(species, "named_gases", ()):
+        return
+    try:
+        if model.startswith('FullOrbit') and particles.initial_vxvyvz is not None:
+            kinetic = 0.5 * particles.mass * jnp.sum(jnp.square(particles.initial_vxvyvz), axis=-1)
+        else:
+            kinetic = jnp.asarray(particles.energy)
+        mean = float(jnp.mean(kinetic)) / ELEMENTARY_CHARGE
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if not 0.01 <= mean <= 12.0:
+        warnings.warn(f"Mean electron energy {mean:.3g} eV is outside 0.01-12 eV, where the built-in electron "
+                      "cross sections are checked; elastic collisions alone are also not physical above a few eV.",
+                      stacklevel=3)
+
+
+def _warn_unresolved_gc_collisions(particles, species, timestep):
+    """Warn when the stochastic (v, xi) guiding centre takes nu_m dt > 0.03: at nu_m dt = 0.05 (timestep 0.1/nu_mt
+    for Ar+ in Ar) a Maxwellian at the gas temperature heats by about 5%. nu_m is the ensemble-mean
+    momentum-transfer rate at the initial speed."""
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    def rate(x, u):
+        f = lambda g: jnp.sum(jax.vmap(g, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        return f(nu_s_ab) + f(nu_D_ab) - f(nu_par_ab)
+    try:
+        speeds = jnp.broadcast_to(particles.total_speed, (particles.initial_xyz.shape[0],))
+        r = float(jnp.mean(jax.vmap(rate)(particles.initial_xyz, speeds))) * timestep
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if r > 0.03:
+        warnings.warn(f"GuidingCenterCollisions: nu_m*timestep = {r:.3g}; above 0.03 the (v, xi) step heats a "
+                      "Maxwellian by percents (5% at 0.05); reduce the timestep.", stacklevel=3)
+
+
 def _warn_unresolved_full_orbit_collisions(field, particles, species, timestep):
     """Warn when the split step of FullOrbitCollisions errs by more than about 1%: the Boris gyration
     frequency by (omega_c dt)^2 / 12 at omega_c dt > 0.35, and the Strang splitting of acceleration and drag,
@@ -1316,6 +1357,7 @@ class Tracing():
                 self.initial_conditions = jnp.concatenate([self.initial_conditions, mu[:, None]], axis=1)
         elif model == 'GuidingCenterCollisions':
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
+            _warn_unresolved_gc_collisions(self.particles, self.species, self.timestep)
             total_speed_temp=self.particles.total_speed*jnp.ones(self.particles.nparticles)
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz,total_speed_temp[:, None], self.particles.initial_vparallel_over_v[:, None]], axis=1)
         elif model == 'GuidingCenterCollisionsMuIto' or model == 'GuidingCenterCollisionsMuFixed' or model == 'GuidingCenterCollisionsMuAdaptative':
@@ -1353,6 +1395,8 @@ class Tracing():
         
         if self.particles is not None and model is not None and not model.startswith('FieldLine'):
             _warn_relativistic(self.particles, model)
+            if self.species is not None:
+                _warn_electron_table_range(self.particles, self.species, model)
         if self.times_to_trace is None:
             self.times = jnp.linspace(0, self.maxtime, 100,endpoint=True)
         else:

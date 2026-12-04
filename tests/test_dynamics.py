@@ -1874,10 +1874,10 @@ def test_full_orbit_collisions_ions_relax_to_the_gas_temperature():
 def test_full_orbit_collisions_ar_ion_low_field_mobility():
     """Ar+ in Ar at 300 K and E/N = 15 Td drifts with the measured reduced mobility K0 = 1.52 cm^2/(V s)
     (Ellis et al. 1976, At. Data Nucl. Data Tables 17, 177). The drift comes from the mean displacement of
-    512 ions over 300 collision times (sampling 1-sigma 2.2%). With 2048 ions over 1000 collision times it is
-    1.560 +- 0.009 at timestep 0.2/nu and 1.562 at 0.05/nu: the +2.7% is the Fokker-Planck model of the
-    collisions, not the step. The mean energy follows Wannier's 3/2 T_n + (m + M) v_d^2 / 2. The drift is
-    differentiable with respect to the field along a fixed random path."""
+    512 ions over 300 collision times (sampling 1-sigma 3.8%, from the seed-to-seed spread). Four seeds of 2048 ions
+    over 1000 collision times give 1.573 +- 0.008, +3.5%, the same at timestep 0.05/nu: the offset is the
+    Fokker-Planck model of large-angle charge exchange, not the step. The mean energy follows Wannier's
+    3/2 T_n + (m + M) v_d^2 / 2. The drift is differentiable with respect to the field along a fixed random path."""
     from essos.background_species import _neutral_nu_mt
     from essos.constants import ELEMENTARY_CHARGE
     from essos.electric_field import ElectricField
@@ -1894,7 +1894,7 @@ def test_full_orbit_collisions_ar_ion_low_field_mobility():
                  times_to_trace=11, rtol=1e-3, atol=1e-3, progress=False)
     z, t = np.asarray(tr.trajectories[:, :, 2]), np.asarray(tr.times)
     v_d = float(np.mean(z[:, -1] - z[:, 2]) / (t[-1] - t[2]))  # after 60 collision times of transient
-    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.06)
+    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.11)  # 3.5% offset + 2 sigma
     wannier = 1.5 * t_n * ELEMENTARY_CHARGE + m_ar * v_d**2
     assert float(jnp.mean(tr.energy()[:, -1])) == pytest.approx(wannier, rel=0.06)  # sampling 1-sigma 3.6%
 
@@ -2062,6 +2062,9 @@ def test_full_orbit_collisions_hold_electron_energy_and_relax_at_the_exchange_ra
                      mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE)  # 20 keV
     with pytest.warns(UserWarning, match="non-relativistic"):
         _warn_relativistic(fast, "FullOrbitCollisions")
+    from essos.dynamics import _warn_electron_table_range
+    with pytest.warns(UserWarning, match="0.01-12 eV"):
+        _warn_electron_table_range(fast, gas, "FullOrbitCollisions")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _warn_relativistic(Particles(initial_xyz=xyz[:1]), "GuidingCenter")  # 3.5 MeV alpha
@@ -2125,6 +2128,9 @@ def test_collisional_guiding_center_keeps_the_gas_maxwellian_and_relaxes_at_the_
     assert (v >= 0).all() and (np.abs(xi) <= 1).all()
     assert np.mean(np.asarray(tr.energy())[:, 1:]) / (1.5 * t_n * ELEMENTARY_CHARGE) == pytest.approx(1.0, abs=0.04)
     assert np.mean(xi[:, 1:]**2) == pytest.approx(1 / 3, abs=0.03)
+    from essos.dynamics import _warn_unresolved_gc_collisions
+    with pytest.warns(UserWarning, match="above 0.03"):
+        _warn_unresolved_gc_collisions(ions, gas, 0.1 / nu)
     with pytest.raises(ValueError, match="neutral species"):
         Tracing(field=field, particles=ions, species=gas, model="GuidingCenterCollisionsMuFixed", maxtime=1 / nu,
                 timestep=0.05 / nu)
