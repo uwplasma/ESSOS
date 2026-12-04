@@ -1,0 +1,33 @@
+# 3.52 MeV alphas slowing down on electrons and a 50-50 deuterium-tritium plasma whose density and
+# temperature fall with s, for 1 ms; lost_energies_eV in the output gives the energy carried out by lost
+# alphas. Collisions need Python 3.11 or later.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[trace]
+particles = 8
+birth_s = 0.25
+time_s = 1e-3
+timestep_s = 1e-7
+
+[[species]]
+name = "electrons"
+charge_e = -1
+mass_amu = 5.48579909e-4
+density_m3 = [2e20, 1e20, 1e19]
+temperature_eV = [15e3, 8e3, 1e3]
+s = [0, 0.5, 1]
+
+[[species]]
+name = "deuterium"
+charge_e = 1
+mass_amu = 2.01410178
+density_m3 = [1e20, 5e19, 5e18]
+temperature_eV = [15e3, 8e3, 1e3]
+
+[[species]]
+name = "tritium"
+charge_e = 1
+mass_amu = 3.01604928
+density_m3 = [1e20, 5e19, 5e18]
+temperature_eV = [15e3, 8e3, 1e3]
