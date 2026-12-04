@@ -200,7 +200,8 @@ def report():
     node_gpus = len(os.listdir("/proc/driver/nvidia/gpus")) if gpu_hardware else 0
     if 0 < len(accelerators) < node_gpus and ("SLURM_GPUS_PER_TASK" in os.environ or "CUDA_VISIBLE_DEVICES" in os.environ):
         warnings.append(f"This process sees {len(accelerators)} of the node's {node_gpus} GPUs (--gpus-per-task or "
-                        "CUDA_VISIBLE_DEVICES). ESSOS shards over the GPUs of one process: run one task per node.")
+                        "CUDA_VISIBLE_DEVICES). ESSOS shards over the GPUs of one process; unless the tasks split the work "
+                        "between them, give each task all GPUs of its node.")
     jax_version = tuple(int(p) for p in re.findall(r"\d+", jax.__version__)[:3])
     if (0, 5, 0) <= jax_version < (0, 8, 2):
         warnings.append(f"JAX {jax.__version__} can constant-fold a gather on a jit-captured array to wrong values "
