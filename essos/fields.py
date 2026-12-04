@@ -964,13 +964,15 @@ class TimeDependentField(MagneticField):
     ``waveforms`` may be a single callable returning a ``(len(fields),)`` weight vector or one scalar
     callable per field, taking ``(t)`` or ``(t, params)`` when ``params`` is provided. Faraday's law is on by
     default: tracing adds ``E_inductive(x, t) = -sum_k dw_k/dt A_k(x)``, with ``A_k`` the field's own vector
-    potential (:meth:`BiotSavart.A`) or, for a Cartesian field without one, the Poincare gauge about the origin,
-    ``A_k(x) = int_0^1 s B_k(s x) ds x x``. That gauge fixes the induced field only up to an electrostatic gradient,
-    which belongs in the ``electric_field`` of the tracing. ``inductive=False`` drops the induced field, which is
-    then inconsistent with ``dB/dt``; non-Cartesian fields without ``A`` need it.
+    potential (:meth:`BiotSavart.A`, from the source currents, which fixes the induced field). A field without
+    ``A`` needs ``gauge="poincare"``, the gauge ``A_k(x) = int_0^1 s B_k(s x) ds x x`` about the origin: B and its
+    curl are right, but the induced field then depends on where the origin is (by an electrostatic gradient;
+    for a current loop 0.5 m off the origin it differs from the loop's own by 227%), so it is right only when the
+    field is symmetric about the origin, as a uniform field. ``inductive=False`` drops the induced field, which
+    is then inconsistent with ``dB/dt``.
     """
 
-    def __init__(self, fields, waveforms, params=None, *, inductive=True):
+    def __init__(self, fields, waveforms, params=None, *, inductive=True, gauge=None):
         fields = (fields,) if isinstance(fields, MagneticField) else tuple(fields)
         if len(fields) < 1:
             raise ValueError("TimeDependentField needs at least one field")
@@ -985,8 +987,11 @@ class TimeDependentField(MagneticField):
         self.params = params
         self.inductive = bool(inductive)
         self.coordinates = _coordinates(fields[0])
-        if self.inductive and self.coordinates != "cartesian" and not all(hasattr(f, "A") for f in fields):
-            raise ValueError("Faraday's law needs a vector potential: pass fields with A, or inductive=False")
+        if gauge not in (None, "poincare") or (gauge is not None and self.coordinates != "cartesian"):
+            raise ValueError("gauge must be None or 'poincare' (Cartesian fields only)")
+        if self.inductive and gauge is None and not all(hasattr(f, "A") for f in fields):
+            raise ValueError("Faraday's law needs a vector potential: pass fields with A (BiotSavart), "
+                             "gauge='poincare' for a field symmetric about the origin, or inductive=False")
 
     def _eval_waveform(self, fn, t):
         t_val = jnp.asarray(t, dtype=float)

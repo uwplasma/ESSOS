@@ -99,8 +99,10 @@ Neutral collisions, electric potentials and time-modulated fields
 ``essos.electric_field.ElectricField`` builds differentiable Cartesian or
 coordinate electric fields from either ``potential`` or ``field``, and
 ``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` and adds
-the induced field ``-sum_k dw_k/dt A_k(x)`` by default, with the Poincare gauge
-for Cartesian fields without a vector potential. The guiding-centre models use
+the induced field ``-sum_k dw_k/dt A_k(x)`` by default. Only the field's own
+vector potential (``BiotSavart.A``, from the source currents) fixes the induced
+field; a field without one needs ``gauge="poincare"``, which is right only for
+a field symmetric about the origin, or ``inductive=False``. The guiding-centre models use
 the drift ordering and omit the polarisation drift, and every model is
 non-relativistic (``Tracing`` warns when gamma - 1 exceeds 2%, 10 keV for
 electrons). ``GuidingCenterCollisionsMu*`` models reject neutral species.

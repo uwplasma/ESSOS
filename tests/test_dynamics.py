@@ -1923,6 +1923,15 @@ def test_time_dependent_field_faraday_induction_and_grad():
     curl_e = jnp.array([jac_e[2, 1] - jac_e[1, 2], jac_e[0, 2] - jac_e[2, 0], jac_e[1, 0] - jac_e[0, 1]])
     db_dt = jax.jacfwd(lambda tau: td.B(pt, tau))(0.01)
     np.testing.assert_allclose(curl_e, -db_dt, rtol=1e-5, atol=1e-9)
+    # The coil's own A fixes the induced field: moving the coil 0.5 m moves it unchanged. A field without A
+    # needs an explicit gauge, since the Poincare gauge depends on the origin.
+    shift = jnp.array([0.5, 0.0, 0.0])
+    moved = BiotSavart(Coils(Curves(dofs.at[0, 0, 0].add(0.5), n_segments=96, nfp=1, stellsym=False), jnp.array([1.0e5])))
+    td_moved = TimeDependentField([moved], lambda t, rate: jnp.array([1.0 + rate * t]), params=250.0)
+    np.testing.assert_allclose(td_moved.E_inductive(pt + shift, 0.01), td.E_inductive(pt, 0.01), rtol=1e-10, atol=1e-14)
+    from essos.fields import ExternalField
+    with pytest.raises(ValueError, match="gauge"):
+        TimeDependentField([ExternalField(lambda xyz: jax.vmap(base.B)(xyz))], lambda t: jnp.array([1.0 + t]))
 
     particles = Particles(
         initial_xyz=jnp.array([[0.3, 0.0, 0.0]]),
@@ -1980,7 +1989,7 @@ def test_guiding_center_db_dt_drift_and_parallel_work_in_time_dependent_fields()
     assert float(fo.trajectories[0, -1, 1]) == pytest.approx(y_drift, rel=2e-3)
 
     e_par = 1.0e3
-    static = TimeDependentField([Uniform((1, 0, 0), b0)], lambda t: jnp.array([1.0]))
+    static = TimeDependentField([Uniform((1, 0, 0), b0)], lambda t: jnp.array([1.0]), inductive=False)
     tenuous = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]))
     oblique = Particles(initial_xyz=jnp.zeros((1, 3)), initial_vparallel_over_v=jnp.array([0.6]), mass=PROTON_MASS,
                         charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_par**2)
@@ -2060,7 +2069,7 @@ def test_full_orbit_collisions_hold_electron_energy_and_relax_at_the_exchange_ra
 
 def test_ramped_field_heats_and_compresses_orbits_by_faraday_induction():
     """B_z ramped from 1 to 2 T over 200 gyro-periods, with the induced E of the Poincare gauge
-    (-(dB/dt / 2) z x r, on by default): an off-axis proton keeps mu, so v_perp^2 doubles, and its guiding centre
+    (-(dB/dt / 2) z x r, right for a field symmetric about the axis): an off-axis proton keeps mu, so v_perp^2 doubles, and its guiding centre
     drifts inwards by E x B keeping the flux r^2 B, so r falls by sqrt(2), in the full orbit and the guiding
     centre alike. A zero electric field gives the same Boris orbit as none."""
     from essos.constants import ELEMENTARY_CHARGE
@@ -2071,7 +2080,7 @@ def test_ramped_field_heats_and_compresses_orbits_by_faraday_induction():
     omega = ELEMENTARY_CHARGE * b0 / PROTON_MASS
     tmax = 200 * 2 * np.pi / omega
     ramp = TimeDependentField([ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, b0]), xyz.shape))],
-                              lambda t: jnp.array([1.0 + t / tmax]))
+                              lambda t: jnp.array([1.0 + t / tmax]), gauge="poincare")  # symmetric about the axis
     rho = v_perp / omega
     particles = Particles(initial_xyz=jnp.array([[r0, 0.0, 0.0]]), initial_xyz_fullorbit=jnp.array([[r0 + rho, 0.0, 0.0]]),
                           initial_vxvyvz=jnp.array([[0.0, -v_perp, 0.0]]), initial_vparallel_over_v=jnp.array([0.0]),
