@@ -121,6 +121,33 @@ tracing.poincare_plot(shifts=[0.0])
 
 More in [`examples/fieldline_tracing`](examples/fieldline_tracing).
 
+## Fields on many points
+
+`field.evaluate(points)` maps a single-point method (`"B"`, `"AbsB"`,
+`"dB_by_dX"`, ...) over a `(..., 3)` array of points. With `chunk_size` the
+points are evaluated that many at a time and recomputed in reverse mode, so
+memory follows the chunk instead of the number of points, also under `grad`:
+
+```python
+import jax, jax.numpy as jnp
+from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.fields import BiotSavart
+
+coils = Coils(CreateEquallySpacedCurves(n_curves=4, order=3, R=1.0, r=0.4, n_segments=128, nfp=3, stellsym=True),
+              jnp.full(4, 1e5))
+points = jax.random.uniform(jax.random.PRNGKey(0), (100_000, 3), minval=-0.2, maxval=0.2) + jnp.array([1.0, 0.0, 0.0])
+loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, chunk_size=1024) ** 2)
+value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
+```
+
+The default, `chunk_size=None`, evaluates all points at once, which is fastest
+while it fits. The Biot-Savart temporaries grow as chunk x coils x segments:
+on a GPU the gradient takes about 60 bytes per point and coil quadrature
+point, so 48 coils of 256 segments need about 0.8 GB with `chunk_size=1024`
+and 3 GB with 4096. On a CPU the coil sum is already split into groups of 8
+coils, so a chunk of a few thousand points is enough. Larger chunks are faster
+on a GPU until memory runs out.
+
 ## VMEC MGRID fields
 
 Run [`examples/simple_examples/mgrid_from_coils.py`](examples/simple_examples/mgrid_from_coils.py)
