@@ -4,7 +4,7 @@ import pytest
 import numpy as np
 from pathlib import Path
 from essos.coils import Coils, Curves
-from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS
+from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS, _biot_savart
 import jax
 import jax.numpy as jnp
 from jax import random, vmap
@@ -19,6 +19,27 @@ class MockCoils:
         self.gamma_dash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.gamma_dashdash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.dofs_curves = random.uniform(random.PRNGKey(0), (3, 3, 3))
+
+def test_biot_savart_coil_chunks_match_direct_sum():
+    coils = MockCoils()  # 3 coils: chunks of 2 pad, 3 fit in one step, 8 shrink to 3, None is the backend default
+    point = jnp.array([0.3, -0.2, 0.5])
+    dif = point - coils.gamma
+    direct = 1e-7 * jnp.mean(jnp.einsum("i,iqk->qk", coils.currents, jnp.cross(coils.gamma_dash, dif)
+                                        / jnp.linalg.norm(dif, axis=-1, keepdims=True)**3), axis=0)
+    for chunk in (2, 3, 8, None):
+        assert jnp.allclose(_biot_savart(point, coils.gamma, coils.gamma_dash, coils.currents, chunk), direct, rtol=1e-12)
+
+def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
+    # Reverse mode runs through the checkpointed scan: chunks of 2 pad the last step, chunk 3 is a single step.
+    coils = MockCoils()
+    point = jnp.array([0.3, -0.2, 0.5])
+    def loss(gamma, gamma_dash, currents, chunk):
+        return jnp.sum(_biot_savart(point, gamma, gamma_dash, currents, chunk)**2)
+    args = (coils.gamma, coils.gamma_dash, coils.currents)
+    reference = jax.grad(loss, argnums=(0, 1, 2))(*args, 3)
+    for chunk in (1, 2):
+        for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
+            assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
 
 def test_biot_savart_initialization():
     coils = MockCoils()
