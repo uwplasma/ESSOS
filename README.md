@@ -183,9 +183,14 @@ an Ornstein-Uhlenbeck step for drag and energy diffusion, so a gyration keeps
 its energy to round-off and electrons in Ar hold 3/2 T over 100 collision
 times at `timestep = 0.1/nu`. Ions and electrons relax to the gas temperature
 at the rate 2 m M/(m+M)^2 nu, and the Ar+ reduced mobility at 15 Td is
-within 3% of Ellis et al. (1976). Only elastic collisions are modelled, so
-electrons above a few eV, where excitation and ionisation dominate, are not
-physical. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
+1.573 +- 0.008 cm^2/(V s), 3.5% above Ellis et al. (1976). The gas enters as a
+Fokker-Planck operator that matches the momentum-transfer rate: low-field
+mobilities are good to a few percent, but resonant charge exchange is a
+large-angle process, so at high E/N drift velocities can be off by 10-30% and
+distribution shapes and diffusion coefficients are not reliable. The Ar electron
+table is checked from 0.01 to 12 eV (within 6% of Biagi's set, 20% at the
+0.2-0.3 eV Ramsauer minimum; `Tracing` warns outside that range), and only
+elastic collisions are modelled, so electrons above a few eV are not physical. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
 `E(x, t)` in the guiding-centre, adaptive full-orbit, Boris and collisional
 full-orbit models. The guiding-centre models use the drift ordering
 (E x B / B^2 of order the thermal speed times rho/L): they have no polarisation

@@ -119,3 +119,17 @@ momentum-transfer rate times the timestep exceeds 0.5 or omega_c times the
 timestep exceeds 0.35, where drift velocities or the gyration frequency err by
 more than 1%. Only elastic collisions are modelled: electron excitation and
 ionisation are not included, so electrons above a few eV are not physical.
+
+The neutral operator is a Fokker-Planck model that matches the momentum-transfer
+rate, so low-field ion mobilities come out within a few percent (Ar+ in Ar at
+15 Td: 1.573 +- 0.008 cm^2/(V s), 3.5% above Ellis et al. 1976). Resonant charge
+exchange is a large-angle process: at high E/N drift velocities can be off by
+10-30%, and distribution shapes and diffusion coefficients are not reliable.
+The Ar electron table is checked from 0.01 to 12 eV, within 6% of Biagi's set
+(Magboltz) and 20% at the 0.2-0.3 eV Ramsauer minimum; above 100 eV it is 1.35-4.5
+times larger, as integral elastic data would be, and ``Tracing`` warns when the
+mean electron energy is outside 0.01-12 eV. The ``(v, xi)`` guiding centre
+heats a Maxwellian by about 5% at nu_m dt = 0.05 and warns above 0.03.
+``Particles`` builds full-orbit starts from v_par and the gyration only: with an
+electric field, including the induced one, add the E x B drift, or the full
+orbit starts with a different magnetic moment than the guiding centre.
