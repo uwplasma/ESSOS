@@ -50,7 +50,7 @@ loss.dependencies = {"field": BiotSavart(coils)}
 
 start = time()
 result = minimize(loss.value_and_grad, loss.starting_dofs, jac=True, method="L-BFGS-B",
-                  options=dict(maxiter=MAXITER, maxfun=2 * MAXITER, maxcor=300, ftol=0, gtol=0))
+                  options={"maxiter": MAXITER, "maxfun": 2 * MAXITER, "maxcor": 300, "ftol": 0, "gtol": 0})
 field = loss.dofs_to_pytree(result.x)["field"]
 print(f"{result.nit} iterations in {time() - start:.0f} s")
 
