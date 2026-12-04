@@ -84,4 +84,8 @@ multiobjective = ["optuna", "plotly"]
 vmex = ["vmex[freeb]>=0.11.3"]
 
 [tool.pytest.ini_options]
-markers = ["gpu: small jitted checks run on the GPU runner (pytest -m gpu)"]
+addopts = "--strict-markers"
+markers = [
+    "gpu: small jitted checks run on the GPU runner (pytest -m gpu)",
+    "slow: above 5 s each; left out of pull requests and pushes to main, run nightly",
+]
