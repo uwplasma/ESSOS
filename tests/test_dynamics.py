@@ -1750,6 +1750,12 @@ def test_electric_field_exb_drift_energy_conservation_and_grad():
     np.testing.assert_allclose(ef_vec.E(jnp.zeros(3)), ef_pot.E(jnp.zeros(3)), rtol=1e-13)
     with pytest.raises(ValueError, match="Specify exactly one"):
         ElectricField()
+    with pytest.raises(ValueError, match="own params"):
+        ElectricField(field=[0.0, 0.0, 100.0], params=jnp.array([5.0, 6.0, 7.0]))
+    with pytest.raises(ValueError, match="time_dependent=True"):
+        ElectricField(field=lambda x, t=0.0: jnp.array([t, 1.0, 0.0]))
+    ramped = ElectricField(field=lambda x, t, p: jnp.array([p * t, 0.0, 0.0]), params=3.0, time_dependent=True)
+    np.testing.assert_allclose(ramped.E(jnp.zeros(3), 2.0), [6.0, 0.0, 0.0])
 
     particles = Particles(
         initial_xyz=jnp.zeros((1, 3)),

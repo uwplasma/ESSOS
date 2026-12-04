@@ -56,54 +56,40 @@ class Electric_field_zero():
         return jnp.array([0.0, 0.0, 0.0])
 
 
-def _arity(fn) -> int:
-    try:
-        params = [
-            p for p in inspect.signature(fn).parameters.values()
-            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-        ]
-        if any(p.kind == p.VAR_POSITIONAL for p in inspect.signature(fn).parameters.values()):
-            return 3
-        return len(params)
-    except (TypeError, ValueError):
-        return 1
-
-
 class ElectricField:
     """Cartesian or coordinate electric field from ``potential`` Phi [V] or ``field`` E [V/m].
 
-    Give either ``potential`` (so ``E = -grad Phi`` via ``jax.grad``) or ``field`` (a 3-vector array or
-    callable). Callables may take ``(points)``, ``(points, params)`` (or ``(points, t)`` when
-    ``time_dependent=True`` and ``params is None``), or ``(points, t, params)``. Registered as a JAX
-    pytree in ``params`` so trajectories differentiate with respect to potential or field parameters.
+    Give either ``potential`` (so ``E = -grad Phi`` via ``jax.grad``) or ``field`` (a constant 3-vector, which
+    becomes ``params``, or a callable). A callable is called as ``fn(points)``, with ``t`` after ``points`` when
+    ``time_dependent=True`` and ``params`` last when given: ``fn(points[, t][, params])``. A static callable with
+    an argument named ``t`` is rejected, since t would stay at its default. ``params`` are pytree children, so
+    trajectories differentiate with respect to them.
     """
 
     def __init__(self, potential=None, field=None, params=None, *, time_dependent: bool = False):
         if (potential is None) == (field is None):
             raise ValueError("Specify exactly one of potential or field")
         self.time_dependent = bool(time_dependent)
-        if field is not None and not callable(field):
+        fn = potential if potential is not None else field
+        if not callable(fn):
+            if potential is not None or params is not None:
+                raise ValueError("A constant field is its own params: pass field=<3-vector> without params")
             vec = jnp.asarray(field, dtype=float)
             if vec.shape != (3,):
                 raise ValueError(f"Constant electric field must have shape (3,), got {vec.shape}")
-            self._potential_fn = None
-            self._field_fn = None
-            self.params = vec if params is None else params
-        else:
-            self._potential_fn = potential
-            self._field_fn = field
-            self.params = params
+            self._potential_fn, self._field_fn, self.params = None, None, vec
+            return
+        try:
+            names = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            names = {}
+        if not self.time_dependent and "t" in names:
+            raise ValueError("The callable takes t: pass time_dependent=True, or it is called without t")
+        self._potential_fn, self._field_fn, self.params = potential, field, params
 
     def _call(self, fn, points, t):
-        pts = jnp.asarray(points, dtype=float)
-        n = _arity(fn)
-        if self.time_dependent:
-            if self.params is None or n == 2:
-                return fn(pts, t)
-            return fn(pts, t, self.params)
-        if self.params is None or n == 1:
-            return fn(pts)
-        return fn(pts, self.params)
+        args = (jnp.asarray(points, dtype=float),) + ((t,) if self.time_dependent else ())
+        return fn(*args) if self.params is None else fn(*args, self.params)
 
     def potential(self, points, t=0.0):
         """Scalar electrostatic potential Phi(points, t) [V]."""
