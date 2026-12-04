@@ -3,6 +3,7 @@
     python docs/scaling.py trace 4096      # one point: trace 4096 guiding centres, append it to docs/scaling.jsonl
     python docs/scaling.py coil 16384      # one point: value and gradient of the coil objective on 16384 points
     python docs/scaling.py                 # draw docs/readme_scaling.png from docs/scaling.jsonl
+    pngquant --quality=80-95 --force --output docs/readme_scaling.png docs/readme_scaling.png   # 60 kB -> 18 kB
 
 Each point runs in its own process on the devices it sees (CUDA_VISIBLE_DEVICES, ESSOS_CPU_DEVICES). Under Slurm
 every task does its share and records its own line: ``trace`` splits the particles over the tasks, ``coil``
