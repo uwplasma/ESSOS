@@ -124,9 +124,6 @@ class MultiObjectiveOptimizer:
             if loss < self.tol:
                 break
 
-        final_coils = self._build_coils_from_x(x)
-        field = BiotSavart(final_coils)
-
         available_inputs = self._build_available_inputs(x)
 
         losses = []
@@ -177,9 +174,6 @@ class MultiObjectiveOptimizer:
         ncols: Number of columns in the grid layout for 2D projections.
         save: str (exact path) or True (auto-save in ./output/) or None (no save)
         """
-        import numpy as np
-        import matplotlib.pyplot as plt
-        import optuna
         import os, datetime
 
         if not hasattr(self, "loss_names"):
@@ -187,7 +181,6 @@ class MultiObjectiveOptimizer:
         names = self.loss_names
 
         eps = 1e-12
-        tol = 1e-4
         completed = [t for t in self.study.trials
                     if t.state == optuna.trial.TrialState.COMPLETE and t.values is not None]
         if not completed:
@@ -259,7 +252,6 @@ class MultiObjectiveOptimizer:
 
         # 3D 
         if m == 3:
-            from mpl_toolkits.mplot3d import Axes3D
             x = np.log10(np.clip(pf[:, 0], eps, None)) if logx else pf[:, 0]
             y = np.log10(np.clip(pf[:, 1], eps, None)) if logy else pf[:, 1]
             z = np.log10(np.clip(pf[:, 2], eps, None)) if logz else pf[:, 2]
@@ -315,7 +307,6 @@ class MultiObjectiveOptimizer:
                 For True/str, a separate file per objective is saved.
         """
         _require_plotly()
-        import numpy as np
         import plotly.graph_objects as go
         import optuna.visualization as vis
         import os, datetime
@@ -408,7 +399,6 @@ class MultiObjectiveOptimizer:
         save: str (exact path) or True (auto-save in ./output/) or None (no save).
         """
         _require_plotly()
-        import numpy as np
         import plotly.graph_objects as go
         from plotly.subplots import make_subplots
         import optuna.visualization as vis
@@ -486,7 +476,6 @@ class MultiObjectiveOptimizer:
         _require_plotly()
         import optuna.visualization as vis
         from plotly.subplots import make_subplots
-        import plotly.graph_objects as go
         import math, os, datetime
 
         horizontal_spacing=0.3
