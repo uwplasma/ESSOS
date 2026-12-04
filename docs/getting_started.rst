@@ -55,6 +55,48 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
    * - ``ESSOS_XLA_CACHE``
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
+   * - ``ESSOS_DISTRIBUTED=0``
+     - several tasks of one ``srun``/``mpirun`` step trace together
+     - Each task should run its own independent trace
+
+Several nodes
+-------------
+
+Tracing is split over nodes by launching the same script as several tasks of one ``srun`` (or ``mpirun``) step.
+When the step has more than one task (``SLURM_STEP_NUM_TASKS`` or ``OMPI_COMM_WORLD_SIZE``), ``import essos``
+calls ``jax.distributed.initialize()``, ``Tracing`` gives each task an equal slice of the particles to trace on its
+own devices, and every task receives all trajectories and loss fractions in the order of the particles. The results
+are bit for bit those of one process when every device traces as many particles as there; a different number of
+particles per device changes the orbits at the level of the integration tolerance, as it does on one node.
+Write outputs from one task only (``if jax.process_index() == 0``). Gradients and coil losses are not split: every
+task computes them in full. Import ``essos`` before any JAX computation, or call ``jax.distributed.initialize()``
+first yourself. No MPI library is needed. The devices of a task step together until their slowest orbit ends, so
+more nodes pay off best for more particles; a fixed number of particles speeds up less than the node count.
+
+On GPUs, use one task per GPU and let every task see all GPUs of its node; JAX gives task ``SLURM_LOCALID`` its
+GPU, so one task per node would use one GPU only. On Perlmutter GPU nodes (4 A100 each), with the Python
+environment that has ESSOS activated in the batch script:
+
+.. code-block:: bash
+
+   #SBATCH -N 4 -C gpu --gpus-per-node=4
+   export XLA_PYTHON_CLIENT_PREALLOCATE=false
+   srun -N 4 --ntasks-per-node=4 --gpus-per-node=4 --gpu-bind=none python trace.py
+
+On CPU nodes, use one task per node; each task makes one JAX device per core it is given. On Perlmutter CPU
+nodes (128 cores each):
+
+.. code-block:: bash
+
+   #SBATCH -N 4 -C cpu
+   srun -N 4 --ntasks-per-node=1 -c 256 --cpu-bind=cores python trace.py
+
+On another SLURM cluster, the same pattern with its cores and GPUs per node:
+
+.. code-block:: bash
+
+   srun -N <nodes> --ntasks-per-node=<gpus per node> --gpus-per-node=<gpus per node> --gpu-bind=none python trace.py
+   srun -N <nodes> --ntasks-per-node=1 -c <logical cpus per node> python trace.py
 
 Optimization geometry
 ---------------------

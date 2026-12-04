@@ -705,7 +705,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
     keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
 
-    devices = jax.devices() if devices is None else devices
+    devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
     pad = (-n) % ndev
     args = [jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) for a in (y0, mu0, keys)]
