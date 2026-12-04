@@ -1718,19 +1718,6 @@ class DiscretizedCoils:
         currents = coils.dofs_currents_raw
         return cls(base_gamma, currents, nfp=coils.nfp, stellsym=coils.stellsym)
     
-    def to_Coils(self, order: int = None) -> Coils:
-        """Convert to standard Coils object
-        
-        Args:
-            order: Fourier order for fitted curves (default: n_segments // 2 - 1)
-        """
-        if order is None:
-            order = (self.n_segments // 2) - 1
-        
-        dofs, _ = fit_dofs_from_coils(self._gamma, order, self.n_segments)
-        curves = Curves(dofs, self.n_segments, nfp=self.nfp, stellsym=self.stellsym)
-        return Coils(curves, self.dofs_currents_raw)
-    
     def _tree_flatten(self):
         children = (self.dofs_gamma, self.dofs_currents)
         aux_data = {
