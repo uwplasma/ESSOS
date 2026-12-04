@@ -34,6 +34,7 @@ def _peak_mib(jax):
 
 
 def measure(workload, size):
+    os.environ.setdefault("ESSOS_DISTRIBUTED", "0")  # each Slurm task measures its own share on its own devices
     import jax
     import jax.numpy as jnp
     import numpy as np
