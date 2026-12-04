@@ -101,8 +101,12 @@ coordinate electric fields from either ``potential`` or ``field``, and
 optional Faraday induction ``inductive=True`` across guiding-centre and
 full-orbit models.
 
-Electrons in a neutral gas heat slowly in ``FullOrbitCollisions``, because the
-step-size error of the fixed-step integrator exceeds their 2 m_e/M energy
-exchange per collision: after 20 collision times their mean energy is 1.30
-times thermal at ``timestep = 0.02/nu`` and 1.15 times at ``0.01/nu``. Ions
-are not affected.
+Electrons in a neutral gas are not usable in ``FullOrbitCollisions``: the
+explicit stochastic step heats them at about 0.8 nu^2 ``timestep`` per unit
+time, while they exchange only 2 m_e/M of their energy per collision. At
+0.0259 eV in Ar their mean energy grows 1.30 times in 20 collision times at
+``timestep = 0.02/nu``; at 1 eV, where nu rises with energy, it grows without
+bound (150 times at ``0.01/nu``). The step also heats a collisionless gyration
+by 0.8% per period at 20 steps per period. ``Tracing`` warns when the
+timestep is too large for either. Ar+ ions are not affected: their mobility
+is the same at ``timestep = 0.05/nu`` and ``0.2/nu``.

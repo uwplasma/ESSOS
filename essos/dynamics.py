@@ -1,5 +1,6 @@
 from pyexpat import model
 import os
+import warnings
 import jax
 jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
@@ -913,6 +914,34 @@ def _keep_energy(vpar, mu, E, B, m):
     return jnp.sign(vpar) * jnp.where(positive, jnp.sqrt(jnp.where(positive, kinetic, 1.0)), 0.0), mu
 
 
+def _warn_collisional_heating(field, particles, species, timestep):
+    """Warn when the explicit stochastic step of FullOrbitCollisions heats faster than collisions exchange energy.
+
+    Measured for electrons, the step error heats at about 0.8 nu_D^2 timestep per unit time, against the energy
+    exchange 2 nu_s with the background, 2 m_e/M nu for a gas: in Ar at 0.0259 eV the energy grows 1.3 times in
+    20 collision times at timestep 0.02/nu, and without bound at 1 eV, where nu rises with energy. Without
+    collisions, the gyration heats by 0.8% per gyro-period at 20 steps per period. Both ratios are ensemble
+    means at the initial state.
+    """
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    def ratios(x, v):
+        speed = jnp.linalg.norm(v)
+        u = jnp.where(speed > 0, speed, 1.0)
+        nu_s = jnp.sum(jax.vmap(nu_s_ab, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        nu_D = jnp.sum(jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        collisions = jnp.where((speed > 0) & (nu_s > 0), timestep*nu_D**2/jnp.where(nu_s > 0, nu_s, 1.0), 0.0)
+        return collisions, jnp.abs(q)/m*jnp.linalg.norm(_B_contravariant(field, x))*timestep
+    try:
+        r, w = (float(jnp.mean(a)) for a in jax.vmap(ratios)(particles.initial_xyz_fullorbit, particles.initial_vxvyvz))
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return  # traced inside jit or grad: no concrete rates to check
+    if r > 1.0 or w > 0.1:
+        warnings.warn(f"FullOrbitCollisions: timestep*nu_D**2/nu_s = {r:.3g} and omega_c*timestep = {w:.3g}. The explicit "
+                      "stochastic step heats the particles at about 0.8 nu_D**2 timestep per unit time, faster than "
+                      "collisions exchange energy (2 nu_s) when the first is not well below 1, and by 0.8% per gyration "
+                      "at omega_c*timestep = 0.3; reduce the timestep.", stacklevel=3)
+
+
 # Drift, diffusion, solver and noise dimension of the stochastic models.
 _SDE_MODELS = {
     'GuidingCenterCollisions': (GuidingCenterCollisionsDrift, GuidingCenterCollisionsDiffusion,
@@ -1240,6 +1269,7 @@ class Tracing():
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
+            _warn_collisional_heating(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
             field_line_rhs = {
                 'FieldLineArclength': FieldLineArclength,

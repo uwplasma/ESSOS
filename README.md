@@ -177,12 +177,16 @@ momentum-transfer cross sections (electrons from the LXCat Hayashi and IST-Lisbo
 databases, Ar+ in Ar from Phelps 1991, other ions on the Langevin polarization
 cross section), a constant cross section in $\text{m}^2$, or an
 `(energy_eV, sigma_m2)` table interpolated with `solvax.cubic_spline`. Ions relax
-to the gas temperature, and Ar+ drift velocities in Ar at 1000 and 10000 Td are
-within 5% of Phelps (1991). Electrons in a gas heat slowly in
-`FullOrbitCollisions`: the step-size error of the fixed-step integrator exceeds
-their small energy exchange with the gas, 2 m_e/M per collision, and after 20
-collision times their mean energy is 1.30 times thermal at `timestep = 0.02/nu`
-and 1.15 times at `0.01/nu`. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
+to the gas temperature, the Ar+ reduced mobility at 15 Td is within 4% of
+Ellis et al. (1976), and Ar+ drift velocities in Ar at 1000 and 10000 Td are
+within 5% of Phelps (1991). Electrons in a gas are not usable in
+`FullOrbitCollisions`: the explicit stochastic step heats them at about
+0.8 nu^2 `timestep` per unit time, while they exchange only 2 m_e/M of their
+energy per collision. At 0.0259 eV their mean energy grows 1.30 times in 20
+collision times at `timestep = 0.02/nu`; at 1 eV, where nu rises with energy,
+it grows without bound (150 times at `0.01/nu`). The same step heats a
+collisionless gyration by 0.8% per period at 20 steps per period. `Tracing`
+warns when `timestep` is too large for either. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
 `E(x)` across guiding-centre, adaptive full-orbit, synchronized Boris, and
 collisional full-orbit solvers, while `TimeDependentField` modulates one or more
 fields in time (optionally adding inductive `-dA/dt`).

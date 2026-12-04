@@ -1988,6 +1988,35 @@ def test_guiding_center_db_dt_drift_and_parallel_work_in_time_dependent_fields()
     np.testing.assert_allclose(tr.trajectories[0, -1, 3:], [v_end, v_par_end / v_end], rtol=5e-4)
 
 
+def test_full_orbit_collisions_warns_when_the_step_heats_faster_than_collisions_exchange_energy():
+    """Thermal electrons in Ar at timestep 0.01/nu (energy 1.15 times thermal after 20 collision times) and a
+    gyration at 20 steps per period warn; Ar+ ions at timestep 0.2/nu, whose mobility is converged, do not."""
+    import warnings
+    from essos.background_species import _neutral_nu_mt
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import _warn_collisional_heating
+
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([0.0259]),
+                            cross_sections=["Ar"])
+    xyz, slow, fast = jnp.zeros((4, 3)), jnp.full((4, 3), 150.0), jnp.full((4, 3), 6.0e4)
+    nu_i = float(_neutral_nu_mt(39.948 * PROTON_MASS, 0, 260.0, jnp.zeros(3), gas))
+    nu_e = float(_neutral_nu_mt(ELECTRON_MASS, 0, 1.0e5, jnp.zeros(3), gas))
+    ions = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=slow, mass=39.948 * PROTON_MASS,
+                     charge=ELEMENTARY_CHARGE)
+    electrons = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=fast, mass=ELECTRON_MASS,
+                          charge=-ELEMENTARY_CHARGE)
+    weak, strong = _UniformField((0.0, 0.0, 1.0), magnitude=1e-6), _UniformField((0.0, 0.0, 1.0), magnitude=0.1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_collisional_heating(weak, ions, gas, 0.2 / nu_i)
+    with pytest.warns(UserWarning, match="nu_D"):
+        _warn_collisional_heating(weak, electrons, gas, 0.01 / nu_e)
+    nobody = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([0.0]), jnp.array([0.0259]),
+                               cross_sections=["Ar"])
+    with pytest.warns(UserWarning, match="omega_c"):
+        _warn_collisional_heating(strong, electrons, nobody, 2 * np.pi * ELECTRON_MASS / (ELEMENTARY_CHARGE * 0.1) / 20)
+
+
 def test_betatron_heating_conserves_mu_in_a_ramped_field():
     """A uniform B_z ramped from 1 to 2 T over 200 gyro-periods, with the inductive E = -(dB/dt / 2) z x r, doubles
     the perpendicular energy of a proton gyrating about the axis (mu = m v_perp^2 / 2B conserved), in the full orbit
