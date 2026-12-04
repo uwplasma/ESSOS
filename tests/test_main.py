@@ -1,118 +1,189 @@
-"""The command line ``python -m essos case.toml``: coils fitted to a wout carry its on-axis |B|, guiding-centre energy
-is an exact invariant of a static field, unknown keys and a failed fit or trace are errors."""
+"""The command line ``essos case.toml``: every example is valid, the reference in the docs is the one the code
+validates against, bad input names the table and key, and reduced cases run end to end."""
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from essos.__main__ import main
-from essos.coils import Coils
+from essos.__main__ import check, main, reference, run, tomllib
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
+EXAMPLES = sorted(INPUTS.glob("*.toml"))
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
-SHAPE = "major_radius = 10.0\nminor_radius = 5.6\nmax_length = 32.0\nmax_curvature = 0.1\n"
+FIELD = f'[field]\nwout = "{WOUT}"\n'
+TRACE = FIELD + "\n[trace]\n"
 
 
-def test_command_line_optimizes_coils_and_traces_field_lines(tmp_path, capsys):
-    run = tmp_path / "run.toml"
-    run.write_text(f"""
-[field]
-wout = "{WOUT}"
-
-[optimize]
-n_coils = 2
-order = 2
-{SHAPE}n_segments = 24
-max_nfev = 3
-output = "{tmp_path / 'coils.json'}"
-
-[trace]
-model = "FieldLineAdaptative"
-initial_conditions = [[12.3, 0.0, 0.0], [12.7, 0.0, 0.0]]
-maxtime = 10.0
-times_to_trace = 5
-output = "{tmp_path / 'trace.npz'}"
-""")
-    assert main([str(run)]) == 0
-    assert len(Coils.from_json(tmp_path / "coils.json").dofs_currents) == 2
-    assert np.load(tmp_path / "trace.npz")["trajectories"].shape == (2, 5, 3)
-    assert main([]) == 2 and "[trace]" in capsys.readouterr().out
-    assert main(["--help"]) == 0
+def _case(name):
+    return tomllib.loads((INPUTS / name).read_text())
 
 
-def test_example_case_traces_alphas_in_the_field_of_the_wout(tmp_path, monkeypatch):
-    """The fitted coils carry the on-axis |B| of the wout; guiding-centre energy is an exact invariant of a static field."""
-    import jax
-    import jax.numpy as jnp
+@pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.stem)
+def test_every_example_is_valid(example):
+    check(tomllib.loads(example.read_text()), example.parent)
 
-    from essos.constants import ALPHA_PARTICLE_MASS, ONE_EV
-    from essos.fields import BiotSavart, Vmec
 
-    monkeypatch.chdir(tmp_path)
-    assert main([str(INPUTS / "optimize_coils_and_trace_alphas.toml")]) == 0
-    field = BiotSavart(Coils.from_json("coils.json"))
-    vmec = Vmec(str(WOUT))
-    phi = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)  # not the grid of the fit
-    axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
-    B_coils = jnp.mean(jax.vmap(field.AbsB)(jax.vmap(vmec.to_xyz)(axis)))
-    assert abs(B_coils / jnp.mean(jax.vmap(vmec.AbsB)(axis)) - 1) < 5e-3  # on-axis |B| of the wout is about 5.9 T
-    saved = np.load("trace.npz")
-    trajectories = saved["trajectories"]
-    assert saved["loss_fractions"].shape == (20,) and not np.isnan(saved["lost_times"]).any()
-    m, E0 = ALPHA_PARTICLE_MASS, 3.52e6 * ONE_EV
-    vpar, AbsB = trajectories[:, :, 3], np.asarray(jax.vmap(jax.vmap(field.AbsB))(jnp.asarray(trajectories[:, :, :3])))
-    mu = (E0 - 0.5 * m * vpar[:, :1] ** 2) / AbsB[:, :1]
-    error = np.abs((0.5 * m * vpar**2 + mu * AbsB) / E0 - 1)  # non-finite after an orbit is lost
-    assert np.isfinite(error).sum() >= 20 and np.nanmax(error) < 1e-5  # rtol 1e-7 per step
+def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
+    assert reference() in (Path(__file__).parent.parent / "docs" / "command_line.rst").read_text()
+    assert main(["--help"]) == 0 and reference() in capsys.readouterr().out
+    assert main([]) == 2 and main(["a.toml", "b.toml"]) == 2 and "usage" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("text, message", [
-    (f'[field]\ncoils = "{COILS}"\n\n[optimize]\nmax_nfev = 3\n', "[field] wout"),
-    (f'[field]\ncoils = "{COILS}"\n\n[trace]\nmodel = "FieldLine"\ninitial_conditions = [[1.2, 0, 0]]\nmaxtim = 1.0\n',
-     "maxtim (did you mean maxtime?)"),
-    (f'[field]\ncoils = "{COILS}"\n\n[traec]\n', "traec (did you mean trace?)"),
-    ('[field]\ncoils = "missing.json"\n\n[trace]\nmodel = "FieldLine"\ninitial_conditions = [[1.2, 0, 0]]\n', "missing.json"),
     ("", "needs a [field] table"),
-    (f'[field]\ncoils = "{COILS}"\n', "needs an [optimize] or a [trace] table"),
-    (f'[field]\nwout = "{WOUT}"\n\n[optimize]\nn_coils = 2\norder = 2\n', "[optimize] needs major_radius"),
-    (f'[field]\ncoils = "{COILS}"\n\n[trace]\ninitial_conditions = [[1.2, 0, 0]]\n', "[trace] needs model"),
+    (FIELD, "needs an [optimize] or a [trace] table"),
+    ("field = 3\n", "[field] must be a table"),
+    (FIELD + "[traec]\n", "unknown table [traec] (did you mean trace?)"),
+    (TRACE + "tme_s = 1e-5\n", "unknown key tme_s (did you mean time_s?)"),
+    (TRACE + 'particles = "ten"\n', "[trace] particles: expected a positive integer, got 'ten'"),
+    (TRACE + "particles = 0\n", "[trace] particles: expected a positive integer, got 0"),
+    (TRACE + "particles = -3\n", "[trace] particles: expected a positive integer"),
+    (TRACE + "particles = 2.5\n", "[trace] particles: expected a positive integer"),
+    (TRACE + "time_s = 0\n", "[trace] time_s: expected a positive number, got 0"),
+    (TRACE + "time_s = -1e-5\n", "[trace] time_s: expected a positive number"),
+    (TRACE + 'time_s = "1e-5"\n', "[trace] time_s: expected a positive number, got '1e-5'"),
+    (TRACE + "time_s = true\n", "[trace] time_s: expected a positive number, got True"),
+    (TRACE + "time_s = nan\n", "[trace] time_s: expected a positive number"),
+    (TRACE + "birth_s = 1.5\n", "[trace] birth_s: expected a number in [0, 1]"),
+    (TRACE + 'pitch = [0.5, "a"]\n', "[trace] pitch: expected a number in [-1, 1]"),
+    (TRACE + "particles = 2\npitch = [0.5, 0.1, 0.2]\n", "[trace] pitch: 3 values for 2 particles"),
+    (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
+    (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and birth_s"),
+    (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
+    (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
+    (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
+    (TRACE + 'model = "full_orbit"\n', 'model "full_orbit" needs coils'),
+    (TRACE + '\n[output]\nfigures = "yes"\n', "[output] figures: expected true or false, got 'yes'"),
+    (f'[field]\ncoils = "{COILS}"\n\n[trace]\n', "[trace] needs positions"),
+    (f'[field]\nwout = "{WOUT}"\ncoils = "{COILS}"\n\n[optimize]\n', "[optimize] needs [field] wout and no coils"),
+    (f'[field]\ncoils = "{COILS}"\nelectric_field = "{INPUTS / "Er.h5"}"\n\n[trace]\npositions = [[1.2, 0, 0]]\n',
+     "electric_field needs wout and no coils"),
+    ('[field]\nwout = "missing.nc"\n\n[trace]\n', "[field] wout: no file"),
+    (FIELD + "\n[optimize]\n\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = 1e20\ntemperature_eV = 1e3\n",
+     "[[species]] needs a [trace] table"),
+    (TRACE + "\n[species]\ncharge_e = 1\n", "[[species]] must be an array of tables"),
+    (TRACE + "\n[[species]]\ncharge_e = 1\ndensity_m3 = 1e20\ntemperature_eV = 1e3\n", "[[species]] 1 needs mass_amu"),
+    (TRACE + "\n[[species]]\ncharge_e = 0\nmass_amu = 2\ndensity_m3 = 1e20\ntemperature_eV = 1e3\n",
+     "[[species]] 1 charge_e: expected a non-zero number, got 0"),
+    (TRACE + "\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = [1e20, 1e19]\ntemperature_eV = 1e3\n",
+     "[[species]] 1 density_m3: a list needs one value per point of an s grid"),
+    (TRACE + "\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = 1e20\ntemperature_eV = 1e3\ns = [0.5, 0.2]\n",
+     "[[species]] 1 s: expected an increasing list"),
     ("[field\n", "line 1"),
 ])
-def test_bad_input_names_the_problem(tmp_path, capsys, text, message):
-    run = tmp_path / "run.toml"
-    run.write_text(text)
-    assert main([str(run)]) == 1
+def test_bad_input_names_the_table_and_key(tmp_path, capsys, text, message):
+    case = tmp_path / "case.toml"
+    case.write_text(text)
+    assert main([str(case)]) == 1
     assert message in capsys.readouterr().err
+    assert main([str(tmp_path / "missing.toml")]) == 1 and "missing.toml" in capsys.readouterr().err
 
 
-def test_a_failed_trace_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
-    """A failed solve is never a small objective: non-finite states or losses give exit code 1."""
+def test_paths_outputs_and_a_second_run(tmp_path, monkeypatch, capsys):
+    """Inputs are read beside the case file and outputs written to [output] directory, created if missing,
+    and overwritten by a second run."""
+    (tmp_path / "case").mkdir()
+    (tmp_path / "case" / "coils.json").write_bytes(COILS.read_bytes())
+    (tmp_path / "case" / "lines.toml").write_text('[field]\ncoils = "coils.json"\n\n[trace]\nmodel = "field_line"\n'
+                                                  'positions = [[1.25, 0, 0]]\ntoroidal_turns = 2\n\n'
+                                                  '[output]\ndirectory = "out/lines"\n')
+    monkeypatch.chdir(tmp_path)
+    for _ in range(2):
+        assert main(["case/lines.toml"]) == 0
+        saved = np.load("out/lines/lines_trace.npz")
+        assert saved["trajectories"].shape == (1, 200, 3) and Path("out/lines/lines_poincare.png").is_file()
+
+
+@pytest.mark.parametrize("extra, lost", [("positions = [[0.3, 0, 0], [0.5, 2, 1]]\npitch = 0.9\n", 0),
+                                         ("positions = [[0.9, 0, 0], [0.9, 2, 1]]\npitch = 0.0\nenergy_eV = 1e9\n", 2)])
+def test_no_particle_or_every_particle_lost(tmp_path, monkeypatch, extra, lost):
+    monkeypatch.chdir(tmp_path)
+    Path("case.toml").write_text(TRACE + extra + "time_s = 2e-6\n\n[output]\nfigures = false\n")
+    assert main(["case.toml"]) == 0
+    saved = np.load("case_trace.npz")
+    assert np.sum(saved["lost_times"] >= 0) == lost and saved["loss_fractions"][-1] == lost / 2
+
+
+def test_a_failed_orbit_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
+    """An orbit that reaches max_steps is neither lost nor confined, and makes the run fail after saving it."""
     import types
 
-    import essos.dynamics
     import scipy.optimize
 
-    run = tmp_path / "run.toml"
-    run.write_text(f"""
-[field]
-coils = "{COILS}"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "case.toml").write_text(TRACE + "particles = 2\ntime_s = 1e-5\nmax_steps = 2\n\n"
+                                        "[output]\nfigures = false\n")
+    assert main(["case.toml"]) == 1
+    assert "2 of 2 trajectories failed" in capsys.readouterr().err
+    assert np.isnan(np.load("case_trace.npz")["lost_times"]).all()
 
-[trace]
-model = "GuidingCenterAdaptative"
-initial_conditions = [[1.2, 0.0, 0.0], [1.25, 0.0, 0.0]]
-output = "{tmp_path / 'trace.npz'}"
-""")
-    trajectories = np.ones((2, 3, 4))
-    trajectories[1, 1:] = np.inf
-    monkeypatch.setattr(essos.dynamics, "Tracing", lambda **kwargs: types.SimpleNamespace(
-        times=np.arange(3), trajectories=trajectories, failed=np.array([False, True])))
-    assert main([str(run)]) == 1
-    assert "1 of 2 trajectories" in capsys.readouterr().err
-
-    run.write_text(f'[field]\nwout = "{WOUT}"\n\n[optimize]\nn_coils = 2\norder = 1\n{SHAPE}'
-                   f'output = "{tmp_path / "coils.json"}"\n')
+    (tmp_path / "case.toml").write_text(FIELD + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 8\n")
     monkeypatch.setattr(scipy.optimize, "minimize",
                         lambda f, x0, **kwargs: types.SimpleNamespace(x=x0, fun=np.nan, nfev=1, message="ABNORMAL"))
-    assert main([str(run)]) == 1
+    assert main(["case.toml"]) == 1
     assert "coil optimization failed" in capsys.readouterr().err
+
+
+def test_python_310_reads_toml_with_tomli(monkeypatch):
+    import importlib
+    import sys
+
+    tomli = pytest.importorskip("tomli")
+    import essos.__main__
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    assert importlib.reload(essos.__main__).tomllib is tomli
+    monkeypatch.undo()
+    importlib.reload(essos.__main__)
+
+
+@pytest.mark.slow
+def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_path, monkeypatch):
+    """The complex example at reduced size: the fitted coils carry the on-axis |B| of the wout, and the guiding-centre
+    energy, an invariant of a static field, is conserved to the tolerance."""
+    import jax
+    import jax.numpy as jnp
+
+    from essos.coils import Coils
+    from essos.constants import ALPHA_PARTICLE_MASS, ONE_EV
+    from essos.fields import BiotSavart, Vmec
+
+    case = _case("fit_coils_and_trace_alphas.toml")
+    case["optimize"].update(max_evaluations=10, segments=24)
+    case["trace"].update(particles=4)
+    monkeypatch.chdir(tmp_path)
+    run(case, INPUTS, "fit")
+    field, vmec = BiotSavart(Coils.from_json("fit_coils.json")), Vmec(str(WOUT))
+    phi = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)  # not the grid of the fit
+    axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
+    B_coils = jnp.mean(jax.vmap(field.AbsB)(jax.vmap(vmec.to_xyz)(axis)))
+    assert abs(B_coils / jnp.mean(jax.vmap(vmec.AbsB)(axis)) - 1) < 5e-3
+    saved = np.load("fit_trace.npz")
+    states, vpar = saved["trajectories"], saved["trajectories"][:, :, 3]
+    AbsB = np.asarray(jax.vmap(jax.vmap(field.AbsB))(jnp.asarray(states[:, :, :3])))
+    E0 = 3.52e6 * ONE_EV
+    mu = (E0 - 0.5 * ALPHA_PARTICLE_MASS * vpar[:, :1] ** 2) / AbsB[:, :1]
+    error = np.abs((0.5 * ALPHA_PARTICLE_MASS * vpar**2 + mu * AbsB) / E0 - 1)  # non-finite after a loss
+    assert np.isfinite(error).sum() >= 100 and np.nanmax(error) < 1e-5
+    assert Path("fit_coils.png").is_file() and Path("fit_losses.png").is_file()
+
+
+@pytest.mark.parametrize("name, model", [pytest.param("slowing_down_alphas.toml", None, marks=pytest.mark.slow),
+                                         ("full_orbit_protons.toml", None),
+                                         ("full_orbit_protons.toml", "guiding_center")])
+def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, model):
+    """Reduced to a tenth of the time: every orbit stays finite and resolved. Collisions need diffrax>=0.7.1, which
+    Python 3.10 does not have: the run stops before tracing."""
+    import diffrax
+
+    case = _case(name)
+    case["trace"].update(time_s=case["trace"]["time_s"] / 10, **({"model": model} if model else {}))
+    case["output"] = {"figures": False}
+    monkeypatch.chdir(tmp_path)
+    if name.startswith("slowing") and tuple(map(int, diffrax.__version__.split(".")[:3])) < (0, 7, 1):
+        with pytest.raises(ImportError, match="diffrax>=0.7.1"):
+            run(case, INPUTS, "case")
+        return
+    run(case, INPUTS, "case")
+    saved = np.load("case_trace.npz")
+    assert np.isfinite(saved["trajectories"][:, -1]).all() and not saved["failed"].any()
