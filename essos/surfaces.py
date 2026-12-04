@@ -3,12 +3,12 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.scipy.interpolate import RegularGridInterpolator
-from jax import tree_util, jit, vmap, devices, device_put
+from jax import tree_util, jit, vmap, local_devices, device_put
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from essos.plot import fix_matplotlib_3d
 import jaxkd
 
-mesh = Mesh(devices(), ("dev",))
+mesh = Mesh(local_devices(), ("dev",))  # each task of a jax.distributed run evaluates its own losses
 sharding = NamedSharding(mesh, PartitionSpec("dev"))
 
 
