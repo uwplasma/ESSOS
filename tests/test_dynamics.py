@@ -1877,6 +1877,33 @@ def test_full_orbit_collisions_ions_relax_to_the_gas_temperature():
     ke = np.asarray(jnp.mean(tr.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
     assert ke[0] > 30.0 and ke[-1] == pytest.approx(1.0, abs=0.15)  # sampling 1-sigma 0.05
 
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+def test_full_orbit_collisions_ar_ion_low_field_mobility():
+    """Ar+ in Ar at 300 K and E/N = 15 Td drifts with the measured reduced mobility K0 = 1.52 cm^2/(V s)
+    (Ellis et al. 1976, At. Data Nucl. Data Tables 17, 177). The drift comes from the mean displacement of
+    512 ions over 300 collision times (sampling 1-sigma 2.2%; the result is 1.58, +4%), and the mean energy
+    follows Wannier's 3/2 T_n + (m + M) v_d^2 / 2."""
+    from essos.background_species import _neutral_nu_mt
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+
+    m_ar, t_n, n_gas, n_ens, loschmidt = 39.948 * PROTON_MASS, 0.0259, 2e22, 512, 2.687e25
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([n_gas]), jnp.array([t_n]),
+                            cross_sections=["Ar"])
+    nu, e_z = float(_neutral_nu_mt(m_ar, 0, 300.0, jnp.zeros(3), gas)), 15e-21 * n_gas
+    xyz = jnp.zeros((n_ens, 3))
+    v0 = np.sqrt(t_n * ELEMENTARY_CHARGE / m_ar) * jax.random.normal(jax.random.key(1), (n_ens, 3))
+    ions = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0, mass=m_ar, charge=ELEMENTARY_CHARGE)
+    tr = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electric_field=ElectricField(field=jnp.array([0, 0, e_z])),
+                 particles=ions, species=gas, model="FullOrbitCollisions", maxtime=300.0 / nu, timestep=0.2 / nu,
+                 times_to_trace=11, rtol=1e-3, atol=1e-3, progress=False)
+    z, t = np.asarray(tr.trajectories[:, :, 2]), np.asarray(tr.times)
+    v_d = float(np.mean(z[:, -1] - z[:, 2]) / (t[-1] - t[2]))  # after 60 collision times of transient
+    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.08)
+    wannier = 1.5 * t_n * ELEMENTARY_CHARGE + m_ar * v_d**2
+    assert float(jnp.mean(tr.energy()[:, -1])) == pytest.approx(wannier, rel=0.06)  # sampling 1-sigma 3.6%
+
 def test_time_dependent_field_faraday_induction_and_grad():
     """TimeDependentField satisfies curl(E_inductive) = -dB/dt for BiotSavart coils and accelerates
     a charged ring orbit according to Faraday's law, with exact jax.grad wrt waveform parameters."""
