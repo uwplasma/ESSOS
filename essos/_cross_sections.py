@@ -18,6 +18,9 @@ _LOG_E_KNOTS = jnp.asarray(np.log(_ENERGY_KNOTS_EV))
 
 # Electrons, sampled from the LXCat databases (www.lxcat.net):
 # - Ar: Hayashi database, from M. Hayashi (2003) NIFS-DATA-72 (Ramsauer minimum 7.9e-22 m^2 near 0.23 eV).
+#   Against Biagi's argon set in Magboltz 11.17 (gitlab.cern.ch/garfield/garfieldpp): within 6% from 0.01 to 12 eV
+#   (peak 16.8e-20 m^2 at 11 eV), 19% below its 9.7e-22 m^2 Ramsauer minimum at 0.235 eV, 9-14% below at 25-60 eV,
+#   about 35% above at 120-250 eV and 2-4.5 times above at 3-10 keV.
 # - He: IST-Lisbon database, Crompton et al. (1970) Aust. J. Phys. 23, 667, Milloy & Crompton (1977)
 #   Phys. Rev. A 15, 1847, Register et al. (1980) Phys. Rev. A 21, 1134; extended as E^-1.67 above 1 keV.
 # - H2: IST-Lisbon database, after Phelps and Tawara et al. (1990) J. Phys. Chem. Ref. Data 19, 617.

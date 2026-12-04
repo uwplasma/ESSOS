@@ -93,20 +93,24 @@ Neutral collisions, electric potentials and time-modulated fields
 -----------------------------------------------------------------
 
 ``BackgroundSpecies`` accepts neutral gases wherever ``charge_array == 0`` via
-``cross_sections`` (``"Ar"``, ``"H"``, ``"H2"``, ``"He"``, a constant cross
-section in ``m^2``, or ``(energy_eV, sigma_m2)`` tables splined with SOLVAX).
+``cross_sections`` (``"Ar"``, a constant cross section in ``m^2``, or
+``(energy_eV, sigma_m2)`` tables splined with SOLVAX; the ``"H"``, ``"H2"`` and
+``"He"`` tables are unverified estimates).
 ``essos.electric_field.ElectricField`` builds differentiable Cartesian or
 coordinate electric fields from either ``potential`` or ``field``, and
 ``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` with
 optional Faraday induction ``inductive=True`` across guiding-centre and
 full-orbit models.
 
-Electrons in a neutral gas are not usable in ``FullOrbitCollisions``: the
-explicit stochastic step heats them at about 0.8 nu^2 ``timestep`` per unit
-time, while they exchange only 2 m_e/M of their energy per collision. At
-0.0259 eV in Ar their mean energy grows 1.30 times in 20 collision times at
-``timestep = 0.02/nu``; at 1 eV, where nu rises with energy, it grows without
-bound (150 times at ``0.01/nu``). The step also heats a collisionless gyration
-by 0.8% per period at 20 steps per period. ``Tracing`` warns when the
-timestep is too large for either. Ar+ ions are not affected: their mobility
-is the same at ``timestep = 0.05/nu`` and ``0.2/nu``.
+``FullOrbitCollisions`` alternates Boris pushes with two collision half steps
+(Strang splitting). A half step rotates the velocity by a random angle whose
+mean cosine is exp(-(nu_D - nu_par) dt) (Nanbu 1997), which keeps ``|v|``, and
+applies an Ornstein-Uhlenbeck step for drag and energy diffusion, which keeps
+a Maxwellian at the background temperature. A gyration therefore keeps its
+energy to round-off, electrons in Ar hold their energy over 100 collision
+times at ``timestep = 0.1/nu``, and the Ar+ mobility is the same at
+``timestep = 0.05/nu`` and ``0.2/nu``. ``Tracing`` warns when the
+momentum-transfer rate times the timestep exceeds 0.5 or omega_c times the
+timestep exceeds 0.35, where drift velocities or the gyration frequency err by
+more than 1%. Only elastic collisions are modelled: electron excitation and
+ionisation are not included, so electrons above a few eV are not physical.

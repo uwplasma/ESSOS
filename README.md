@@ -172,21 +172,20 @@ resolved at that time, and `total_particles_unresolved` counts the failed orbits
 ## Partially ionized plasmas and Cartesian electric fields
 
 Species with `charge_array == 0` model neutral gases, alongside charged-species
-Coulomb scattering: `"Ar"`, `"H"`, `"H2"` or `"He"` for tabulated elastic
-momentum-transfer cross sections (electrons from the LXCat Hayashi and IST-Lisbon
-databases, Ar+ in Ar from Phelps 1991, other ions on the Langevin polarization
-cross section), a constant cross section in $\text{m}^2$, or an
-`(energy_eV, sigma_m2)` table interpolated with `solvax.cubic_spline`. Ions relax
-to the gas temperature, the Ar+ reduced mobility at 15 Td is within 4% of
-Ellis et al. (1976), and Ar+ drift velocities in Ar at 1000 and 10000 Td are
-within 5% of Phelps (1991). Electrons in a gas are not usable in
-`FullOrbitCollisions`: the explicit stochastic step heats them at about
-0.8 nu^2 `timestep` per unit time, while they exchange only 2 m_e/M of their
-energy per collision. At 0.0259 eV their mean energy grows 1.30 times in 20
-collision times at `timestep = 0.02/nu`; at 1 eV, where nu rises with energy,
-it grows without bound (150 times at `0.01/nu`). The same step heats a
-collisionless gyration by 0.8% per period at 20 steps per period. `Tracing`
-warns when `timestep` is too large for either. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
+Coulomb scattering: `"Ar"` for tabulated elastic momentum-transfer cross sections
+(electrons from the LXCat Hayashi database, Ar+ in Ar from Phelps 1991, other
+ions on the Langevin polarization cross section), a constant cross section in
+$\text{m}^2$, or an `(energy_eV, sigma_m2)` table interpolated with
+`solvax.cubic_spline`. The `"H"`, `"H2"` and `"He"` tables are unverified
+estimates. `FullOrbitCollisions` alternates Boris pushes with collision half
+steps that rotate the velocity exactly for pitch-angle scattering and apply
+an Ornstein-Uhlenbeck step for drag and energy diffusion, so a gyration keeps
+its energy to round-off and electrons in Ar hold 3/2 T over 100 collision
+times at `timestep = 0.1/nu`. Ions and electrons relax to the gas temperature
+at the rate 2 m M/(m+M)^2 nu, and the Ar+ reduced mobility at 15 Td is
+within 3% of Ellis et al. (1976). Only elastic collisions are modelled, so
+electrons above a few eV, where excitation and ionisation dominate, are not
+physical. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
 `E(x)` across guiding-centre, adaptive full-orbit, synchronized Boris, and
 collisional full-orbit solvers, while `TimeDependentField` modulates one or more
 fields in time (optionally adding inductive `-dA/dt`).
