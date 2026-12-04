@@ -100,6 +100,16 @@ optimized = L.dofs_to_pytree(result.x)["field"].coils
 
 More in [`examples/coil_optimization`](examples/coil_optimization).
 
+A fit of this kind (mean normal field, L-BFGS-B), followed by an alpha trace
+in the fitted coils, runs from a TOML file:
+
+```bash
+essos examples/input_files/optimize_coils_and_trace_alphas.toml
+```
+
+It writes `coils.json` and `trace.npz` to the current folder; `essos --help`
+lists the tables and keys.
+
 ## Field-line tracing
 
 ![Poincare section of a coil field](docs/readme_fieldlines.png)
