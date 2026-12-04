@@ -145,7 +145,7 @@ temporaries grow as chunk x coils x segments: the gradient takes up to about
 90 bytes per point and coil quadrature point, so 48 coils of 256 segments
 need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
 points. Without a chunk the same gradient needs 15 GB at 16,384 points. On a
-GPU, chunks of 1024 to 4096 points cost 5-10% of the time of one batch.
+GPU, chunks of 1024 to 4096 points cost up to about 12% more time than one batch.
 
 ## VMEC MGRID fields
 
