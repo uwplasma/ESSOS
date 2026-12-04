@@ -655,9 +655,9 @@ def LorentzCollisionsDrift(t,
         0.0,
     )
     # Noise-induced drift. The Fokker-Planck operator d_i(nu_s v_i f + D_ij d_j f),
-    # D = sigma sigma^T / 2, has Ito drift -nu_s v + d_j D_ij; the Stratonovich
-    # solver (SPaRK) needs that minus sigma_jk d_j sigma_ik / 2, i.e.
-    # -nu_s v + sigma_ik d_j sigma_jk / 2.
+    # D = sigma sigma^T / 2, has Ito drift -nu_s v + d_j D_ij; a Stratonovich
+    # solver needs that minus sigma_jk d_j sigma_ik / 2, i.e.
+    # -nu_s v + sigma_ik d_j sigma_jk / 2. Tracing integrates this operator with the split step _collide.
     def sigma(velocity):
         return LorentzCollisionsDiffusion(t, jnp.append(points, velocity), args)[3:, 3:]
     noise_drift = 0.5 * jnp.einsum('ik,jkj->i', sigma(dxdt), jax.jacfwd(sigma)(dxdt))
@@ -914,32 +914,71 @@ def _keep_energy(vpar, mu, E, B, m):
     return jnp.sign(vpar) * jnp.where(positive, jnp.sqrt(jnp.where(positive, kinetic, 1.0)), 0.0), mu
 
 
-def _warn_collisional_heating(field, particles, species, timestep):
-    """Warn when the explicit stochastic step of FullOrbitCollisions heats faster than collisions exchange energy.
+def _deflection_cosine(mean_cos, key):
+    """cos of a random deflection with mean ``mean_cos``, from the von Mises-Fisher distribution on the sphere
+    (Nanbu 1997, Phys. Rev. E 55, 4642): concentration A with coth A - 1/A = mean_cos, by Newton steps in log A
+    from the Pade inverse A = mu (3 - mu^2) / (1 - mu^2), and cos = 1 + log(1 - (1 - U)(1 - e^{-2A})) / A."""
+    q = jnp.clip(1.0 - mean_cos, 1e-6, 1.0 - 1e-4)  # 1 - <cos>; A = 1/q to 1e-12 below, isotropic above
+    A = (1.0 - q) * (3.0 - (1.0 - q)**2) / (q * (2.0 - q))
+    for _ in range(4):
+        em = jnp.exp(-2.0 * A)
+        h = 1.0 / A - 2.0 * em / (1.0 - em) - q
+        A = A * jnp.exp(jnp.clip(-h / (A * (-1.0 / A**2 + 4.0 * em / (1.0 - em)**2)), -2.0, 2.0))
+    A = jnp.where(1.0 - mean_cos < 1e-6, 1.0 / jnp.maximum(1.0 - mean_cos, 1e-300), A)
+    u = jax.random.uniform(key, minval=1e-300)
+    return jnp.clip(1.0 + jnp.log1p((1.0 - u) * jnp.expm1(-2.0 * A)) / A, -1.0, 1.0)
 
-    Measured for electrons, the step error heats at about 0.8 nu_D^2 timestep per unit time, against the energy
-    exchange 2 nu_s with the background, 2 m_e/M nu for a gas: in Ar at 0.0259 eV the energy grows 1.3 times in
-    20 collision times at timestep 0.02/nu, and without bound at 1 eV, where nu rises with energy. Without
-    collisions, the gyration heats by 0.8% per gyro-period at 20 steps per period. Both ratios are ensemble
-    means at the initial state.
-    """
+
+def _collide(v, x, key, dt, particles, species):
+    """Velocity after collisions with the background over ``dt``, with |v| unchanged by deflection.
+
+    The Fokker-Planck operator nu_D L(f) + v^-2 d_v[v^3 (nu_s f + nu_par v d_v f / 2)] is split into pitch-angle
+    scattering at the rate nu_D - nu_par, applied as an exact rotation whose mean cosine is exp(-(nu_D - nu_par) dt),
+    and the isotropic Langevin process dv = (-nu_s v + grad D) dt + sqrt(2 D) dW, D = nu_par v^2 / 2, whose own
+    deflection rate is nu_par, applied as an Ornstein-Uhlenbeck step with the rates frozen over dt. For constant
+    rates that step is exact, and a Maxwellian at the background temperature is its stationary state."""
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    v2 = jnp.dot(v, v)
+    moving = v2 > 0
+    u = jnp.sqrt(jnp.where(moving, v2, 1.0))
+    rate = lambda f: jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+    nu_s, nu_D, nu_par, d_nu_par = rate(nu_s_ab), rate(nu_D_ab), rate(nu_par_ab), rate(d_nu_par_ab)
+    k_cos, k_phi, k_kick = jax.random.split(key, 3)
+    cos = _deflection_cosine(jnp.exp(-jnp.maximum(nu_D - nu_par, 0.0) * dt), k_cos)
+    sin, phi = jnp.sqrt(jnp.maximum(1.0 - cos**2, 1e-300)), 2.0 * jnp.pi * jax.random.uniform(k_phi)
+    vhat = v / u
+    e1 = jnp.where(jnp.abs(vhat[0]) < 0.9, jnp.array([1.0, 0.0, 0.0]), jnp.array([0.0, 1.0, 0.0]))
+    e1 = e1 - jnp.dot(e1, vhat) * vhat
+    e1 = e1 / jnp.linalg.norm(e1)
+    v = jnp.where(moving, u * (cos * vhat + sin * (jnp.cos(phi) * e1 + jnp.sin(phi) * jnp.cross(vhat, e1))), v)
+    D, dD = 0.5 * nu_par * u**2, nu_par * u + 0.5 * u**2 * d_nu_par
+    slow = nu_s * dt > 1e-12
+    rate_s = jnp.where(slow, nu_s, 1.0)
+    drift = jnp.where(slow, -jnp.expm1(-nu_s * dt) / rate_s, dt)
+    spread = jnp.where(slow, -jnp.expm1(-2.0 * nu_s * dt) / (2.0 * rate_s), dt)
+    kick = jnp.sqrt(jnp.where(D > 0, 2.0 * D * spread, 1.0)) * (D > 0) * jax.random.normal(k_kick, (3,))
+    return v * jnp.exp(-nu_s * dt) + jnp.where(moving, dD * drift / u, 0.0) * v + kick
+
+
+def _warn_unresolved_full_orbit_collisions(field, particles, species, timestep):
+    """Warn when the split step of FullOrbitCollisions errs by more than about 1%: the Boris gyration
+    frequency by (omega_c dt)^2 / 12 at omega_c dt > 0.35, and the Strang splitting of acceleration and drag,
+    which biases a drift velocity by (nu_m dt)^2 / 24 for the momentum-transfer rate nu_m = nu_s + nu_D - nu_par,
+    at nu_m dt > 0.5. Both are ensemble means at the initial state."""
     m, q, b = particles.mass, particles.charge, species.species_indeces
     def ratios(x, v):
-        speed = jnp.linalg.norm(v)
-        u = jnp.where(speed > 0, speed, 1.0)
-        nu_s = jnp.sum(jax.vmap(nu_s_ab, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
-        nu_D = jnp.sum(jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
-        collisions = jnp.where((speed > 0) & (nu_s > 0), timestep*nu_D**2/jnp.where(nu_s > 0, nu_s, 1.0), 0.0)
-        return collisions, jnp.abs(q)/m*jnp.linalg.norm(_B_contravariant(field, x))*timestep
+        u = jnp.where(jnp.dot(v, v) > 0, jnp.linalg.norm(v), 1.0)
+        rate = lambda f: jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        nu_m = rate(nu_s_ab) + rate(nu_D_ab) - rate(nu_par_ab)
+        return nu_m * timestep, jnp.abs(q) / m * jnp.linalg.norm(_B_contravariant(field, x)) * timestep
     try:
         r, w = (float(jnp.mean(a)) for a in jax.vmap(ratios)(particles.initial_xyz_fullorbit, particles.initial_vxvyvz))
     except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
         return  # traced inside jit or grad: no concrete rates to check
-    if r > 1.0 or w > 0.1:
-        warnings.warn(f"FullOrbitCollisions: timestep*nu_D**2/nu_s = {r:.3g} and omega_c*timestep = {w:.3g}. The explicit "
-                      "stochastic step heats the particles at about 0.8 nu_D**2 timestep per unit time, faster than "
-                      "collisions exchange energy (2 nu_s) when the first is not well below 1, and by 0.8% per gyration "
-                      "at omega_c*timestep = 0.3; reduce the timestep.", stacklevel=3)
+    if r > 0.5 or w > 0.35:
+        warnings.warn(f"FullOrbitCollisions: nu_m*timestep = {r:.3g} and omega_c*timestep = {w:.3g}; above 0.5 and 0.35 "
+                      "the drift velocities and the gyration frequency err by more than 1%; reduce the timestep.",
+                      stacklevel=3)
 
 
 # Drift, diffusion, solver and noise dimension of the stochastic models.
@@ -952,9 +991,8 @@ _SDE_MODELS = {
                                      diffrax.ItoMilstein, 5),
     'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
                                             GuidingCenterCollisionsDiffusionMu, diffrax.SPaRK, 5),
-    'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
-_ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FullOrbitCollisions',
+_ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative',
                     'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal')
 
 
@@ -1260,16 +1298,13 @@ class Tracing():
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
         elif model == 'FullOrbitCollisions':
-            if tuple(map(int, diffrax.__version__.split('.')[:3])) < (0, 7, 1):
-                # diffrax 0.7.0, the last release for Python 3.10, returns inf for this SDE (checked on JAX 0.6.2).
-                raise ImportError("FullOrbitCollisions needs diffrax>=0.7.1, which needs Python>=3.11")
             self.args = (self.field, self.particles, self.species, self.electric_field)
             if self.particles.initial_xyz_fullorbit is None:
                 raise ValueError("Initial full orbit positions require field input to Particles")
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
-            _warn_collisional_heating(self.field, self.particles, self.species, self.timestep)
+            _warn_unresolved_full_orbit_collisions(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
             field_line_rhs = {
                 'FieldLineArclength': FieldLineArclength,
@@ -1331,10 +1366,12 @@ class Tracing():
                 return self._vmec_orbit(initial_condition, particle_key)
             if self._axis_regular:
                 initial_condition = _to_axis_regular(initial_condition)
-            if self.model == 'FullOrbit_Boris':
+            if self.model in ('FullOrbit_Boris', 'FullOrbitCollisions'):
                 # Integrate the whole [0, maxtime] span: an inner scan of
                 # Boris pushes between consecutive save times, with dt
                 # adjusted (<= timestep) so the saves land on self.times.
+                # FullOrbitCollisions wraps each push in two half steps of
+                # collisions (Strang splitting), with a key per step.
                 n_saves = len(self.times) - 1
                 per_save = max(1, int(np.ceil(float(self.maxtime) / (n_saves * float(self.timestep)) - 1e-9)))
                 dt = self.maxtime / (n_saves * per_save)
@@ -1345,8 +1382,19 @@ class Tracing():
                     or isinstance(self.field, TimeDependentField)
                 )
 
+                collisions = self.model == 'FullOrbitCollisions'
+
                 def push(carry_step, _):
                     state, t_cur = carry_step
+                    if collisions:
+                        keys = jax.random.split(jax.random.fold_in(particle_key, jnp.round(t_cur / dt).astype(jnp.int32)))
+                        state = state.at[3:].set(_collide(state[3:], state[:3], keys[0], 0.5 * dt, self.particles, self.species))
+                        (state, t_next), _ = boris(state, t_cur)
+                        return (state.at[3:].set(_collide(state[3:], state[:3], keys[1], 0.5 * dt, self.particles,
+                                                          self.species)), t_next), None
+                    return boris(state, t_cur)
+
+                def boris(state, t_cur):
                     x = state[:3]
                     v = state[3:]
                     if use_synchronized_eb:
@@ -1501,7 +1549,7 @@ class Tracing():
         elif model in _ADAPTIVE_MODELS:
             rtol, atol = self._adaptive_tolerances(flag)
             controller = _EventSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0, rtol=rtol, atol=atol,
-                                     dtmin=dt0 if model == 'FullOrbitCollisions' else None, events=events)
+                                     events=events)
         return terms, solver, controller
 
     def _solve(self, terms, solver, controller, t0, y0, args, event, throw=False):
