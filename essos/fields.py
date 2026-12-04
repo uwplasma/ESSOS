@@ -1,7 +1,6 @@
 import os
 import jax
 jax.config.update("jax_enable_x64", True)
-from jax import vmap
 from essos.coils import Curves
 import jax.numpy as jnp
 import numpy as np
@@ -9,8 +8,7 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
-from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
-from essos.plot import fix_matplotlib_3d
+from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B"):
     """Evaluate a single-point field method on an array of points.
@@ -151,8 +149,10 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
         dB = jnp.cross(gd.T, dif, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif, axis=0)**3
         return B + (jnp.einsum("i,bai->b", i, dB) if cpu else jnp.sum(dB * i, axis=(1, 2))), None
 
-    B = jnp.zeros(3, jnp.result_type(x, gamma, currents))
-    B = step(B, [a[0] for a in xs])[0] if len(xs[0]) == 1 else lax.scan(jax.checkpoint(step), B, xs)[0]
+    # The carry starts from the first chunk, not from zeros: inside a user's shard_map a zero carry is
+    # unvarying over the mesh axes while the chunk sum varies, and scan rejects the type change.
+    B = step(0.0, [a[0] for a in xs])[0]
+    B = lax.scan(jax.checkpoint(step), B, [a[1:] for a in xs])[0] if len(xs[0]) > 1 else B
     return 1e-7 * B / gamma.shape[1]
 
 
