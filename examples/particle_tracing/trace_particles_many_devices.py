@@ -5,6 +5,7 @@ Slurm each task traces its own share of the particles on the devices it sees and
 not talk to each other, so this scales to any number of nodes. See trace_particles_many_devices.sbatch.
 """
 import os
+os.environ.setdefault("ESSOS_DISTRIBUTED", "0")  # each task slices the particles itself and runs on its own devices
 from time import time
 import numpy as np
 import jax
