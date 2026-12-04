@@ -7,7 +7,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Started as one task of `tasks` (as srun does through jax.distributed.initialize), traces the same particles
+# Started as one task of `tasks` (joined with jax.distributed.initialize, as under srun), traces the same particles
 # and writes its trajectories and loss fractions as raw float64.
 CODE = """
 import sys
@@ -34,7 +34,8 @@ def _run(tasks):
     with socket.socket() as s:
         s.bind(("localhost", 0))
         port = s.getsockname()[1]
-    env = {k: v for k, v in os.environ.items() if k not in ("XLA_FLAGS", "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE")}
+    # inside an srun or mpirun step, JAX would also read the step's own task layout
+    env = {k: v for k, v in os.environ.items() if k != "XLA_FLAGS" and not k.startswith(("SLURM_", "OMPI_", "PMI"))}
     env |= {"ESSOS_CPU_DEVICES": str(4 // tasks), "ESSOS_XLA_CACHE": "", "ESSOS_PROGRESS": "0"}
     procs = [subprocess.Popen([sys.executable, "-c", CODE, str(tasks), str(rank), str(port)], cwd=ROOT, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) for rank in range(tasks)]
