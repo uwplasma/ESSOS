@@ -6,6 +6,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 SCRIPT = textwrap.dedent("""
     import sys
     import jax
@@ -37,6 +39,7 @@ SCRIPT = textwrap.dedent("""
 """)
 
 
+@pytest.mark.slow
 def test_tracing_defaults_to_the_devices_of_the_process():
     """Two CPU processes of two devices each: the default devices are the process's own, as with ``devices=``.
 
