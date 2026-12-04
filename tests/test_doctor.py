@@ -29,6 +29,8 @@ def test_scrub_replaces_home_user_and_host(monkeypatch):
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "node07.example.org")
     monkeypatch.setenv("HOME", "/u/alice")
     assert doctor._scrub("/u/alice/x alice@node07 node07.example.org malice") == "~/x <user>@<host> <host> malice"
+    monkeypatch.setenv("HOME", "/")  # containers: a home of / must not turn every slash into ~
+    assert doctor._scrub("/usr/lib alice") == "/usr/lib <user>"
 
 
 def test_doctor_main_in_process(monkeypatch, capsys):
