@@ -41,6 +41,19 @@ def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
         for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
             assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
 
+def test_biot_savart_coil_chunks_run_inside_shard_map():
+    # A user's shard_map over points: the chunk sum varies over the mesh axis, so the scan carry must too.
+    try:
+        from jax import shard_map
+    except ImportError:  # JAX < 0.7
+        from jax.experimental.shard_map import shard_map
+    from jax.sharding import Mesh, PartitionSpec as P
+    coils, mesh = MockCoils(), Mesh(np.asarray(jax.devices()), ("d",))
+    points = random.uniform(random.PRNGKey(1), (2 * len(jax.devices()), 3)) + 2.0
+    field = jax.vmap(lambda p: _biot_savart(p, coils.gamma, coils.gamma_dash, coils.currents, 2))
+    sharded = shard_map(field, mesh=mesh, in_specs=P("d"), out_specs=P("d"))
+    np.testing.assert_allclose(jax.jit(sharded)(points), field(points), rtol=1e-13)
+
 def test_biot_savart_initialization():
     coils = MockCoils()
     biot_savart = BiotSavart(coils)
