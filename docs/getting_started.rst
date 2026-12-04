@@ -59,6 +59,18 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
 
+Each default has one override: an argument where the call takes one (``devices=``, ``chunk_size=``) and an
+environment variable for the whole process. Set the variable before Python starts, or before the first
+``import essos``.
+
+Several nodes: start one Slurm task per node, each seeing all GPUs of its node
+(``srun --ntasks-per-node=1 --gpus-per-node=4``), and give each task its share of the particles or its own coil set
+from ``SLURM_PROCID`` and ``SLURM_NTASKS``; the tasks do not communicate.
+``examples/particle_tracing/trace_particles_many_devices.sbatch`` is a complete launch. With
+``--gpus-per-task=1`` each task sees one GPU only, which the doctor reports. ``docs/scaling.py`` measures one
+point of the README scaling figure per call and redraws the figure from the recorded points in
+``docs/scaling.jsonl``.
+
 ``python -m essos.doctor`` prints the CPU, memory, package versions, JAX devices, the relevant environment
 variables and the compile cache, then what ESSOS will use on this machine and a self-test on every device (the
 on-axis field of a circular loop and its gradient against the closed form, and three field lines). It exits with
