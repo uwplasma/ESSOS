@@ -1,8 +1,8 @@
 """Coil field on a million points, in chunks, split over every GPU of this process.
 
 ``solvax.chunk_map`` evaluates ``chunk`` points at a time on each device, so memory stays bounded however many
-points there are; with several GPUs each one takes its share. On a CPU the points stay on one device: one JAX CPU
-device per core shares the same cores and was no faster here.
+points there are; with several GPUs each one takes its share. On a CPU the points stay on one device to keep memory
+low; a mesh over the CPU devices, Mesh(np.asarray(jax.devices()), ("points",)), can be faster at several times the memory.
 """
 import os
 from time import time
