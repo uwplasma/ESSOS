@@ -1037,10 +1037,15 @@ class Tracing():
     one whose field is zero, each state is (x, y, z, v_par, mu), with mu in J/T, constant, so that
     m v_par^2 / 2 + mu |B| + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
     in m; v_par is in m/s.
+
+    Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
+    ``rtol``, in the units of that component); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
+    trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
+    reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
-                 rtol= 1.e-7, atol = 1e-7, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
+                 rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
                  particle_batch_size=None, adjoint=None):
@@ -1080,7 +1085,7 @@ class Tracing():
         self.maxtime = maxtime
         self.timestep = timestep
         self.rtol = rtol
-        self.atol = atol
+        self.atol = rtol if atol is None else atol  # an atol above rtol would floor the error of O(1) states
         self._trajectories = trajectories_input
         self.particles = particles
         self.species=species
