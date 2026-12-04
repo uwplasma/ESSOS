@@ -468,6 +468,16 @@ def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():
         np.testing.assert_allclose(jax.grad(lambda x: loss(as_sym(x)))(dofs), g_all, atol=1e-6 * float(jnp.abs(g_all).max()))
 
 
+def test_map_blocks_matches_vmap_over_more_than_one_batch():
+    # 150 items: two batches of 64 and a remainder of 22, in value and in reverse mode.
+    xs = jnp.linspace(0.1, 1.0, 150 * 3).reshape(150, 3)
+    valid = jnp.arange(150) % 7 != 0
+    fn = lambda x, v: v * jnp.sum(jnp.sin(x) ** 2, axis=-1)
+    np.testing.assert_allclose(objf._map_blocks(fn, xs, valid), jax.vmap(fn)(xs, valid), rtol=1e-14)
+    got = jax.grad(lambda a: jnp.sum(objf._map_blocks(fn, a, valid)))(xs)
+    np.testing.assert_allclose(got, jax.grad(lambda a: jnp.sum(jax.vmap(fn)(a, valid)))(xs), rtol=1e-14)
+
+
 def test_linking_number_is_the_integer_gauss_linking_number():
     from essos.coils import Coils, Curves, DiscretizedCoils
     # unit circle in the xy plane; unit circles in the xz plane centred at x = 1 (Hopf link with it) and x = 3.5 (unlinked)
