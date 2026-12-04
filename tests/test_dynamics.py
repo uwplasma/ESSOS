@@ -1703,7 +1703,9 @@ def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
     plane = Plane()
     criteria = (
         LevelsetStoppingCriterion(plane),
-        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t >= 0.2),
+        # A boolean criterion is checked at step ends only, so it fires at the end of the first step: with t >= 0.2
+        # a single step from before 0.2 to past the wall at 0.57 (on GPU at rtol 1e-8) ended the orbit at the wall.
+        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t > 0.),
     )
 
     @jax.jit
