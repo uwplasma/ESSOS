@@ -483,6 +483,23 @@ def GuidingCenterCollisionsDriftMuIto(t,
     dmudt = Amu/(SPEED_OF_LIGHT**2*particles.mass) 
     return jnp.append(dxdt,jnp.append(dvpardt,dmudt))
 
+def _speed_pitch(v, xi):
+    """Physical speed |v|, sign of v and pitch of the extended (v, xi) state of GuidingCenterCollisions.
+
+    The stochastic (v, xi) equations are continued past the edges of their domain: v < 0 is the velocity
+    reversed through the origin (rates at |v|, drifts odd in v), and xi is reflected at +-1 (a triangle wave of
+    period 4, whose slope flips the sign of the xi drift). A step that leaves the domain then lands on its mirror
+    image, and the reported state is (|v|, sign(v) tri(xi))."""
+    w = jnp.mod(xi + 1.0, 4.0)
+    return jnp.abs(v), jnp.where(v < 0, -1.0, 1.0), 1.0 - jnp.abs(w - 2.0), jnp.where(w < 2.0, 1.0, -1.0)
+
+
+def _fold_speed_pitch(states):
+    """Report extended GuidingCenterCollisions states as (x, y, z, |v|, xi) with |xi| <= 1."""
+    u, sign, xi, _ = _speed_pitch(states[..., 3], states[..., 4])
+    return states.at[..., 3].set(u).at[..., 4].set(sign * xi)
+
+
 @partial(jit, static_argnums=(2))
 def GuidingCenterCollisionsDiffusion(t,
                   initial_condition,
@@ -496,6 +513,7 @@ def GuidingCenterCollisionsDiffusion(t,
     B_contra = _B_contravariant(field, points, t)
     AbsB = _AbsB(field, points, t)
     I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(B_contra,jnp.reshape(B_contra,(3,1))))/AbsB**2
+    v, _, xi, _ = _speed_pitch(v, xi)
     p=m*v
     indeces_species=species.species_indeces
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -505,7 +523,7 @@ def GuidingCenterCollisionsDiffusion(t,
     Diffusion_x=0.0#((Diffusion_par-Diffusion_perp)*(1.-xi**2)/2.+Diffusion_perp)/(m*omega_mod)**2
     dxdt = jnp.sqrt(2.*Diffusion_x)*I_bb_tensor
     dvdt=jnp.sqrt(2.*Diffusion_par)/m   #equation format was in p=m*v so we divide by m)
-    dxidt=jnp.sqrt((1.-xi**2)*2.*Diffusion_perp/p**2)
+    dxidt=jnp.sqrt(jnp.maximum(1.-xi**2, 1e-30)*2.*Diffusion_perp/p**2)
     #Off diagonals between position an dvelocity are zero at zeroth order
     Dxv=jnp.zeros((2,3))
     Dvx=jnp.zeros((3,2))
@@ -519,6 +537,7 @@ def GuidingCenterCollisionsDrift(t,
     field, particles,electric_field,species,tag_gc = args
     q = particles.charge
     m = particles.mass
+    u, sign, xi, slope = _speed_pitch(v, xi)  # rates at u = |v|; v keeps its sign in the odd drift terms
 
     vpar=xi*v
 
@@ -530,10 +549,10 @@ def GuidingCenterCollisionsDrift(t,
     Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
     F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
     indeces_species=species.species_indeces
-    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    dnu_par=jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
+    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
+    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
+    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
+    dnu_par=sign*jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
     Diffusion_par=p**2/2.*nu_par
     Diffusion_perp=p**2/2.*nu_D 
     d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
@@ -543,7 +562,7 @@ def GuidingCenterCollisionsDrift(t,
     dAbsB_dt = jax.jacfwd(lambda tau: field.AbsB(points, tau))(t) if isinstance(field, TimeDependentField) else 0.0
     power = (q*jnp.dot(_eval_E(electric_field, field, points, t), dxdt) + tag_gc*mu*dAbsB_dt)/(m*v)
     dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m+power  #equation format was in p=m*v so we divide by m)
-    dxidt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5-xi*power/v
+    dxidt = slope*(-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5-xi*power/v)
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
@@ -1285,6 +1304,10 @@ class Tracing():
             total_speed_temp=self.particles.total_speed*jnp.ones(self.particles.nparticles)
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz,total_speed_temp[:, None], self.particles.initial_vparallel_over_v[:, None]], axis=1)
         elif model == 'GuidingCenterCollisionsMuIto' or model == 'GuidingCenterCollisionsMuFixed' or model == 'GuidingCenterCollisionsMuAdaptative':
+            if getattr(self.species, "has_neutrals", False):
+                # Their (v_par, mu) noise is singular at small v_par and mu, where neutral rates stay finite.
+                raise ValueError(f"{model} does not support neutral species; use GuidingCenterCollisions or "
+                                 "FullOrbitCollisions")
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
             B_particle=jax.vmap(lambda x: _AbsB(self.field, x, 0.0),in_axes=0)(self.particles.initial_xyz)
             mu=self.particles.initial_vperpendicular**2*self.particles.mass*0.5/B_particle/(SPEED_OF_LIGHT**2*self.particles.mass)          
@@ -1434,6 +1457,8 @@ class Tracing():
                                    self.args, Event((conditions, _failed_event), root_finder=_EVENT_ROOT_FINDER),
                                    throw=self.model in ('GuidingCenter', 'FullOrbit', 'FieldLine'))
             trajectory, end_state = solution.ys[0][:, :-1], solution.ys[1][0, :-1]
+            if self.model == 'GuidingCenterCollisions':
+                trajectory, end_state = _fold_speed_pitch(trajectory), _fold_speed_pitch(end_state)
             if self._axis_regular:
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
@@ -1596,6 +1621,8 @@ class Tracing():
             run, bad, y = run & ok, run & ~ok, jnp.where(ok, y, 0.5)
             solution = self._solve(*spec[:3], jnp.where(run, o["t"], T * (1 - 1e-9)), jnp.append(y, 0.0), *spec[3:])
             saves, end = vmap(to_flux)(solution.ys[0][:, :-1]), to_flux(solution.ys[1][-1, :-1])
+            if self.model == 'GuidingCenterCollisions':
+                saves, end = _fold_speed_pitch(saves), _fold_speed_pitch(end)
             failed = bad | run & (solution.event_mask[-1] | ~((solution.result == diffrax.RESULTS.successful)
                             | (solution.result == diffrax.RESULTS.event_occurred)
                             | (solution.result == diffrax.RESULTS.nonlinear_max_steps_reached)))

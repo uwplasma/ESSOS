@@ -2083,3 +2083,41 @@ def test_ramped_field_heats_and_compresses_orbits_by_faraday_induction():
                           maxtime=10 * 2 * np.pi / omega, timestep=2 * np.pi / omega / 20, times_to_trace=2)
                   for e in (None, ElectricField(field=jnp.zeros(3))))
     np.testing.assert_array_equal(none.trajectories, zero.trajectories)
+
+def test_collisional_guiding_center_keeps_the_gas_maxwellian_and_relaxes_at_the_exchange_rate():
+    """The (v, xi) guiding centre in Ar gas keeps a Maxwellian at T_n (<E> = 3/2 T_n, <xi^2> = 1/3) over 50 collision
+    times with v >= 0 and |xi| <= 1 (the states used to leave both ranges), and in a Maxwell-molecule gas,
+    constant nu_mt, Ar+ relaxes as T_n + (T_0 - T_n) exp(-2 nu_s t) with nu_s = nu_mt / 4."""
+    from essos.background_species import _neutral_nu_mt, nu_s_ab
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.fields import ExternalField
+
+    field = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, 1.0]), xyz.shape))
+    m_ar, t_n, n = 39.948 * PROTON_MASS, 0.0259, 512
+    energy = jax.random.gamma(jax.random.key(3), 1.5, (n,)) * t_n * ELEMENTARY_CHARGE
+    xi0 = jax.random.uniform(jax.random.key(5), (n,), minval=-1, maxval=1)
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]),
+                            cross_sections=["Ar"])
+    nu = float(_neutral_nu_mt(m_ar, 0, np.sqrt(3 * t_n * ELEMENTARY_CHARGE / m_ar), jnp.zeros(3), gas))
+    ions = Particles(initial_xyz=jnp.zeros((n, 3)), initial_vparallel_over_v=xi0, mass=m_ar, charge=ELEMENTARY_CHARGE,
+                     energy=energy)
+    tr = Tracing(field=field, particles=ions, species=gas, model="GuidingCenterCollisions", maxtime=50 / nu,
+                 timestep=0.05 / nu, times_to_trace=11)
+    v, xi = np.asarray(tr.trajectories[:, :, 3]), np.asarray(tr.trajectories[:, :, 4])
+    assert (v >= 0).all() and (np.abs(xi) <= 1).all()
+    assert np.mean(np.asarray(tr.energy())[:, 1:]) / (1.5 * t_n * ELEMENTARY_CHARGE) == pytest.approx(1.0, abs=0.04)
+    assert np.mean(xi[:, 1:]**2) == pytest.approx(1 / 3, abs=0.03)
+    with pytest.raises(ValueError, match="neutral species"):
+        Tracing(field=field, particles=ions, species=gas, model="GuidingCenterCollisionsMuFixed", maxtime=1 / nu,
+                timestep=0.05 / nu)
+
+    e_grid = np.geomspace(1e-4, 1e4, 15)
+    maxwell = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]),
+                                cross_sections=[(e_grid, 1e-18 * e_grid ** (-0.5))])
+    nu_s = float(nu_s_ab(m_ar, ELEMENTARY_CHARGE, 0, 300.0, jnp.zeros(3), maxwell))
+    hot = Particles(initial_xyz=jnp.zeros((n, 3)), initial_vparallel_over_v=xi0, mass=m_ar, charge=ELEMENTARY_CHARGE,
+                    energy=2 * energy)
+    relax = Tracing(field=field, particles=hot, species=maxwell, model="GuidingCenterCollisions", maxtime=1 / nu_s,
+                    timestep=0.0125 / nu_s, times_to_trace=5)
+    t_i = np.asarray(jnp.mean(relax.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
+    np.testing.assert_allclose((t_i - 1) / (t_i[0] - 1), np.exp(-2 * nu_s * np.asarray(relax.times)), atol=0.08)
