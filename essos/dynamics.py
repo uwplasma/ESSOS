@@ -1377,10 +1377,8 @@ class Tracing():
                 dt = self.maxtime / (n_saves * per_save)
                 charge_over_mass = self.particles.charge / self.particles.mass
                 criteria = self.stopping_criteria
-                use_synchronized_eb = (
-                    not isinstance(self.electric_field, Electric_field_zero)
-                    or isinstance(self.field, TimeDependentField)
-                )
+                has_e = not isinstance(self.electric_field, Electric_field_zero) or (
+                    isinstance(self.field, TimeDependentField) and self.field.inductive)
 
                 collisions = self.model == 'FullOrbitCollisions'
 
@@ -1395,25 +1393,17 @@ class Tracing():
                     return boris(state, t_cur)
 
                 def boris(state, t_cur):
-                    x = state[:3]
-                    v = state[3:]
-                    if use_synchronized_eb:
-                        x_mid = x + 0.5 * dt * v
-                        t_mid = t_cur + 0.5 * dt
-                        half_e = 0.5 * dt * charge_over_mass * _eval_E(self.electric_field, self.field, x_mid, t_mid)
-                        v_minus = v + half_e
-                        t_b = 0.5 * dt * charge_over_mass * _B_contravariant(self.field, x_mid, t_mid)
-                        s_b = 2.0 * t_b / (1.0 + jnp.dot(t_b, t_b))
-                        v_plus = v_minus + jnp.cross(v_minus + jnp.cross(v_minus, t_b), s_b)
-                        v_next = v_plus + half_e
-                        x_next = x_mid + 0.5 * dt * v_next
-                        return (jnp.concatenate((x_next, v_next)), t_cur + dt), None
-                    t_b = charge_over_mass * self.field.B_contravariant(x) * 0.5 * dt
-                    s_b = 2. * t_b / (1. + jnp.dot(t_b, t_b))
-                    vprime = v + jnp.cross(v, t_b)
-                    v = v + jnp.cross(vprime, s_b)
-                    x = x + v * dt
-                    return (jnp.concatenate((x, v)), t_cur + dt), None
+                    # Drift-kick-drift Boris: E and B at the midpoint (x + v dt/2, t + dt/2), x and v at whole
+                    # steps, so a zero electric field gives exactly the magnetic push.
+                    x_mid = state[:3] + 0.5 * dt * state[3:]
+                    t_mid = t_cur + 0.5 * dt
+                    half_e = (0.5 * dt * charge_over_mass * _eval_E(self.electric_field, self.field, x_mid, t_mid)
+                              if has_e else 0.0)
+                    t_b = 0.5 * dt * charge_over_mass * _B_contravariant(self.field, x_mid, t_mid)
+                    s_b = 2.0 * t_b / (1.0 + jnp.dot(t_b, t_b))
+                    v = state[3:] + half_e
+                    v = v + jnp.cross(v + jnp.cross(v, t_b), s_b) + half_e
+                    return (jnp.concatenate((x_mid + 0.5 * dt * v, v)), t_cur + dt), None
 
                 def save_interval(carry, time):
                     state, alive, hits, end_time, end_state, failed = carry

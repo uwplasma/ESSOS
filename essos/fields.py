@@ -946,16 +946,31 @@ tree_util.register_pytree_node(CombinedField,
                                CombinedField._tree_unflatten)
 
 
+_POINCARE_S, _POINCARE_W = np.polynomial.legendre.leggauss(16)
+_POINCARE_S, _POINCARE_W = 0.5 * (_POINCARE_S + 1), 0.5 * _POINCARE_W
+
+
+def _vector_potential(field, points):
+    """The field's vector potential, or the Poincare gauge int_0^1 s B(s x) ds x x of a Cartesian field
+    (16-point Gauss-Legendre), whose curl is B where B is divergence free along the segment from the origin."""
+    if hasattr(field, "A"):
+        return field.A(points)
+    return sum(w * s * jnp.cross(field.B(s * points), points) for s, w in zip(_POINCARE_S, _POINCARE_W))
+
+
 class TimeDependentField(MagneticField):
     """Time-modulated linear combination ``B(x, t) = sum_k w_k(t) B_k(x)`` of magnetic fields.
 
     ``waveforms`` may be a single callable returning a ``(len(fields),)`` weight vector or one scalar
-    callable per field, taking ``(t)`` or ``(t, params)`` when ``params`` is provided. With
-    ``inductive=True`` and fields providing :meth:`BiotSavart.A`, ``E_inductive(x, t) = -sum_k dw_k/dt A_k(x)``
-    is added automatically during particle tracing.
+    callable per field, taking ``(t)`` or ``(t, params)`` when ``params`` is provided. Faraday's law is on by
+    default: tracing adds ``E_inductive(x, t) = -sum_k dw_k/dt A_k(x)``, with ``A_k`` the field's own vector
+    potential (:meth:`BiotSavart.A`) or, for a Cartesian field without one, the Poincare gauge about the origin,
+    ``A_k(x) = int_0^1 s B_k(s x) ds x x``. That gauge fixes the induced field only up to an electrostatic gradient,
+    which belongs in the ``electric_field`` of the tracing. ``inductive=False`` drops the induced field, which is
+    then inconsistent with ``dB/dt``; non-Cartesian fields without ``A`` need it.
     """
 
-    def __init__(self, fields, waveforms, params=None, *, inductive=False):
+    def __init__(self, fields, waveforms, params=None, *, inductive=True):
         fields = (fields,) if isinstance(fields, MagneticField) else tuple(fields)
         if len(fields) < 1:
             raise ValueError("TimeDependentField needs at least one field")
@@ -970,6 +985,8 @@ class TimeDependentField(MagneticField):
         self.params = params
         self.inductive = bool(inductive)
         self.coordinates = _coordinates(fields[0])
+        if self.inductive and self.coordinates != "cartesian" and not all(hasattr(f, "A") for f in fields):
+            raise ValueError("Faraday's law needs a vector potential: pass fields with A, or inductive=False")
 
     def _eval_waveform(self, fn, t):
         t_val = jnp.asarray(t, dtype=float)
@@ -1005,14 +1022,14 @@ class TimeDependentField(MagneticField):
     @jit
     def A(self, points, t=0.0):
         ws = self.weights(t)
-        return sum(ws[k] * f.A(points) for k, f in enumerate(self.fields))
+        return sum(ws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
 
     @jit
     def E_inductive(self, points, t=0.0):
         if not self.inductive:
             return jnp.zeros(3, dtype=jnp.asarray(points, dtype=float).dtype)
         dws = self.dweights_dt(t)
-        return -sum(dws[k] * f.A(points) for k, f in enumerate(self.fields))
+        return -sum(dws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
 
     @jit
     def dAbsB_by_dX(self, points, t=0.0):
