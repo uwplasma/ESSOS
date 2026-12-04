@@ -966,6 +966,159 @@ tree_util.register_pytree_node(CombinedField,
                                CombinedField._tree_unflatten)
 
 
+_POINCARE_S, _POINCARE_W = np.polynomial.legendre.leggauss(16)
+_POINCARE_S, _POINCARE_W = 0.5 * (_POINCARE_S + 1), 0.5 * _POINCARE_W
+
+
+def _vector_potential(field, points):
+    """The field's vector potential, or the Poincare gauge int_0^1 s B(s x) ds x x of a Cartesian field
+    (16-point Gauss-Legendre), whose curl is B where B is divergence free along the segment from the origin."""
+    if hasattr(field, "A"):
+        return field.A(points)
+    return sum(w * s * jnp.cross(field.B(s * points), points) for s, w in zip(_POINCARE_S, _POINCARE_W))
+
+
+class TimeDependentField(MagneticField):
+    """Time-modulated linear combination ``B(x, t) = sum_k w_k(t) B_k(x)`` of magnetic fields.
+
+    ``waveforms`` may be a single callable returning a ``(len(fields),)`` weight vector or one scalar
+    callable per field, taking ``(t)`` or ``(t, params)`` when ``params`` is provided. Faraday's law is on by
+    default: tracing adds ``E_inductive(x, t) = -sum_k dw_k/dt A_k(x)``, with ``A_k`` the field's own vector
+    potential (:meth:`BiotSavart.A`, from the source currents, which fixes the induced field). A field without
+    ``A`` needs ``gauge="poincare"``, the gauge ``A_k(x) = int_0^1 s B_k(s x) ds x x`` about the origin: B and its
+    curl are right, but the induced field then depends on where the origin is (by an electrostatic gradient;
+    for a current loop 0.5 m off the origin it differs from the loop's own by 227%), so it is right only when the
+    field is symmetric about the origin, as a uniform field. ``inductive=False`` drops the induced field, which
+    is then inconsistent with ``dB/dt``.
+    """
+
+    def __init__(self, fields, waveforms, params=None, *, inductive=True, gauge=None):
+        fields = (fields,) if isinstance(fields, MagneticField) else tuple(fields)
+        if len(fields) < 1:
+            raise ValueError("TimeDependentField needs at least one field")
+        if len({_coordinates(field) for field in fields}) > 1:
+            raise ValueError("TimeDependentField needs fields in the same coordinates")
+        if not callable(waveforms):
+            waveforms = tuple(waveforms)
+            if len(waveforms) != len(fields):
+                raise ValueError(f"waveforms length {len(waveforms)} must match fields length {len(fields)}")
+        self.fields = fields
+        self.waveforms = waveforms
+        self.params = params
+        self.inductive = bool(inductive)
+        self.coordinates = _coordinates(fields[0])
+        if gauge not in (None, "poincare") or (gauge is not None and self.coordinates != "cartesian"):
+            raise ValueError("gauge must be None or 'poincare' (Cartesian fields only)")
+        if self.inductive and gauge is None and not all(hasattr(f, "A") for f in fields):
+            raise ValueError("Faraday's law needs a vector potential: pass fields with A (BiotSavart), "
+                             "gauge='poincare' for a field symmetric about the origin, or inductive=False")
+
+    def _eval_waveform(self, fn, t):
+        t_val = jnp.asarray(t, dtype=float)
+        return fn(t_val) if self.params is None else fn(t_val, self.params)
+
+    def weights(self, t=0.0):
+        if callable(self.waveforms):
+            return jnp.reshape(jnp.asarray(self._eval_waveform(self.waveforms, t), dtype=float), (len(self.fields),))
+        return jnp.stack([jnp.squeeze(jnp.asarray(self._eval_waveform(w, t), dtype=float)) for w in self.waveforms])
+
+    def dweights_dt(self, t=0.0):
+        return jacfwd(self.weights)(jnp.asarray(t, dtype=float))
+
+    @jit
+    def B(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def B_covariant(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B_covariant(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def B_contravariant(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B_contravariant(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def AbsB(self, points, t=0.0):
+        return jnp.sqrt(jnp.dot(self.B_covariant(points, t), self.B_contravariant(points, t)))
+
+    @jit
+    def A(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
+
+    @jit
+    def E_inductive(self, points, t=0.0):
+        if not self.inductive:
+            return jnp.zeros(3, dtype=jnp.asarray(points, dtype=float).dtype)
+        dws = self.dweights_dt(t)
+        return -sum(dws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
+
+    @jit
+    def dAbsB_by_dX(self, points, t=0.0):
+        return grad(lambda x: self.AbsB(x, t))(points)
+
+    @jit
+    def grad_B_covariant(self, points, t=0.0):
+        return jacfwd(lambda x: self.B_covariant(x, t))(points)
+
+    @jit
+    def curl_B(self, points, t=0.0):
+        g = self.grad_B_covariant(points, t)
+        return jnp.array([g[2, 1] - g[1, 2], g[0, 2] - g[2, 0], g[1, 0] - g[0, 1]]) / self.sqrtg(points)
+
+    @jit
+    def curl_b(self, points, t=0.0):
+        b_abs = self.AbsB(points, t)
+        return self.curl_B(points, t) / b_abs + jnp.cross(
+            self.B_covariant(points, t), self.dAbsB_by_dX(points, t)
+        ) / (b_abs**2 * self.sqrtg(points))
+
+    @jit
+    def kappa(self, points, t=0.0):
+        return -jnp.cross(self.B_contravariant(points, t), self.curl_b(points, t)) * self.sqrtg(points) / self.AbsB(points, t)
+
+    @jit
+    def gc_quantities(self, points, t=0.0):
+        if self.coordinates == "cartesian":
+            jacobian, value = jacfwd(lambda x: (self.B(x, t),) * 2, has_aux=True)(jnp.asarray(points))
+            return _gc_from_jacobian(value, jacobian)
+        return (
+            self.B_covariant(points, t),
+            self.B_contravariant(points, t),
+            self.AbsB(points, t),
+            self.dAbsB_by_dX(points, t),
+            self.curl_b(points, t),
+            self.kappa(points, t),
+            self.sqrtg(points),
+        )
+
+    @jit
+    def sqrtg(self, points):
+        return self.fields[0].sqrtg(points)
+
+    @jit
+    def to_xyz(self, points):
+        return self.fields[0].to_xyz(points)
+
+    def _tree_flatten(self):
+        return (self.fields, self.params), (self.waveforms, self.inductive, self.coordinates)
+
+    @classmethod
+    def _tree_unflatten(cls, aux_data, children):
+        obj = object.__new__(cls)
+        obj.fields, obj.params = children
+        obj.waveforms, obj.inductive, obj.coordinates = aux_data
+        return obj
+
+
+tree_util.register_pytree_node(TimeDependentField,
+                               TimeDependentField._tree_flatten,
+                               TimeDependentField._tree_unflatten)
+
+
 def _bspline_prefilter(n, periodic):
     """Matrix mapping n node values to cubic B-spline coefficients (periodic, or not-a-knot with 2 ghosts)."""
     if periodic:
