@@ -701,7 +701,10 @@ def test_asymmetric_vmec_cartesian_field_and_coordinate_derivatives(ntor):
         np.testing.assert_allclose(shifted.B(point), jax.jacfwd(shifted.to_xyz)(point) @ shifted.B_contravariant(point),
                                    rtol=2e-11, atol=2e-11)
         np.testing.assert_allclose(shifted.dAbsB_by_dX(point), jax.grad(shifted.AbsB)(point), rtol=1e-11, atol=1e-11)
-        np.testing.assert_allclose(shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point), rtol=1e-11, atol=1e-11)
+        grad, jac = shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point)
+        np.testing.assert_allclose(grad[:, 1:], jac[:, 1:], rtol=1e-11, atol=1e-11)
+        # d/ds of the sqrt(s) terms: near the axis its round-off grows as eps s^-3/2
+        np.testing.assert_allclose(grad[:, 0], jac[:, 0], rtol=1e-11, atol=1e-11 + 1e-16 * float(point[0])**-1.5)
 
 
 def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
