@@ -51,11 +51,9 @@ def _summary(path):
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".py":
         doc = ast.get_docstring(ast.parse(text)) or ""
-        lines = [line for line in text.splitlines() if line.startswith("#") and not line.startswith("#!")]
-        doc = doc or " ".join(line.lstrip("# ") for line in lines[:3])
     else:
         doc = " ".join(line.lstrip("# ") for line in text.splitlines() if line.startswith("#"))
-    return doc.split("\n\n")[0].replace("\n", " ").strip() or "No description."
+    return doc.split("\n\n")[0].replace("\n", " ").strip()
 
 
 def _write(path, text):
@@ -75,11 +73,11 @@ def _write_gallery(app):
         if not files:
             continue
         index.append(f"{folder}\n")
-        page = [f"# {title}\n\nFiles in [`examples/{folder}`]({GITHUB}examples/{folder}).\n"]
+        page = [f"# {title}\n\nFiles in [`examples/{folder}`]({GITHUB.replace('/blob/', '/tree/')}examples/{folder}).\n"]
         for path in files:
             rel = path.relative_to(ROOT).as_posix()
             language = {".py": "python", ".toml": "toml"}.get(path.suffix, "bash")
-            page.append(f"\n## `{path.name}`\n\n{_summary(path)} [Source]({GITHUB}{rel})\n\n"
+            page.append(f"\n## `{path.name}`\n\n{_summary(path) + ' ' if _summary(path) else ''}[Source]({GITHUB}{rel})\n\n"
                         f"```{{literalinclude}} ../../{rel}\n:language: {language}\n```\n")
         _write(folder_dir / f"{folder}.md", "".join(page))
     _write(folder_dir / "index.md", "".join(index) + "```\n")
