@@ -1132,6 +1132,26 @@ def test_boris_integrates_the_whole_requested_time_span():
     assert float(jnp.max(excursion)) <= 2.0 * rho * (1 + 1e-6)
 
 
+def test_boris_gyrates_at_the_cyclotron_frequency_in_the_sense_of_the_charge():
+    """Uniform B z, proton at v_perp x0: v(t) = v_perp (cos W t, -sin W t), x(t) = rho (sin W t, cos W t - 1) with
+    W = q B / m. Read at 7.3 gyro-periods, so that a wrong frequency (charge x2 or x0.5) or rotation sense (charge sign)
+    is off by order one. The Boris rotation angle per step is 2 arctan(W dt / 2), a phase lag of (W dt)^3 / 12 per step
+    (tan of half the angle is W dt / 2; Birdsall & Langdon, Plasma Physics via Computer Simulation, 1991, ch. 4): 3.8e-3 of v_perp after 1460 steps."""
+    from essos.dynamics import Particles, Tracing
+
+    mass, charge, v_perp = 1.6726e-27, 1.602e-19, 3.0e5
+    omega = charge / mass
+    steps, maxtime = 1460, 7.3 * 2 * np.pi / omega
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), mass=mass, charge=charge, initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.asarray([[v_perp, 0.0, 2.0e5]]))
+    end = Tracing(field=_UniformCartesianField((0.0, 0.0, 1.0), magnitude=1.0), particles=particles, model="FullOrbit_Boris",
+                  maxtime=maxtime, timestep=maxtime / steps, times_to_trace=2).trajectories[0, -1]
+    phase, lag = omega * maxtime, steps * (omega * maxtime / steps) ** 3 / 12
+    np.testing.assert_allclose(end[3:5], v_perp * np.array([np.cos(phase), -np.sin(phase)]), rtol=0, atol=1.5 * lag * v_perp)
+    rho = v_perp / omega
+    np.testing.assert_allclose(end[:2], rho * np.array([np.sin(phase), np.cos(phase) - 1]), rtol=0, atol=0.03 * rho)
+
+
 def test_boris_honours_stopping_criteria_with_an_event_mask():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
     ceiling = 0.5 * 2.0e5 * 100 * period
