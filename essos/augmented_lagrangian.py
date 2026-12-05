@@ -708,7 +708,7 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
     eta_tol=1.e-8,             #floor of the feasibility tolerance eta_k (eta_* of Nocedal-Wright Alg. 17.4)
     omega_tol=1.e-10,          #floor of the inner L-BFGS rtol/atol omega_k (omega_* of Alg. 17.4)
     bounds=None,               #(lower, upper) box for main params; None = unbounded
-    inner_maxiter=50,          #maximum iterations of each inner L-BFGS-B solve
+    inner_maxiter=50,          #maximum steps of each inner optimistix L-BFGS solve (box bounds by tanh reparametrization)
     history_size=10,           #L-BFGS memory of the inner solve
     **kargs,                   #Extra key arguments for loss
 ):
