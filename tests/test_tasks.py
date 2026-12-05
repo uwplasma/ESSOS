@@ -1,4 +1,5 @@
 """Tasks of one launch, in one process: each thread plays a task (its own layout and call counter)."""
+import os
 import threading
 import uuid
 
@@ -14,15 +15,12 @@ from essos.fields import BiotSavart
 
 
 class PerThread(threading.local):
+    me = None
+
     def __init__(self):
         self.state = {"call": 0, "alone": False}
-        self.me = None
-
-    def __getitem__(self, key):
-        return self.state[key]
-
-    def __setitem__(self, key, value):
-        self.state[key] = value
+    __getitem__ = lambda self, key: self.state[key]  # noqa: E731
+    __setitem__ = lambda self, key, value: self.state.__setitem__(key, value)  # noqa: E731
 
 
 @pytest.fixture
@@ -57,7 +55,7 @@ def test_layout_reads_the_launcher_and_nothing_in_a_batch_shell():
     assert tasks.layout({**srun, "SLURM_STEP_TASKS_PER_NODE": "3(x2)", "SLURM_NODEID": "0"})[3] == 3
     assert tasks.layout(mpirun) == (3, 4, 1, 2, "ns")
     assert tasks.layout({**srun, **mpirun})[4] == "ns"
-    assert tasks.layout({k: v for k, v in mpirun.items() if k != "PMIX_NAMESPACE"}) == (0, 1, 0, 1, None)  # unnamed  # mpirun inside an allocation sets both
+    assert tasks.layout({k: v for k, v in mpirun.items() if k != "PMIX_NAMESPACE"}) == (0, 1, 0, 1, None)  # unnamed launch
     assert tasks.layout({"SLURM_NTASKS": "4"}) == (0, 1, 0, 1, None)  # the batch shell of an allocation
     assert tasks.layout({**srun, "ESSOS_TASKS": "1"}) == (0, 1, 0, 1, None)
     assert tasks.rank() == 0
@@ -84,6 +82,13 @@ def test_digest_tells_apart_what_a_call_depends_on():
     assert before != tasks.digest(base)
     assert tasks.digest(lambda x: x + 1) != tasks.digest(lambda x: x + 2)
     assert tasks.digest(object()) != tasks.digest(object())  # an address: unequal, which only costs speed
+    assert tasks.digest((1, 12)) != tasks.digest((11, 2))
+    o = type("O", (), {"v": 1.0, "check": lambda self, t: t > self.v})
+    a, b = o(), o()
+    b.v = 2.0
+    assert tasks.digest(a.check) != tasks.digest(b.check)  # a bound method counts its object
+    assert tasks.digest([a, a]) != tasks.digest([a])
+    assert tasks.digest(lambda y: [v for v in y]) == tasks.digest(lambda y: [v for v in y])  # nested code, no address
 
 
 def test_a_call_inside_jit_or_an_unusable_directory_runs_alone(launch, monkeypatch, tmp_path):
@@ -122,6 +127,7 @@ def test_a_peer_that_never_comes_or_has_left_ends_the_coordination(launch, monke
 
     def leaves(rank):
         if rank == 1:
+            os.makedirs(tasks._folder(), exist_ok=True)
             tasks._leave(tasks._folder(), 1, 2)
             return None
         return tasks.meet(lambda: "x")
@@ -129,13 +135,19 @@ def test_a_peer_that_never_comes_or_has_left_ends_the_coordination(launch, monke
     assert launch(leaves)[0] is False
 
 
-def test_gather_gives_up_when_a_peer_leaves_without_its_slice(launch):
+@pytest.mark.filterwarnings("ignore:essos")
+@pytest.mark.parametrize("killed", [False, True])
+def test_gather_gives_up_when_a_peer_leaves_or_dies_without_its_slice(launch, monkeypatch, killed):
+    monkeypatch.setattr(tasks, "BEAT", 0.02)
+    beat = tasks._beat
+    monkeypatch.setattr(tasks, "_beat", lambda folder, me: beat(folder, me) if me == 0 else None)  # task 1 stops beating
+
     def call(rank):
-        if rank == 1:
-            assert tasks.meet(lambda: "same")
-            tasks._leave(tasks._folder(), 1, 2)  # exits before sending
-            return None
         assert tasks.meet(lambda: "same")
+        if rank == 1:
+            if not killed:  # a clean exit before sending; a killed task just goes silent
+                tasks._leave(tasks._folder(), 1, 2)
+            return None
         return tasks.gather({"x": np.arange(2)}, 4)
     assert launch(call)[0] is None
 
@@ -166,16 +178,37 @@ def test_tracing_splits_the_particles_between_tasks_and_matches_one_task(launch)
 
 
 def test_unbound_tasks_take_blocks_of_cores_that_keep_hyperthread_siblings_together(monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     assert tasks._sibling(10**6) == 10**6  # no such cpu: itself
     cpus = set(range(8))
     monkeypatch.setattr(tasks.os, "sched_getaffinity", lambda _: set(cpus), raising=False)
     monkeypatch.setattr(tasks.os, "sched_setaffinity", lambda _, new: cpus.clear() or cpus.update(new), raising=False)
     monkeypatch.setattr(tasks, "_sibling", lambda c: c % 4)  # cpu c and c + 4 share a core
     monkeypatch.setenv("SLURM_CPUS_ON_NODE", "8")
-    tasks.share_cores(1, 4)
+    tasks.share_node(1, 4)
     assert cpus == {1, 5}
-    tasks.share_cores(0, 2)  # already bound: fewer cores than the allocation
+    tasks.share_node(0, 2)  # already bound: fewer cores than the allocation
     assert cpus == {1, 5}
     cpus.update(range(8))
-    tasks.share_cores(0, 16)  # more tasks than cores: an empty block leaves the task as it is
+    tasks.share_node(0, 16)  # more tasks than cores: an empty block leaves the task as it is
     assert cpus == set(range(8))
+
+
+def test_a_task_bound_to_one_core_is_warned(monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setattr(tasks.os, "sched_getaffinity", lambda _: {3}, raising=False)
+    monkeypatch.setattr(tasks.os, "sched_setaffinity", lambda *_: None, raising=False)
+    monkeypatch.setattr(tasks.os, "cpu_count", lambda: 64)
+    with pytest.warns(UserWarning, match="--bind-to none"):
+        tasks.share_node(0, 4)
+
+
+@pytest.mark.parametrize("gpus, local, size, expected", [("0,1,2,3", 1, 4, ("1", None)), ("0,1,2,3", 1, 2, ("2,3", None)),
+                                                         ("0,1,2,3", 5, 8, ("1", "false")), ("2", 3, 4, ("2", "false"))])
+def test_tasks_that_see_all_gpus_of_a_node_take_their_own(monkeypatch, gpus, local, size, expected):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", gpus)
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_PREALLOCATE", raising=False)
+    monkeypatch.delenv("JAX_PLATFORMS", raising=False)
+    monkeypatch.delattr(tasks.os, "sched_setaffinity", raising=False)  # leave the cores of the test process alone
+    tasks.share_node(local, size)
+    assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE")) == expected

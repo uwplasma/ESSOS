@@ -118,7 +118,7 @@ def _tasks_line():
     if size == 1:
         return "one (not started by srun or mpirun, or ESSOS_TASKS=1)"
     return (f"task {rank} of {size}, {per_node} on this node; a Tracing call that all tasks make alike splits its particles "
-            f"between them, exchanged through files in {tasks._folder(create=False)} (ESSOS_TASK_DIR)")
+            f"between them, exchanged through files in {tasks._folder()} (ESSOS_TASK_DIR)")
 
 
 def self_test(device):
