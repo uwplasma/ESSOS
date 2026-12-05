@@ -19,9 +19,11 @@ $$
 m\dot v_\parallel = -\frac{B\,\mathbf B^*\cdot\mathbf F}{\mathbf B\cdot\mathbf B^*}.
 $$
 
-The drifts are grad-B, curvature and E x B in the field-aligned form of
-Cary and Brizard (2009), with $\mathbf B\cdot\mathbf B^* = B B^*_\parallel$
-as the phase-space Jacobian. In a VMEC field the same equations are written
+The drifts are grad-B, curvature and E x B. These are the equations of Cary
+and Brizard (2009) with the parallel streaming written as $v_\parallel\mathbf b$
+instead of $v_\parallel\mathbf B^*/B^*_\parallel$ and the curvature drift
+carried by $\mathbf F$; they agree to first order in the gyroradius, and
+$\mathbf B\cdot\mathbf B^* = B B^*_\parallel$ is the phase-space Jacobian. In a VMEC field the same equations are written
 with covariant and contravariant components and the Jacobian $\sqrt g$ of
 $(s, \theta, \phi)$.
 
