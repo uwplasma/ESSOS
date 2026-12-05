@@ -853,7 +853,8 @@ class Tracing():
     in m; v_par is in m/s.
 
     Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
-    ``rtol``, in the units of that component); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
+    ``rtol``, in the units of that component); each is a scalar or has one entry per state component (not for VMEC
+    guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
     """
@@ -1023,6 +1024,15 @@ class Tracing():
             self.ODE_term = ODETerm(field_line_rhs)
             self.args = self.field
         
+        if model in _ADAPTIVE_MODELS or model == 'GuidingCenterCollisionsMuAdaptative':
+            for name, tol in (("rtol", self.rtol), ("atol", self.atol)):
+                shape, state = np.shape(tol), self.initial_conditions.shape[-1]
+                if shape not in ((), (state,)):
+                    raise ValueError(f"{name} must be a scalar or have one entry per state component ({state} for "
+                                     f"{model}), got shape {shape}")
+                if shape and self._axis_regular:
+                    raise ValueError(f"{name}: VMEC guiding centers integrate in a chart that mixes s and theta, "
+                                     "so their tolerances must be scalars")
         if self.times_to_trace is None:
             self.times = jnp.linspace(0, self.maxtime, 100,endpoint=True)
         else:
@@ -1185,18 +1195,27 @@ class Tracing():
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
     def _adaptive_tolerances(self, flag=False):
-        """Use a fixed one-radian scale for periodic angles, independent of winding."""
+        """Use a fixed one-radian scale for periodic angles, independent of winding.
+
+        A tolerance with one entry per state component gets one more, the largest, for the failure flag.
+        """
+        n = self.initial_conditions.shape[-1]
         if self._axis_regular:
-            size = self.initial_conditions.shape[-1] + 1 + int(flag)
+            size = n + 1 + int(flag)
             angles = (2, size - 1 - int(flag))  # phi and Theta, before any failure flag
         elif self.model == 'FieldLineToroidal' or (isinstance(self.field, Vmec)
                 and self.model in ('FieldLineAdaptative', 'FieldLineArclength')):
-            size, angles = self.initial_conditions.shape[-1] + int(flag), (1, 2)
-        else:
+            size, angles = n + int(flag), (1, 2)
+        elif jnp.ndim(self.rtol) == jnp.ndim(self.atol) == 0:
             return self.rtol, self.atol
-        rtol = jnp.broadcast_to(jnp.asarray(self.rtol, dtype=float), (size,))
-        atol = jnp.broadcast_to(jnp.asarray(self.atol, dtype=float), (size,))
-        indices = jnp.asarray(angles)
+        else:
+            size, angles = n + int(flag), ()
+
+        def per_state(tol):
+            tol = jnp.asarray(tol, dtype=float)
+            return jnp.broadcast_to(tol, (size,)) if tol.ndim == 0 else jnp.append(tol, jnp.full(int(flag), tol.max()))
+        rtol, atol = per_state(self.rtol), per_state(self.atol)
+        indices = jnp.asarray(angles, dtype=int)
         # atol + rtol * (1 rad) also supports purely relative user tolerances.
         atol = atol.at[indices].add(rtol[indices])
         if flag:
