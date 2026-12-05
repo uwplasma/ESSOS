@@ -333,6 +333,23 @@ ANCHORS = {
 }
 
 
+def simple_on_surface(simple_x, wout, s, n, tmax, cores):
+    """SIMPLE with its own random births on the surface ``s`` (``startmode = 1``)."""
+    with tempfile.TemporaryDirectory(prefix="simple_") as tmp:
+        tmp = Path(tmp)
+        (tmp / "wout.nc").symlink_to(Path(wout).resolve())
+        (tmp / "simple.in").write_text(
+            "&config\n"
+            f"trace_time = {tmax:.6e}\nntestpart = {n}\nnetcdffile = 'wout.nc'\nsbeg = {s}\n"
+            "startmode = 1\ncontr_pp = -1d10\ndeterministic = .True.\n/\n")
+        start = time.perf_counter()
+        subprocess.run([str(Path(simple_x).resolve()), "simple.in"], cwd=tmp, check=True,
+                       env=dict(os.environ, OMP_NUM_THREADS=str(cores)), capture_output=True)
+        run = time.perf_counter() - start
+        codes = np.loadtxt(tmp / "orbit_exit_code.dat")
+    return dict(lost=int((codes[:, 1].astype(int) == 1).sum()), run_s=run, cores=cores)
+
+
 def anchors(args):
     import jax
     from booz_xform_jax import Booz_xform
@@ -353,23 +370,41 @@ def anchors(args):
         with Dataset(wout) as ds:
             field = BoozerField.from_booz_xform(booz, dpsi_ds=float(ds["phi"][-1]) / (2 * np.pi))
         births = np.asarray(sample_births(field, n, jax.random.key(0), s=s))
-        kw = dict(speed=speed, mass=c.ALPHA_PARTICLE_MASS, charge=c.ALPHA_PARTICLE_CHARGE, n_save=N_TIMES,
-                  progress=False)
-        trace_boozer(field, *births[:8].T, tmax=tmax / 1000, **kw)  # compile
-        start = time.perf_counter()
-        res = trace_boozer(field, *births.T, tmax=tmax, **kw)
-        run = time.perf_counter() - start
-        lost = int(res.lost.sum())
-        f = lost / n
-        row = dict(wout=Path(wout).name, s=s, particles=n, tmax=tmax, lost=lost, sigma=float(np.sqrt(f * (1 - f) / n)),
-                   failed=int(res.failed.sum()), published=published, source=source, run_s=run,
-                   energy_loss_fraction=res.energy_loss_fraction(),
-                   objective=float(alpha_loss_objective(res.loss_times, tmax=tmax)),
-                   device=str(jax.devices()[0].device_kind), devices=jax.device_count(), host=_host(None))
-        print(f"{label:14s} lost {lost}/{n} = {100 * f:.2f} +- {100 * row['sigma']:.2f}% "
-              f"(published {published})  run {run:.0f} s on {jax.device_count()} x {row['device']}", flush=True)
+        rows = {}
+        if not args.no_essos:
+            kw = dict(speed=speed, mass=c.ALPHA_PARTICLE_MASS, charge=c.ALPHA_PARTICLE_CHARGE, n_save=N_TIMES,
+                      progress=False)
+            trace_boozer(field, *births[:8].T, tmax=tmax / 1000, **kw)  # compile
+            start = time.perf_counter()
+            res = trace_boozer(field, *births.T, tmax=tmax, **kw)
+            run = time.perf_counter() - start
+            lost = int(res.lost.sum())
+            f = lost / n
+            row = dict(wout=Path(wout).name, s=s, particles=n, tmax=tmax, lost=lost, sigma=float(np.sqrt(f * (1 - f) / n)),
+                       failed=int(res.failed.sum()), published=published, source=source, run_s=run,
+                       energy_loss_fraction=res.energy_loss_fraction(),
+                       objective=float(alpha_loss_objective(res.loss_times, tmax=tmax)),
+                       device=str(jax.devices()[0].device_kind), devices=jax.device_count(), host=_host(None))
+            rows["ESSOS"] = row
+        consts = (c.ALPHA_PARTICLE_MASS, c.ALPHA_PARTICLE_CHARGE, 3.5e6 * c.ONE_EV)
+        with tempfile.TemporaryDirectory() as tmp:
+            for code, python in (("firm3d", args.firm3d_python), ("simsopt", args.simsopt_python)):
+                if python:
+                    np.savez(Path(tmp) / "in.npz", births=births, speed=speed, tmax=tmax, consts=consts,
+                             cores=args.cores, wout=str(wout), code=code)
+                    subprocess.run([python, __file__, "_firm3d", tmp], check=True)
+                    out = np.load(Path(tmp) / "out.npz")
+                    rows[code.upper()] = dict(lost=int(np.isfinite(out["t_loss"]).sum()), run_s=float(out["run"]),
+                                              cores=args.cores)
+        if args.simple:  # its own births on the same surface, as in its documentation
+            rows["SIMPLE"] = simple_on_surface(args.simple, wout, s, n, tmax, args.cores)
+        for code, r in rows.items():
+            k = r["lost"] / n
+            r.update(particles=n, sigma=float(np.sqrt(k * (1 - k) / n)))
+            print(f"{label:14s} {code:8s} lost {r['lost']}/{n} = {100 * k:.2f} +- {100 * r['sigma']:.2f}% "
+                  f"(published {published})  run {r['run_s']:.0f} s", flush=True)
         data = json.loads(RECORD.read_text()) if RECORD.exists() else {}
-        data.setdefault("anchors", {})[label] = row
+        data.setdefault("anchors", {}).setdefault(label, {}).update(rows)
         RECORD.write_text(json.dumps(data, indent=1) + "\n")
 
 
@@ -474,7 +509,7 @@ def _firm3d_worker(tmp):
     d = np.load(Path(tmp) / "in.npz")
     WOUT = Path(str(d["wout"]))
     t_loss, run, energy, _ = run_boozer_code(
-        "firm3d", d["births"], float(d["speed"]),
+        str(d["code"]) if "code" in d else "firm3d", d["births"], float(d["speed"]),
         float(d["tmax"]), tuple(float(x) for x in d["consts"]), int(d["cores"]))
     np.savez(Path(tmp) / "out.npz", t_loss=t_loss, run=run, energy=energy)
 
@@ -498,6 +533,11 @@ def main():
     a = sub.add_parser("anchors")
     a.add_argument("--cases", help="comma-separated subset of " + ",".join(ANCHORS))
     a.add_argument("--particles", type=int, help="override the published marker count")
+    a.add_argument("--simple", help="path to SIMPLE's simple.x")
+    a.add_argument("--firm3d-python", help="Python interpreter with firm3d installed")
+    a.add_argument("--simsopt-python", help="Python interpreter with simsopt installed")
+    a.add_argument("--cores", type=int, default=8, help="CPU cores of SIMPLE, FIRM3D and SIMSOPT")
+    a.add_argument("--no-essos", action="store_true", help="run only the other codes given")
     args = ap.parse_args()
     {"alphas": alphas, "anchors": anchors, "figure": lambda _: figure()}[args.command](args)
 

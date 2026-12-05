@@ -1253,3 +1253,29 @@ def test_helical_momentum_is_exact_for_one_helicity_and_broken_linearly_by_a_sec
             assert drifts[0].max() < 1e-9 and drift(p_zeta).min() > 1e-2
     exponent = np.log(drifts[2] / drifts[1]) / np.log(4.0)
     assert np.all((exponent > 0.9) & (exponent < 1.1)), exponent
+
+
+@pytest.mark.slow
+def test_aries_cs_alpha_losses_match_vmex():
+    """1000 collisionless 3.5 MeV alphas from s = 0.25 of the ARIES-CS wout over 10 ms: VMEX loses 13.6 +- 1.1%.
+
+    Births follow sqrt(g) on the surface (``sample_births``); the bound is three standard errors of the difference
+    of two binomial samples. About 2 min on 8 CPU cores, 20 s on one A4000.
+    """
+    pytest.importorskip("booz_xform_jax")
+    from pathlib import Path
+    from booz_xform_jax import Booz_xform
+    from netCDF4 import Dataset
+    from essos.dynamics import sample_births
+
+    wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_n3are_R7.75B5.7.nc"
+    booz = Booz_xform(verbose=0, mboz=32, nboz=32)
+    booz.read_wout(str(wout), flux=False)
+    with Dataset(wout) as d:
+        field = BoozerField.from_booz_xform(booz, dpsi_ds=float(d["phi"][-1]) / (2 * np.pi))
+    n, speed = 1000, np.sqrt(2 * 3.5e6 * ELEMENTARY_CHARGE / M)
+    births = np.asarray(sample_births(field, n, jax.random.key(0), s=0.25))
+    result = trace_boozer(field, *births.T, speed=speed, mass=M, charge=Q, tmax=1e-2, progress=False)
+    sigma = np.hypot(np.sqrt(0.136 * 0.864 / n), 0.011)
+    assert abs(result.lost.mean() - 0.136) < 3 * sigma
+    assert 0 < result.energy_loss_fraction() <= result.lost.mean()
