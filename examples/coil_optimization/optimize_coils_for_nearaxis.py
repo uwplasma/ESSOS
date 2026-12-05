@@ -12,7 +12,7 @@ from jax import vmap, jit
 #  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 from essos.losses import custom_loss
-from essos.objective_functions import coil_separation, loss_linkingnumber
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_linkingnumber
 
 
 """ Creating starting coils and surface """
@@ -48,6 +48,7 @@ LENGTH_WEIGHT = 1.; LENGTH_TARGET = 4.
 CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 6.
 B_DIFFERENCE_WEIGHT = 1.
 GRADB_DIFFERENCE_WEIGHT = 1.
+MIN_COIL_DISTANCE = 0.1; SEPARATION_WEIGHT = 1.e4  # m
 
 
 
@@ -82,14 +83,18 @@ def loss_length(field,length_target=LENGTH_TARGET):
 def loss_curvature(field,curvature_target=CURVATURE_TARGET):
     return jnp.mean(jnp.maximum(0, field.coils.curvature - curvature_target))
 
+def loss_separation(field):
+    return loss_coil_separation(field.coils, MIN_COIL_DISTANCE)
+
 
 """ Defining custom losses """
 L_B_difference = custom_loss(loss_B_difference_coils_near_axis, "field", field_nearaxis=field_nearaxis_initial)
 L_gradB_difference = custom_loss(loss_gradB_difference_coils_near_axis, "field", field_nearaxis=field_nearaxis_initial)
 L_length = custom_loss(loss_length, "field")
 L_curvature = custom_loss(loss_curvature, "field")
+L_separation = custom_loss(loss_separation, "field")
 """ Defining total loss + setting dependencies """
-L_total = B_DIFFERENCE_WEIGHT*L_B_difference + GRADB_DIFFERENCE_WEIGHT*L_gradB_difference + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature
+L_total = B_DIFFERENCE_WEIGHT*L_B_difference + GRADB_DIFFERENCE_WEIGHT*L_gradB_difference + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature + SEPARATION_WEIGHT*L_separation
 
 
 L_total.dependencies = {"field": init_field, "field_nearaxis": field_nearaxis_initial}
@@ -105,7 +110,7 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
-print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (target {MIN_COIL_DISTANCE} m)")
 print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 
