@@ -167,9 +167,10 @@ lost, including those stopped by another of the `stopping_criteria`
 (`stopped` and `event_mask` tell them apart). An orbit with a non-finite state
 or a solver failure is `failed`, with its time in `failure_times` (`inf`
 otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
-`NaN` unless it crossed the boundary before failing. It is neither lost nor
-confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
-resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+`NaN`. It is neither lost nor confined: as in SIMPLE, the loss fraction at each
+time is taken over the orbits resolved at that time, and
+`total_particles_unresolved` counts the failed orbits. An orbit that crossed the
+boundary before failing is lost, at the crossing time, and not `failed`.
 
 ## Tracing to the wall
 
@@ -309,7 +310,7 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
   and read the per-line mask from `tracing.boundary_hits`.
 - **Step budget and tolerances.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
   so a trace that cannot finish returns instead of running unbounded; an adaptive orbit that reaches it is `failed`.
-  Adaptive models default to `rtol=1e-8` and `atol=rtol`; fixed-step models to `timestep=1e-8`.
+  Adaptive models default to `rtol=1e-8` and `atol=rtol`, each a scalar or one value per state component (scalars for VMEC guiding centres); fixed-step models to `timestep=1e-8`.
 - **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
