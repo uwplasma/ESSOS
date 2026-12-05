@@ -342,6 +342,32 @@ pip install git+https://github.com/uwplasma/pyQSC_JAX.git
 Everything else works without it; the near-axis entry points raise with this
 command if it is missing.
 
+## Command line
+
+`essos case.toml` runs a case file without writing Python. Thirty-two 3.52 MeV
+alphas born on the `s = 0.5` surface of a VMEC equilibrium, traced for 0.1 ms
+and lost when they cross its boundary:
+
+```toml
+[field]
+wout = "wout.nc"
+
+[trace]
+particles = 32
+time_s = 1e-4
+```
+
+An empty `[optimize]` table instead fits coils to that boundary, with sizes and
+penalty thresholds derived from it; with both tables the particles are traced in
+the fitted coils. Other tables set a collisional background (`[[species]]`) and
+the outputs (`[output]`). Units are in the key names, every key has a default
+and `essos --help` lists them all. Each run writes a JSON summary, the
+trajectories or coils, and PNG figures; `[output] vtk = true` adds ParaView
+files. The examples in
+[`examples/input_files`](examples/input_files) cover a coil fit, alpha losses,
+a Poincare section, slowing down and full orbits; the
+[command line page](docs/command_line.rst) explains the defaults.
+
 ## Examples
 
 | Folder | Contents |
