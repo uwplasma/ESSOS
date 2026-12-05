@@ -91,7 +91,10 @@ def _neutral_nu_D(ma, species_b, v, points, species: BackgroundSpecies):
     energy loss d<v^2>/dt = -2 m_a m_b / (m_a + m_b)^2 nu_mt v^2 fixes nu_s; a Maxwellian at the gas temperature
     being stationary fixes nu_par = 2 nu_s T_b / (m_a v^2); and the momentum loss d<v>/dt = -m_b / (m_a + m_b)
     nu_mt v, exact for constant nu_mt at any T_b, fixes nu_D = (m_b / (m_a + m_b))^2 nu_mt + nu_par. The names
-    are those of the operator's terms (deflection, slowing down, parallel diffusion), not of collision types."""
+    are those of the operator's terms (deflection, slowing down, parallel diffusion), not of collision types.
+    The momentum-loss match is exact only for a velocity-independent nu_mt (Maxwell molecules; the Langevin ion
+    rate). For the tabulated electron rate nu_par / nu_D is of order m_e / M, so the residual is negligible; for
+    Ar+ it is part of the documented +2-3.5% mobility offset."""
     mb = species.mass[species_b]
     return (mb / (ma + mb)) ** 2 * _neutral_nu_mt(ma, species_b, v, points, species) + _neutral_nu_par(
         ma, species_b, v, points, species
