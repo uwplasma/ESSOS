@@ -251,5 +251,19 @@ def test_alm_lbfgs_supports_infinite_and_fixed_bounds(bounds, start, target):
     assert bool(jnp.allclose(params[0], target, rtol=1e-3, atol=1e-3))
 
 
+
+def test_alm_lbfgs_reports_whether_the_inner_solve_converged():
+    # Rosenbrock with a slack equality constraint: one inner L-BFGS step cannot reach omega, fifty can.
+    rosenbrock = lambda x: jnp.sqrt((1 - x[0]) ** 2 + 100 * (x[1] - x[0] ** 2) ** 2)
+    constraint = eq(lambda x: x[0] - x[0])
+    for inner_maxiter, converged in ((1, False), (200, True)):
+        x = jnp.array([-1.2, 1.0])
+        params = x, constraint.init(x)
+        solver = ALM_model_lbfgs(constraint, loss=rosenbrock, inner_maxiter=inner_maxiter, omega_tol=1e-6)
+        state, gradient, info = solver.init(params)
+        params, state, gradient, info = solver.update(params, state, gradient, info)
+        assert bool(info[3]["converged"]) is converged
+        assert 1 <= int(info[3]["steps"]) <= inner_maxiter
+
 if __name__ == "__main__":
     pytest.main([__file__])
