@@ -1,7 +1,6 @@
 import os
 import jax
 jax.config.update("jax_enable_x64", True)
-from jax import vmap
 from essos.coils import Curves
 import jax.numpy as jnp
 import numpy as np
@@ -9,8 +8,7 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
-from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
-from essos.plot import fix_matplotlib_3d
+from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B"):
     """Evaluate a single-point field method on an array of points.
@@ -130,6 +128,34 @@ def _cartesian_gc_quantities(field, points):
     return _gc_from_jacobian(value, jacobian)
 
 
+def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
+    """Biot-Savart field at one point, summed ``chunk`` coils at a time.
+
+    By default all coils at once on accelerators and 8 at a time on CPU, where smaller temporaries are faster.
+    The current-weighted sum is a contraction on CPU, 2-3x faster there under jacfwd, and a broadcast product on GPU.
+    Each scan step is checkpointed, so only chunk x quadrature temporaries are live, also in reverse mode.
+    The last chunk is filled with zero-current copies of the last coil.
+    """
+    cpu = jax.default_backend() == "cpu"
+    chunk = min(chunk or (8 if cpu else gamma.shape[0]), gamma.shape[0])
+    pad = -gamma.shape[0] % chunk
+    fill = lambda a, v: jnp.concatenate([a, jnp.repeat(v, pad, axis=0)]).reshape(-1, chunk, *a.shape[1:])
+    xs = (fill(gamma, gamma[-1:]), fill(gamma_dash, gamma_dash[-1:]), fill(currents, jnp.zeros(1, currents.dtype)))
+    x = jnp.asarray(points)
+
+    def step(B, c):
+        g, gd, i = c
+        dif = (x - g).T
+        dB = jnp.cross(gd.T, dif, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif, axis=0)**3
+        return B + (jnp.einsum("i,bai->b", i, dB) if cpu else jnp.sum(dB * i, axis=(1, 2))), None
+
+    # The carry starts from the first chunk, not from zeros: inside a user's shard_map a zero carry is
+    # unvarying over the mesh axes while the chunk sum varies, and scan rejects the type change.
+    B = step(0.0, [a[0] for a in xs])[0]
+    B = lax.scan(jax.checkpoint(step), B, [a[1:] for a in xs])[0] if len(xs[0]) > 1 else B
+    return 1e-7 * B / gamma.shape[1]
+
+
 class BiotSavart(MagneticField):
     def __init__(self, coils):
         self.coils = coils
@@ -162,10 +188,7 @@ class BiotSavart(MagneticField):
 
     @jit
     def B(self, points):
-        dif_R = (jnp.array(points) - self.coils.gamma).T
-        dB = jnp.cross(self.coils.gamma_dash.T, dif_R, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif_R, axis=0)**3
-        dB_sum = jnp.einsum("i,bai", self.coils.currents*1e-7, dB, optimize="greedy")
-        return jnp.mean(dB_sum, axis=0)
+        return _biot_savart(points, self.coils.gamma, self.coils.gamma_dash, self.coils.currents)
 
     @jit
     def A(self, points):
@@ -312,10 +335,7 @@ class BiotSavart_from_gamma(MagneticField):
     
     @partial(jit, static_argnames=['self'])
     def B(self, points):
-        dif_R = (jnp.array(points) - self.gamma).T
-        dB = jnp.cross(self.gamma_dash.T, dif_R, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif_R, axis=0)**3
-        dB_sum = jnp.einsum("i,bai", self.currents*1e-7, dB, optimize="greedy")
-        return jnp.mean(dB_sum, axis=0)
+        return _biot_savart(points, self.gamma, self.gamma_dash, self.currents)
     
     @partial(jit, static_argnames=['self'])
     def to_xyz(self, points):

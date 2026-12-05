@@ -546,12 +546,23 @@ def _static_scale(value):
     return float(value)
 
 
+def _concrete_scale(scale):
+    """A scale computed from an array, as a float, and not differentiated: it normalizes the dofs and is metadata of the
+    pytrees, which must compare with ==. A tracer there (a scale computed inside jit, even from concrete values) breaks
+    the cache of every jitted function that takes the object, so it is computed eagerly; if the array itself is traced
+    by jit, 1.0 stands in (the normalization is then off, the physics is not)."""
+    try:
+        return float(scale)
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return 1.0
+
+
 def _initialize_currents_scale(currents, currents_scale):
     """Return a fixed current scale for normalized current dofs."""
-    currents = jnp.atleast_1d(jnp.asarray(currents))
     if currents_scale is None:
-        scale = jnp.mean(jnp.abs(currents))
-        return jnp.where(scale > 0, scale, 1.0)  # all-zero currents: dofs_currents = 0, not 0/0
+        with jax.ensure_compile_time_eval():
+            scale = jnp.mean(jnp.abs(jnp.atleast_1d(jax.lax.stop_gradient(jnp.asarray(currents)))))
+            return _concrete_scale(jnp.where(scale > 0, scale, 1.0))  # all-zero currents: dofs_currents = 0, not 0/0
     return currents_scale
 
 def _normalize_base_currents(currents, curves):
@@ -581,7 +592,8 @@ def _currents_as_array(currents):
 def _initialize_scale_fixed(gamma, scale_fixed):
     """Return a fixed geometry scale for normalized gamma dofs."""
     if scale_fixed is None:
-        return jnp.maximum(jnp.max(jnp.abs(gamma)), 1.0)
+        with jax.ensure_compile_time_eval():
+            return _concrete_scale(jnp.maximum(jnp.max(jnp.abs(jax.lax.stop_gradient(gamma))), 1.0))
     return scale_fixed
 
 
@@ -609,9 +621,10 @@ class Coils:
                 If ``None``, it is computed once from ``currents`` and then kept fixed.
         """
 
-        currents_array = _currents_as_array(currents)
-        if currents_array is not None:
-            currents_scale = _initialize_currents_scale(currents_array, currents_scale)
+        with jax.ensure_compile_time_eval():  # concrete currents give a concrete scale inside jit
+            currents_array = _currents_as_array(currents)
+            if currents_array is not None:
+                currents_scale = _initialize_currents_scale(currents_array, currents_scale)
         self._initialize_state(curves, currents, currents_scale)
 
     def _initialize_state(self, curves, currents_raw, currents_scale):
@@ -1717,19 +1730,6 @@ class DiscretizedCoils:
         base_gamma = Curves(coils.curves._dofs, coils.n_segments, nfp=1, stellsym=False).gamma
         currents = coils.dofs_currents_raw
         return cls(base_gamma, currents, nfp=coils.nfp, stellsym=coils.stellsym)
-    
-    def to_Coils(self, order: int = None) -> Coils:
-        """Convert to standard Coils object
-        
-        Args:
-            order: Fourier order for fitted curves (default: n_segments // 2 - 1)
-        """
-        if order is None:
-            order = (self.n_segments // 2) - 1
-        
-        dofs, _ = fit_dofs_from_coils(self._gamma, order, self.n_segments)
-        curves = Curves(dofs, self.n_segments, nfp=self.nfp, stellsym=self.stellsym)
-        return Coils(curves, self.dofs_currents_raw)
     
     def _tree_flatten(self):
         children = (self.dofs_gamma, self.dofs_currents)

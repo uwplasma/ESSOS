@@ -4,7 +4,7 @@ import pytest
 import numpy as np
 from pathlib import Path
 from essos.coils import Coils, Curves
-from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS
+from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS, _biot_savart
 import jax
 import jax.numpy as jnp
 from jax import random, vmap
@@ -19,6 +19,40 @@ class MockCoils:
         self.gamma_dash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.gamma_dashdash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.dofs_curves = random.uniform(random.PRNGKey(0), (3, 3, 3))
+
+def test_biot_savart_coil_chunks_match_direct_sum():
+    coils = MockCoils()  # 3 coils: chunks of 2 pad, 3 fit in one step, 8 shrink to 3, None is the backend default
+    point = jnp.array([0.3, -0.2, 0.5])
+    dif = point - coils.gamma
+    direct = 1e-7 * jnp.mean(jnp.einsum("i,iqk->qk", coils.currents, jnp.cross(coils.gamma_dash, dif)
+                                        / jnp.linalg.norm(dif, axis=-1, keepdims=True)**3), axis=0)
+    for chunk in (2, 3, 8, None):
+        assert jnp.allclose(_biot_savart(point, coils.gamma, coils.gamma_dash, coils.currents, chunk), direct, rtol=1e-12)
+
+def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
+    # Reverse mode runs through the checkpointed scan: chunks of 2 pad the last step, chunk 3 is a single step.
+    coils = MockCoils()
+    point = jnp.array([0.3, -0.2, 0.5])
+    def loss(gamma, gamma_dash, currents, chunk):
+        return jnp.sum(_biot_savart(point, gamma, gamma_dash, currents, chunk)**2)
+    args = (coils.gamma, coils.gamma_dash, coils.currents)
+    reference = jax.grad(loss, argnums=(0, 1, 2))(*args, 3)
+    for chunk in (1, 2):
+        for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
+            assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
+
+def test_biot_savart_coil_chunks_run_inside_shard_map():
+    # A user's shard_map over points: the chunk sum varies over the mesh axis, so the scan carry must too.
+    try:
+        from jax import shard_map
+    except ImportError:  # JAX < 0.7
+        from jax.experimental.shard_map import shard_map
+    from jax.sharding import Mesh, PartitionSpec as P
+    coils, mesh = MockCoils(), Mesh(np.asarray(jax.devices()), ("d",))
+    points = random.uniform(random.PRNGKey(1), (2 * len(jax.devices()), 3)) + 2.0
+    field = jax.vmap(lambda p: _biot_savart(p, coils.gamma, coils.gamma_dash, coils.currents, 2))
+    sharded = shard_map(field, mesh=mesh, in_specs=P("d"), out_specs=P("d"))
+    np.testing.assert_allclose(jax.jit(sharded)(points), field(points), rtol=1e-13)
 
 def test_biot_savart_initialization():
     coils = MockCoils()
@@ -680,7 +714,13 @@ def test_asymmetric_vmec_cartesian_field_and_coordinate_derivatives(ntor):
         np.testing.assert_allclose(shifted.B(point), jax.jacfwd(shifted.to_xyz)(point) @ shifted.B_contravariant(point),
                                    rtol=2e-11, atol=2e-11)
         np.testing.assert_allclose(shifted.dAbsB_by_dX(point), jax.grad(shifted.AbsB)(point), rtol=1e-11, atol=1e-11)
-        np.testing.assert_allclose(shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point), rtol=1e-11, atol=1e-11)
+        grad, jac = shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point)
+        # d_s B_s is zero here and enters neither curl B nor grad |B| (B^s = 0); near the axis both paths return
+        # round-off of terms that grow as s^-3/2 (2e-5 at s = 1e-8). Every other entry keeps 1e-11.
+        exact = np.ones((3, 3), bool)
+        exact[0, 0] = False
+        np.testing.assert_allclose(grad[exact], jac[exact], rtol=1e-11, atol=1e-11)
+        np.testing.assert_allclose(grad[0, 0], jac[0, 0], rtol=0, atol=1e-11 + 1e-16 * float(point[0])**-1.5)
 
 
 def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
@@ -987,3 +1027,65 @@ def test_combined_field_fused_gc_quantities_match_generic_path():
         assert jnp.allclose(a, b, rtol=1e-9, atol=1e-12)
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(combined.gc_quantities(x), generic))
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(ext.gc_quantities(x), MagneticField.gc_quantities(ext, x)))
+
+
+# Circular loop of radius R and current I (Jackson, Classical Electrodynamics, 3rd ed., sec. 5.5; Smythe 1950, sec. 7.10).
+RADIUS, CURRENT, N = 1.3, 2.5e5, 64
+MU0 = 4e-7 * np.pi
+
+
+def _sampled_circle(n=N):
+    t = jnp.arange(n) / n
+    return jnp.stack([RADIUS * jnp.cos(2 * jnp.pi * t), RADIUS * jnp.sin(2 * jnp.pi * t), 0 * t], 1)[None]
+
+
+def test_discretized_circle_has_the_exact_central_difference_length_curvature_and_axis_field():
+    """Central differences of a circle sampled at N points, step h = 2 pi / N, are exact in closed form:
+    |gamma'| = R N sin(h), |gamma''| = 4 R N^2 sin^2(h/2), so the length is R N sin(h) and the curvature
+    1 / (R cos^2(h/2)). The Biot-Savart sum on the axis then equals the loop field mu0 I R^2 / (2 (R^2+z^2)^(3/2))
+    (Jackson eq. 5.40 limit) times N sin(h) / (2 pi). All three hold to rounding (1e-13 relative)."""
+    from essos.coils import DiscretizedCoils
+    coils = DiscretizedCoils(_sampled_circle(), jnp.array([CURRENT]))
+    h = 2 * np.pi / N
+    np.testing.assert_allclose(coils.length[0], RADIUS * N * np.sin(h), rtol=1e-13)
+    np.testing.assert_allclose(coils.curvature[0], 1 / (RADIUS * np.cos(h / 2) ** 2), rtol=1e-13)
+    field = BiotSavart(coils)
+    for z in (0.0, 0.4):
+        on_axis = MU0 * CURRENT * RADIUS**2 / (2 * (RADIUS**2 + z**2) ** 1.5)
+        np.testing.assert_allclose(field.B(jnp.array([0.0, 0.0, z])), [0.0, 0.0, on_axis * N * np.sin(h) / (2 * np.pi)],
+                                   rtol=1e-13, atol=1e-13 * on_axis)
+
+
+def test_fourier_circle_field_off_the_axis_matches_the_elliptic_integral_form():
+    """B_z and B_rho of a circular loop (Smythe 1950 section 7.10; Jackson eq. 5.37) with
+    m = 4 R rho / ((R + rho)^2 + z^2). The coil quadrature is the periodic trapezoidal rule on an analytic
+    integrand, which converges geometrically at a rate set by the distance to the filament (Trefethen and
+    Weideman, SIAM Review 56, 2014, Theorem 3.2); at N = 64 and a distance of at least 0.3 R the bound is below
+    1e-10, the tolerance. The length 2 pi R and curvature 1/R are exact for the Fourier circle."""
+    from scipy.special import ellipe, ellipk
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(RADIUS).at[0, 1, 1].set(RADIUS)  # x = R cos, y = R sin
+    coils = Coils(Curves(dofs, n_segments=N, nfp=1, stellsym=False), jnp.array([CURRENT]))
+    np.testing.assert_allclose(coils.length, 2 * np.pi * RADIUS, rtol=1e-13)
+    np.testing.assert_allclose(coils.curvature, 1 / RADIUS, rtol=1e-12)
+    field, phi = BiotSavart(coils), 0.37
+    for rho, z in ((0.5, 0.3), (0.9, -0.2), (2.0, 0.7)):
+        a, d = np.hypot(RADIUS + rho, z), (RADIUS - rho) ** 2 + z**2
+        m = 4 * RADIUS * rho / a**2
+        Bz = MU0 * CURRENT / (2 * np.pi * a) * (ellipk(m) + (RADIUS**2 - rho**2 - z**2) / d * ellipe(m))
+        Brho = MU0 * CURRENT * z / (2 * np.pi * rho * a) * (-ellipk(m) + (RADIUS**2 + rho**2 + z**2) / d * ellipe(m))
+        expected = np.array([Brho * np.cos(phi), Brho * np.sin(phi), Bz])
+        B = field.B(jnp.array([rho * np.cos(phi), rho * np.sin(phi), z]))
+        np.testing.assert_allclose(B, expected, rtol=0, atol=1e-10 * np.abs(expected).max())
+
+
+def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
+    """The discrete Fourier transform of N equally spaced samples of R (cos, sin) is exact: the cos1 dof of x and
+    the sin1 dof of y equal R and every other dof is zero, to rounding (1e-14 R), on both the arclength resampling
+    path (equal chords, so the samples are kept) and the index path."""
+    from essos.coils import fit_dofs_from_coils
+    expected = np.zeros((1, 3, 5))
+    expected[0, 0, 2] = expected[0, 1, 1] = RADIUS
+    for uniform in (False, True):
+        dofs, resampled = fit_dofs_from_coils(_sampled_circle(), 2, N, assume_uniform=uniform)
+        np.testing.assert_allclose(dofs, expected, atol=1e-14 * RADIUS)
+        np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)

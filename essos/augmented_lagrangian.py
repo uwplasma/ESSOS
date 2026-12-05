@@ -2,7 +2,6 @@
 """ALM (Augmented Lagrangian Method) using JAX and optimizers from OPTAX/OPTIMISTIX inspired by mdmm_jax github repository"""
 
 from typing import Any, Callable, NamedTuple
-import os
 import jax
 from jax import jit
 import jax.numpy as jnp
@@ -221,102 +220,6 @@ class SelectiveConstraint:
             return self.constraint.loss(params, *args, **kwargs, **self.kwargs)
         args = self._get_filtered_args()
         return self.constraint.loss(params, *args, **self.kwargs)
-
-
-class ScaledConstraint:
-    """Wraps a constraint with automatic or user-specified scaling.
-    
-    Useful when combining constraints with vastly different magnitudes.
-    Automatically normalizes constraint output by its initial norm or element-wise absolute values.
-    
-    Attributes:
-        constraint: The underlying Constraint (init_fn, loss_fn) tuple
-        scale_factor: Scalar to multiply constraint output (auto-computed or user-specified)
-        auto_scale: Whether to auto-compute scale_factor from initial constraint norm
-        elementwise_scale: If True, scale by 1/abs(constraint) element-wise; if False, scale by 1/norm
-    
-    Example:
-        # Auto-scale based on initial constraint norm (default)
-        constraint = alm.eq(lambda x: jnp.sum(x**2))
-        scaled = ScaledConstraint(constraint, auto_scale=True, elementwise_scale=False)
-        
-        # Auto-scale element-wise
-        scaled = ScaledConstraint(constraint, auto_scale=True, elementwise_scale=True)
-        
-        # Or use fixed scaling
-        scaled = ScaledConstraint(constraint, scale_factor=1.0, auto_scale=False)
-    """
-    def __init__(self, constraint: BaseConstraint, scale_factor=1.0, auto_scale=True, elementwise_scale=False):
-        """Initialize a ScaledConstraint.
-        
-        Args:
-            constraint: A Constraint (init_fn, loss_fn) tuple
-            scale_factor: Fixed scaling factor (ignored if auto_scale=True)
-            auto_scale: If True, automatically compute scale_factor from initial constraint
-            elementwise_scale: If True, scale element-wise by 1/abs(constraint); if False, scale by 1/norm
-        """
-        if not (hasattr(constraint, 'init') and hasattr(constraint, 'loss')):
-            raise TypeError(f"constraint must provide `init` and `loss` callables, got {type(constraint)}")
-        
-        if not auto_scale and scale_factor <= 0:
-            raise ValueError(f"scale_factor must be positive, got {scale_factor}")
-        
-        self.constraint = constraint
-        self.scale_factor = scale_factor
-        self.auto_scale = auto_scale
-        self.elementwise_scale = elementwise_scale
-        self._initial_scale = None
-        self._initial_scale_scalar = None  # For loss_value scaling
-    
-    def init(self, *args, **kwargs):
-        """Initialize constraint parameters and compute scale factor if needed."""
-        params = self.constraint.init(*args, **kwargs)
-        
-        # If auto_scale, compute initial constraint scaling
-        if self.auto_scale:
-            _, constraint_info = self.constraint.loss(params, *args, **kwargs)
-            constraint_flat, unflatten_fn = jax.flatten_util.ravel_pytree(constraint_info)
-            
-            if self.elementwise_scale:
-                # Element-wise scaling: scale = 1 / abs(constraint_flat)
-                scale_flat = 1.0 / jnp.maximum(jnp.abs(constraint_flat), 1.)
-                # Unflatten to match constraint_info structure
-                self._initial_scale = unflatten_fn(scale_flat)
-                # For loss_value, use mean of element-wise scales
-                self._initial_scale_scalar = jnp.linalg.norm(scale_flat)
-            else:
-                # Norm-based scaling: scale = 1 / norm(constraint_flat)
-                scale_scalar = 1.0 / jnp.maximum(jnp.linalg.norm(constraint_flat), 1.)
-                self._initial_scale = scale_scalar
-                self._initial_scale_scalar = scale_scalar
-        
-        return params
-    
-    def loss(self, params, *args, **kwargs):
-        """Compute scaled constraint loss.
-        
-        Args:
-            params: Constraint parameters from init()
-            *args: Arguments to constraint
-            **kwargs: Keyword arguments
-            
-        Returns:
-            (scaled_loss_value, constraint_info) tuple
-        """
-        loss_value, constraint_info = self.constraint.loss(params, *args, **kwargs)
-        
-        # Apply scaling
-        if self.auto_scale and self._initial_scale is not None:
-            # Scale loss_value with scalar
-            loss_scale = self._initial_scale_scalar
-            # Scale constraint_info with potentially element-wise scale
-            info_scale = self._initial_scale
-        else:
-            loss_scale = self.scale_factor
-            info_scale = self.scale_factor
-        
-        return loss_value * loss_scale, jax.tree_util.tree_map(lambda x: x * info_scale, constraint_info)
-
 
 
 def eq(fun,model_lagrangian='Standard', multiplier=0.0,penalty=1.,omega=1.0,eta=1.0,sq_grad=0., weight=1., reduction=jnp.sum):
@@ -754,8 +657,14 @@ class ALM(NamedTuple):
 
 
 
-def _bound_reparametrization(params, bounds):
-    """Finite intervals use tanh; one-sided bounds reflect at their finite endpoint."""
+def _bound_reparametrization(params, bounds, push=False):
+    """Finite intervals use tanh; one-sided bounds reflect at their finite endpoint.
+
+    With ``push`` (first outer iteration only) a start nearer a finite box bound than
+    min(1e-2 max(1, |bound|), 1e-2 (upper - lower)) is moved to that distance, as IPOPT moves its
+    start (Waechter and Biegler 2006, Sec. 3.6; bound_push = bound_frac = 1e-2). On a bound the
+    slope 1 - tanh^2 is zero and the inner solve cannot leave it. Later iterates are not pushed.
+    """
     lower, upper = (jnp.asarray(bound, dtype=params.dtype) for bound in bounds)
     has_lower, has_upper = jnp.isfinite(lower), jnp.isfinite(upper)
     both = has_lower & has_upper
@@ -765,7 +674,11 @@ def _bound_reparametrization(params, bounds):
     mid = (lo + hi) / 2
     half = jnp.where(both & ~fixed, (hi - lo) / 2, 1.0)
     margin = jnp.maximum(1e-12, jnp.finfo(params.dtype).eps)
-    box_initial = jnp.arctanh(jnp.clip((params - mid) / half, -1 + margin, 1 - margin))
+    width = jnp.where(both & ~fixed, hi - lo, 1.0)
+    push_lo = jnp.where(push, jnp.minimum(1e-2 * jnp.maximum(1.0, jnp.abs(lo)), 1e-2 * width) / half, margin)
+    push_hi = jnp.where(push, jnp.minimum(1e-2 * jnp.maximum(1.0, jnp.abs(hi)), 1e-2 * width) / half, margin)
+    scaled = jnp.clip((params - mid) / half, -1 + push_lo, 1 - push_hi)
+    box_initial = jnp.arctanh(scaled)
     distance = jnp.where(has_lower, params - lo, hi - params)
     initial = jnp.where(both, box_initial,
                         jnp.where(has_lower | has_upper, distance, params))
@@ -792,8 +705,8 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
     alpha=0.99,
     gamma=1.e-2,
     epsilon=1.e-8,
-    eta_tol=1.e-4,
-    omega_tol=1.e-6,
+    eta_tol=1.e-8,             #floor of the feasibility tolerance eta_k (eta_* of Nocedal-Wright Alg. 17.4)
+    omega_tol=1.e-10,          #floor of the inner L-BFGS rtol/atol omega_k (omega_* of Alg. 17.4)
     bounds=None,               #(lower, upper) box for main params; None = unbounded
     inner_maxiter=50,          #maximum iterations of each inner L-BFGS-B solve
     history_size=10,           #L-BFGS memory of the inner solve
@@ -805,7 +718,8 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
     def init_fn(params,**kargs):
         main_params,lagrange_params=params
         grad,info=jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
-        lag_state=optax.EmptyState()                     
+        # With bounds the state flags the first update, the only one that pushes the start inside.
+        lag_state=optax.EmptyState() if bounds is None else jnp.asarray(True)
         return lag_state,grad,info        
 
     if model_lagrangian=='Standard':
@@ -833,7 +747,9 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         if bounds is None:
             to_x, z0 = (lambda z: z), main_params
         else:
-            to_x, z0 = _bound_reparametrization(main_params, bounds)
+            first = lag_state if isinstance(lag_state, jax.Array) else False
+            to_x, z0 = _bound_reparametrization(main_params, bounds, push=first)
+            lag_state = jnp.asarray(False)
         solver = optimistix.LBFGS(rtol=omega_min, atol=omega_min, history_length=history_size)
         sol = optimistix.minimise(lambda z, lp: lagrangian(to_x(z), lp, **kargs), solver, z0, lagrange_params,
                                   has_aux=True, max_steps=inner_maxiter, throw=False)

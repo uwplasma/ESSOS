@@ -9,9 +9,8 @@ from functools import partial
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart,BiotSavart_from_gamma
 from essos.surfaces import BdotN_over_B
-from essos.coils import Curves, Coils
 from essos.constants import mu_0
-from essos.coil_perturbation import perturb_curves, perturb_curves_systematic, perturb_curves_statistic
+from essos.coil_perturbation import perturb_curves_systematic, perturb_curves_statistic
 
 
 
@@ -211,6 +210,11 @@ def compute_candidates(coils, min_separation):
     return i_vals[mask], j_vals[mask]
 
 
+def _map_blocks(fn, *blocks):
+    """``fn`` over the leading axis of ``blocks``, 64 at a time and checkpointed, so reverse mode keeps no per-block residuals."""
+    return jax.lax.map(jax.checkpoint(lambda xs: fn(*xs), prevent_cse=False), blocks, batch_size=64)
+
+
 # Blockwise, memory-efficient coil separation loss
 @partial(jit, static_argnames=["min_separation", "block_size"])
 def loss_coil_separation(coils, min_separation, candidates=None, block_size=None):
@@ -256,11 +260,11 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
             )
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
         norm = gamma_i.shape[0] * gamma_j.shape[0]
         return total / norm
 
-    losses = jax.vmap(pair_loss)(*candidates)
+    losses = _map_blocks(pair_loss, *candidates)
     return weight * jnp.sum(losses)
 
 # Blockwise, memory-efficient coil-surface distance loss
@@ -279,7 +283,6 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
         Scalar loss (sum over all relevant coil-surface pairs)
     """
     n_coils = coils.gamma.shape[0]
-    n_points_coil = coils.gamma.shape[1]
     surface_points = surface.gamma.reshape(-1, 3)
     n_points_surface = surface_points.shape[0]
 
@@ -295,7 +298,6 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
         gamma_i = coils.gamma[idx]
         gamma_dash_i = coils.gamma_dash[idx]
         gamma_dash_norm = jnp.linalg.norm(gamma_dash_i, axis=1)
-        n_points = gamma_i.shape[0]
 
         # If block_size is None, use full vmap (no chunking)
         use_block_size = min(n_points_surface, n_points_surface if block_size is None else block_size)
@@ -312,57 +314,84 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
             weighted_penalty = jnp.square(penalty_block) * gamma_dash_norm[:, None] * block_valid[None, :]
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(surface_point_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, surface_point_blocks, valid_blocks))
         norm = gamma_i.shape[0] * n_points_surface
         return total / norm
 
-    losses = jax.vmap(single_coil_loss)(unique_coil_indices)
+    losses = _map_blocks(single_coil_loss, unique_coil_indices)
     return jnp.sum(losses)
 
 
-# Blockwise vmap linking number loss (memory efficient, fully differentiable)
+def _polyline_pairs(kernel, reduce, neutral, gamma, candidates, block_size):
+    """``reduce`` of ``kernel(p0, p1, q0, q1)`` over the segments of the closed polylines through gamma,
+    for each candidate pair (i, j); the segments of j are taken ``block_size`` at a time."""
+    ends = jnp.roll(gamma, -1, axis=1)
+    n = gamma.shape[1]
+    size = n if block_size is None else min(n, block_size)
+    n_blocks = -(-n // size)
+    blocks = lambda x: jnp.pad(x, ((0, n_blocks * size - n), (0, 0))).reshape(n_blocks, size, 3)
+    valid = (jnp.arange(n_blocks * size) < n).reshape(n_blocks, size)
+
+    def pair(i, j):
+        p0, p1 = gamma[i][:, None], ends[i][:, None]
+        block = lambda q0, q1, ok: reduce(jnp.where(ok, kernel(p0, p1, q0, q1), neutral))
+        return reduce(_map_blocks(block, blocks(gamma[j]), blocks(ends[j]), valid))
+
+    return _map_blocks(pair, *candidates)
+
+
+def _dot(a, b):
+    return jnp.sum(a * b, axis=-1)
+
+
+def _segment_distance_squared(p0, p1, q0, q1):
+    """Squared distance between the segments p0-p1 and q0-q1 (Ericson, Real-Time Collision Detection, 5.1.9)."""
+    u, v, w = p1 - p0, q1 - q0, p0 - q0
+    a, b, c, d, e = _dot(u, u), _dot(u, v), _dot(v, v), _dot(u, w), _dot(v, w)
+    a_, c_ = jnp.where(a > 0, a, 1.0), jnp.where(c > 0, c, 1.0)
+    den = a * c - b * b
+    skew = den > 1e-14 * a * c  # else parallel: start from s = 0, or a point q0 = q1: closest s directly
+    s = jnp.where(skew, jnp.clip((b * e - c * d) / jnp.where(skew, den, 1.0), 0, 1), jnp.where(c > 0, 0.0, jnp.clip(-d / a_, 0, 1)))
+    t = (b * s + e) / c_
+    s = jnp.where(t < 0, jnp.clip(-d / a_, 0, 1), jnp.where(t > 1, jnp.clip((b - d) / a_, 0, 1), s))
+    t = jnp.clip(t, 0, 1)
+    return _dot(*(2 * [w + s[..., None] * u - t[..., None] * v]))
+
+
+def _segment_linking(p0, p1, q0, q1):
+    """Gauss integral of segment k of p with segment l of q, for p0 the whole polyline p (axis 0): the solid angle
+    of the difference quadrilateral a, b, c, d over 4 pi (Klenin and Langowski 2000), exact at any separation.
+    Each triangle's half angle is the argument of its Van Oosterom-Strackee (1983) number den + i num; the
+    quadrilateral's is the argument of their product, in (-pi, pi) for two skew segments."""
+    a, b = q0 - p0, q1 - p0  # from vertex k to the ends of segment l; rolled along k, from vertex k + 1
+    na, nb = jnp.linalg.norm(a, axis=-1), jnp.linalg.norm(b, axis=-1)
+    d, c, nd, nc, ba_next = (jnp.roll(x, -1, axis=0) for x in (a, b, na, nb, _dot(a, b)))
+    ac = _dot(a, c)
+    num1, num2 = _dot(a, jnp.cross(b, c)), _dot(a, jnp.cross(c, d))
+    den1 = na * nb * nc + _dot(a, b) * nc + ac * nb + _dot(b, c) * na
+    den2 = na * nc * nd + ac * nd + _dot(a, d) * nc + ba_next * na
+    return jnp.arctan2(num1 * den2 + num2 * den1, den1 * den2 - num1 * num2) / (2 * jnp.pi)
+
+
+@partial(jit, static_argnames=["block_size"])
+def coil_separation(coils, candidates=None, block_size=None):
+    """Minimum distance between two coils, exact between the closed polylines through coils.gamma, so a
+    crossing between quadrature points gives 0. Differentiable almost everywhere."""
+    if candidates is None:
+        candidates, _ = _symmetry_pairs(coils)
+    d2 = jnp.min(_polyline_pairs(_segment_distance_squared, jnp.min, jnp.inf, coils.gamma, candidates, block_size))
+    return jnp.where(d2 > 0, jnp.sqrt(jnp.where(d2 > 0, d2, 1.0)), 0.0)  # gradient 0, not NaN, where coils touch
+
+
+# Sum over coil pairs of |linking number|, exact for the closed polylines through coils.gamma at any separation
+# (the Gauss integral of each segment pair is a solid angle), rounded per pair; topological, so its gradient is zero.
 @partial(jit, static_argnames=["block_size"])
 def loss_linkingnumber(coils, candidates=None, block_size=None):
     weight = 1.0
     if candidates is None:
         candidates, weight = _symmetry_pairs(coils)
-    dphi = coils.curves.quadpoints[1] - coils.curves.quadpoints[0]
-
-    def pair_linking(i, j):
-        gamma_i = coils.gamma[i]
-        gamma_dash_i = coils.gamma_dash[i]
-        gamma_j = coils.gamma[j]
-        gamma_dash_j = coils.gamma_dash[j]
-        n_points = gamma_j.shape[0]
-
-        # If block_size is None, use full vmap (no chunking)
-        use_block_size = min(n_points, n_points if block_size is None else block_size)
-        n_blocks = (n_points + use_block_size - 1) // use_block_size
-        padded_points = n_blocks * use_block_size
-        pad_width = padded_points - n_points
-
-        gamma_j_blocks = jnp.pad(gamma_j, ((0, pad_width), (0, 0))).reshape(n_blocks, use_block_size, 3)
-        gamma_dash_j_blocks = jnp.pad(gamma_dash_j, ((0, pad_width), (0, 0))).reshape(n_blocks, use_block_size, 3)
-        valid_blocks = (jnp.arange(padded_points) < n_points).reshape(n_blocks, use_block_size)
-
-        def block_sum(block_gamma_j, block_gamma_dash_j, block_valid):
-            def integrand(r2, dr2):
-                diff = gamma_i - r2
-                cross = jnp.cross(gamma_dash_i, dr2)
-                norm = jnp.linalg.norm(diff, axis=1)
-                return jnp.sum(diff * cross, axis=1) / (norm**3 + 1e-12)
-
-            block_vals = jax.vmap(integrand, in_axes=(0, 0))(block_gamma_j, block_gamma_dash_j)
-            return jnp.sum(block_vals * block_valid[:, None])
-
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
-        linking = total * (dphi ** 2) / (4 * jnp.pi)
-        return jnp.abs(linking)
-
-    losses = jax.vmap(pair_linking)(*candidates)
-    return weight * jnp.sum(losses)
-
-
+    links = _polyline_pairs(_segment_linking, jnp.sum, 0.0, jax.lax.stop_gradient(coils.gamma), candidates, block_size)
+    return weight * jnp.sum(jnp.round(jnp.abs(links)))
 
 
 #  Lorentz force loss: accepts Coils object, keyword args, JAX-friendly
@@ -426,7 +455,7 @@ def loss_lorentz_force_coils(coils, p=1, threshold=0.5e6, block_size=None, condu
             block_B = jax.vmap(biot_savart.B)(block_gamma_i)
             return block_B * block_valid[:, None]
 
-        block_B_mutual = jax.vmap(block_field)(gamma_i_blocks, valid_blocks).reshape(padded_points, 3)[:n_points]
+        block_B_mutual = _map_blocks(block_field, gamma_i_blocks, valid_blocks).reshape(padded_points, 3)[:n_points]
         block_gammadash_norm = jnp.linalg.norm(gamma_dash_i, axis=1)
         block_tangent = gamma_dash_i / block_gammadash_norm[:, None]
         block_B_self = B_regularized_pure(

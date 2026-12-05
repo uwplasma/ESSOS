@@ -596,17 +596,18 @@ WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
 
 
 @pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
-@pytest.mark.parametrize("tol, bound", [(1e-10, 1e-8), (1e-12, 1e-10)])
+@pytest.mark.parametrize("tol, bound", [(None, 3e-8), (1e-10, 1e-8), (1e-12, 1e-10)])
 def test_vmec_guiding_center_energy_follows_the_tolerance(wout, tol, bound):
     """With mu fixed the guiding-centre equations conserve W = m v_par^2/2 + mu |B| exactly (B.kappa = 0 and
     |B|^2 = B_cov.B^contra), so the error is the integrator's and falls with rtol. Two passing (v_par/v = +-0.9) and two
     trapped (0.1, -0.2) 3.5 MeV alphas at s = 0.3, 2e-5 s. With |B| from bmnc and B_cov from the bsub tables the error
     was 1.2e-6 to 5.7e-6 at both tolerances in QA and ARIES-CS; with the consistent field the study measured 3.3e-10
-    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12."""
+    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12. At the default rtol = atol = 1e-8 it is 1.6e-8 and
+    3.8e-9 (5.2e-8 and 4.2e-8 at the former 1e-7)."""
     particles = Particles(initial_xyz=jnp.array([[0.3, 0.0, 0.0], [0.3, 1.0, 0.5], [0.3, 0.0, 0.0], [0.3, 2.0, 0.3]]),
                           initial_vparallel_over_v=jnp.array([0.9, -0.9, 0.1, -0.2]))
     tracing = Tracing(field=Vmec(wout, ntheta=8, nphi=8), model="GuidingCenterAdaptative", particles=particles,
-                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, rtol=tol, atol=tol)
+                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, **({} if tol is None else dict(rtol=tol, atol=tol)))
     assert (tracing.status == 0).all()
     assert np.max(np.abs(np.asarray(tracing.energy()) / particles.energy - 1)) < bound
 
@@ -802,6 +803,12 @@ def test_tracing_max_steps_is_configurable_and_bounded():
     source = inspect.getsource(Tracing)
     assert "max_steps=10000000000" not in source
     assert source.count("max_steps=self.max_steps") == 1  # every solve goes through Tracing._solve
+
+    # An adaptive solve cut short by max_steps is reported as failed, not as a finished orbit.
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((2, 3)),
+                      maxtime=1., timestep=1e-3, times_to_trace=3, max_steps=2, progress=False)
+    assert tracing.failed.tolist() == [True, True] and int(tracing.total_particles_unresolved) == 2
+    assert (tracing.rtol, tracing.atol) == (1e-8, 1e-8)  # atol follows rtol by default
 
 
 
@@ -1262,6 +1269,7 @@ STRIKING = ([[0.9732, 2.2941, 5.0876], [0.9821, 0.6628, 3.5216], [0.9554, 0.7221
             [-0.9872, 0.5453, 0.747, -0.8145])
 
 
+@pytest.mark.slow
 def test_wall_given_as_a_gap_or_a_surface():
     from essos.surfaces import SurfaceRZFourier
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
@@ -1300,6 +1308,7 @@ def test_vmec_orbits_continue_outside_and_strike_the_wall_exactly():
         assert jnp.isfinite(tracing.trajectories_xyz[i][region >= 0]).all()
 
 
+@pytest.mark.slow
 def test_vmec_orbits_that_come_back_inside_return_to_flux_coordinates():
     xyz, vpar = [[0.9037, 1.2536, 3.6827]], [0.9639]
     tracing = _exterior_tracing(xyz, vpar, maxtime=5e-6)
@@ -1385,6 +1394,7 @@ def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and
     np.testing.assert_allclose(grad_s @ ds + grad_p @ dparams, forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_orbit_crossing_radial_nodes():
     """The orbit starts inside the last two half-grid nodes of the radial interpolation and crosses them on its way out: with
     a second derivative that jumps there, the forward and reverse programs take different steps and disagree at 1e-8."""
@@ -1406,6 +1416,7 @@ def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_or
     np.testing.assert_allclose(reverse, forward, rtol=1e-9)
 
 
+@pytest.mark.slow
 def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_modes():
     """Orbits stopped by a non-finite exterior field contribute exactly zero to the gradient, as in forward mode."""
     import diffrax
@@ -1428,6 +1439,7 @@ def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_mod
     np.testing.assert_allclose(reverse[1], forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_reverse_mode():
     """Saves of orbits that are not in a segment must not put NaN partials into the VMEC coefficient gradients."""
     import diffrax
@@ -1453,6 +1465,7 @@ def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_rever
     assert jnp.isfinite(jax.grad(objective)(1.0))
 
 
+@pytest.mark.slow
 def test_vmec_lcfs_crossing_time_gradient_stays_finite_near_a_grazing_orbit():
     """Trapped protons whose radial excursion just reaches the LCFS (pitch 0.0757233) cross, graze or stay inside.
     Regression values: the pitch is 1.3e-4 above the critical pitch found by bisection, 0.0756919 (the same offset
@@ -1685,7 +1698,9 @@ def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
     plane = Plane()
     criteria = (
         LevelsetStoppingCriterion(plane),
-        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t >= 0.2),
+        # A boolean criterion is checked at step ends only, so it fires at the end of the first step: with t >= 0.2
+        # a single step from before 0.2 to past the wall at 0.57 (on GPU at rtol 1e-8) ended the orbit at the wall.
+        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t > 0.),
     )
 
     @jax.jit
@@ -2145,3 +2160,65 @@ def test_collisional_guiding_center_keeps_the_gas_maxwellian_and_relaxes_at_the_
                     timestep=0.0125 / nu_s, times_to_trace=5)
     t_i = np.asarray(jnp.mean(relax.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
     np.testing.assert_allclose((t_i - 1) / (t_i[0] - 1), np.exp(-2 * nu_s * np.asarray(relax.times)), atol=0.08)
+
+
+def test_guiding_centre_in_a_vacuum_toroidal_field_drifts_at_the_analytic_speed():
+    """In B = B0 R0 / R along phi, a guiding centre keeps R, v_par and mu and drifts along z at
+    v_d = m (v_par^2 + v_perp^2 / 2) / (q B R) (grad-B plus curvature drift in a vacuum field, Chen eqs. 2.24
+    and 2.52), so z(T) = v_d T exactly. The integrator runs at rtol = atol = 1e-10; over the few hundred accepted
+    steps the global error stays below 1e-8 relative, the tolerance for z, R and the energy."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, R0, energy, maxtime = 1.0, 1.0, 1e3 * ONE_EV, 1e-5
+    xi = np.array([0.5, -0.8])
+
+    def toroidal(xyz):
+        R2 = xyz[:, 0] ** 2 + xyz[:, 1] ** 2
+        return jnp.stack([-B0 * R0 * xyz[:, 1] / R2, B0 * R0 * xyz[:, 0] / R2, 0 * R2], 1)
+
+    particles = Particles(initial_xyz=jnp.array([[R0, 0.0, 0.0]] * 2), initial_vparallel_over_v=jnp.array(xi),
+                          charge=ELEMENTARY_CHARGE, mass=PROTON_MASS, energy=energy)
+    tracing = Tracing(field=ExternalField(toroidal), model="GuidingCenterAdaptative", particles=particles,
+                      maxtime=maxtime, timestep=1e-8, times_to_trace=11, atol=1e-10, rtol=1e-10, progress=False)
+    y = np.asarray(tracing.trajectories)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    drift = PROTON_MASS * v**2 * (xi**2 + (1 - xi**2) / 2) / (ELEMENTARY_CHARGE * B0 * R0)
+    np.testing.assert_allclose(y[:, :, 2], drift[:, None] * np.asarray(tracing.times)[None], rtol=1e-8,
+                               atol=1e-8 * drift.max() * maxtime)
+    np.testing.assert_allclose(np.hypot(y[:, :, 0], y[:, :, 1]), R0, rtol=1e-8)
+    np.testing.assert_allclose(y[:, :, 3], np.broadcast_to(v * xi[:, None], y.shape[:2]), rtol=1e-12)
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-8)
+
+
+def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_larmor_radius():
+    """A charge in uniform B z-hat moves on x - X = Rot(-Omega t)(x0 - X), z = z0 + v_par t, with
+    Omega = q B / m and |x0 - X| = m v_perp / (q B). The start built by Particles from the guiding centre has the
+    Larmor radius to rounding; the orbit over three gyro-periods at rtol = 1e-11 agrees to 1e-7 of the radius
+    (the global error of an adaptive Runge-Kutta run grows about linearly with the ~1e3 steps), and the kinetic
+    energy to 1e-7 relative."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, energy = 2.0, 1e3 * ONE_EV
+    xi = np.array([0.3, -0.6])
+    centres = np.array([[1.0, 0.0, 0.0], [0.5, 0.2, -0.1]])
+    field = ExternalField(lambda xyz: jnp.stack([0 * xyz[:, 0], 0 * xyz[:, 0], B0 + 0 * xyz[:, 0]], 1))
+    particles = Particles(initial_xyz=jnp.array(centres), initial_vparallel_over_v=jnp.array(xi), charge=ELEMENTARY_CHARGE,
+                          mass=PROTON_MASS, energy=energy, field=field)
+    omega = ELEMENTARY_CHARGE * B0 / PROTON_MASS
+    maxtime = 3 * 2 * np.pi / omega
+    tracing = Tracing(field=field, model="FullOrbitAdaptative", particles=particles, maxtime=maxtime, timestep=maxtime / 300,
+                      times_to_trace=31, atol=1e-12, rtol=1e-11, progress=False)
+    y, t = np.asarray(tracing.trajectories), np.asarray(tracing.times)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    larmor = PROTON_MASS * v * np.sqrt(1 - xi**2) / (ELEMENTARY_CHARGE * B0)
+    start = np.asarray(particles.initial_xyz_fullorbit)
+    c, s = np.cos(-omega * t), np.sin(-omega * t)
+    for k in range(2):
+        d = start[k, :2] - centres[k, :2]
+        np.testing.assert_allclose(np.linalg.norm(d), larmor[k], rtol=1e-13)
+        expected = np.stack([centres[k, 0] + c * d[0] - s * d[1], centres[k, 1] + s * d[0] + c * d[1],
+                             centres[k, 2] + v * xi[k] * t], 1)
+        np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
