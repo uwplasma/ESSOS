@@ -1817,6 +1817,20 @@ def test_electric_field_exb_drift_energy_conservation_and_grad():
     g_fd = float((final_x(E0 + 1.0) - final_x(E0 - 1.0)) / 2.0)
     assert g_ad == pytest.approx(g_fd, rel=1e-5)
 
+    # The adaptive path: jax.grad by default; jax.jacfwd needs adjoint=diffrax.ForwardMode() and gives the same.
+    def final_x_adaptive(e_val, adjoint=None):
+        ef = ElectricField(potential=lambda x, p: -p * x[1], params=e_val)
+        return Tracing(field=field, electric_field=ef, particles=particles, model="FullOrbitAdaptative",
+                       maxtime=2.0 * period, timestep=period / 40.0, times_to_trace=3, rtol=1e-10, atol=1e-10,
+                       progress=False, adjoint=adjoint).trajectories[0, -1, 0]
+
+    import diffrax
+    g_rev = float(jax.grad(final_x_adaptive)(E0))
+    g_fwd = float(jax.jacfwd(lambda e: final_x_adaptive(e, diffrax.ForwardMode()))(E0))
+    assert g_rev == pytest.approx(g_fwd, rel=1e-10)
+    with pytest.raises(TypeError, match="custom_vjp"):
+        jax.jacfwd(final_x_adaptive)(E0)
+
 
 def test_full_orbit_collisions_zero_bath_and_langevin_townsend_mobility():
     """Zero-density bath has finite zero diffusion/noise-drift (no 0/0 in jacfwd), and ions in a
@@ -1911,7 +1925,7 @@ def test_full_orbit_collisions_ar_ion_low_field_mobility():
                  times_to_trace=11, rtol=1e-3, atol=1e-3, progress=False)
     z, t = np.asarray(tr.trajectories[:, :, 2]), np.asarray(tr.times)
     v_d = float(np.mean(z[:, -1] - z[:, 2]) / (t[-1] - t[2]))  # after 60 collision times of transient
-    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.11)  # 3.5% offset + 2 sigma
+    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.07)  # +2.1% + 2.8 sigma; nu 10% off fails
     wannier = 1.5 * t_n * ELEMENTARY_CHARGE + m_ar * v_d**2
     assert float(jnp.mean(tr.energy()[:, -1])) == pytest.approx(wannier, rel=0.06)  # sampling 1-sigma 3.6%
 

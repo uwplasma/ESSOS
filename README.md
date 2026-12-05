@@ -27,9 +27,9 @@ pip install essos
   in [`optimize_coils_virtual_casing.py`](examples/coil_optimization/optimize_coils_virtual_casing.py)).
 - **Particle tracing.** Guiding-centre and full-orbit (Boris and adaptive) models,
   with Monte Carlo collisions on charged (NRL Coulomb logarithm per species pair)
-  and neutral (`"Ar"`, `"H"`, `"H2"`, `"He"`, constant, or tabulated cross sections
+  and neutral (`"Ar"`, constant, or tabulated cross sections
   splined via [SOLVAX](https://github.com/uwplasma/SOLVAX)) background species,
-  differentiable `ElectricField` potentials or vectors, and alpha-loss diagnostics.
+  `ElectricField` potentials or vectors differentiable in reverse mode, and alpha-loss diagnostics.
 - **Boozer-coordinate tracing.** Guiding-centre diagnostics from the Boozer
   `|B|` spectrum and flux functions `iota`, `G` and `I`, with fixed-step
   (RK4, Dopri5, Dopri8) or adaptive Dormand-Prince stepping and optional collisions.
@@ -177,7 +177,7 @@ resolved at that time, and `total_particles_unresolved` counts the failed orbits
 
 Species with `charge_array == 0` model neutral gases, alongside charged-species
 Coulomb scattering: `"Ar"` for tabulated elastic momentum-transfer cross sections
-(electrons from the LXCat Hayashi database, Ar+ in Ar from Phelps 1991, other
+(electrons: a table of unverified provenance checked against Biagi's set, Ar+ in Ar from Phelps 1991, other
 ions on the Langevin polarization cross section), a constant cross section in
 $\text{m}^2$, or an `(energy_eV, sigma_m2)` table interpolated with
 `solvax.cubic_spline`. The `"H"`, `"H2"` and `"He"` tables are unverified
@@ -196,11 +196,13 @@ table is checked from 0.01 to 12 eV (within 6% of Biagi's set, 20% at the
 0.2-0.3 eV Ramsauer minimum; `Tracing` warns outside that range), and only
 elastic collisions are modelled, so electrons above a few eV are not physical. `ElectricField` accepts a differentiable potential `Phi(x)` or vector
 `E(x, t)` in the guiding-centre, adaptive full-orbit, Boris and collisional
-full-orbit models. The guiding-centre models use the drift ordering
+full-orbit models; traces differentiate in reverse mode (`jax.grad`), and in forward
+mode only with `adjoint=diffrax.ForwardMode()`. The guiding-centre models use the drift ordering
 (E x B / B^2 of order the thermal speed times rho/L): they have no polarisation
 drift (m/qB^2) dE_perp/dt, which a full orbit shows when E changes on the
 gyro-period scale. `TimeDependentField` modulates one or more fields in time and
-adds the induced field `-dA/dt` of Faraday's law by default. Every model is
+adds the induced field `-dA/dt` of Faraday's law by default (the `gauge` argument is
+checked at construction and not stored, so it is not carried through pytree flattening). Every model is
 non-relativistic: gamma - 1 is 2e-3 for a 1 keV electron, 2% at 10 keV and
 9.4e-4 for a 3.5 MeV alpha, and `Tracing` warns above 2%.
 

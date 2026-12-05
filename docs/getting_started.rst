@@ -109,12 +109,15 @@ Neutral collisions, electric potentials and time-modulated fields
 ``(energy_eV, sigma_m2)`` tables splined with SOLVAX; the ``"H"``, ``"H2"`` and
 ``"He"`` tables are unverified estimates).
 ``essos.electric_field.ElectricField`` builds differentiable Cartesian or
-coordinate electric fields from either ``potential`` or ``field``, and
+coordinate electric fields from either ``potential`` or ``field`` (traces
+differentiate in reverse mode, ``jax.grad``; ``jax.jacfwd`` needs
+``adjoint=diffrax.ForwardMode()``), and
 ``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` and adds
 the induced field ``-sum_k dw_k/dt A_k(x)`` by default. Only the field's own
 vector potential (``BiotSavart.A``, from the source currents) fixes the induced
 field; a field without one needs ``gauge="poincare"``, which is right only for
-a field symmetric about the origin, or ``inductive=False``. The guiding-centre models use
+a field symmetric about the origin, or ``inductive=False``. ``gauge`` is only checked at construction
+and is not carried through pytree flattening. The guiding-centre models use
 the drift ordering and omit the polarisation drift, and every model is
 non-relativistic (``Tracing`` warns when gamma - 1 exceeds 2%, 10 keV for
 electrons). ``GuidingCenterCollisionsMu*`` models reject neutral species.
