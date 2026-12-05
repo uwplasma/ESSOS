@@ -1915,14 +1915,22 @@ def test_electric_field_exb_drift_energy_conservation_and_grad():
     assert g_ad == pytest.approx(g_fd, rel=1e-5)
 
     # The adaptive path: jax.grad by default; jax.jacfwd needs adjoint=diffrax.ForwardMode() and gives the same.
-    def final_x_adaptive(e_val, adjoint=None):
+    # The particle gyrates: one launched at exactly v_ExB moves on a straight line, the step control sees no error and
+    # takes steps longer than a gyro-period, and the derivative (a gyration) is then unresolved (11% off at rtol 1e-10).
+    gyrating = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                         initial_vxvyvz=jnp.array([[3.0e3, 0.0, 5.0e3]]), mass=PROTON_MASS, charge=ELEMENTARY_CHARGE)
+
+    def final_x_adaptive(e_val, adjoint=None, tol=1e-10):
         ef = ElectricField(potential=lambda x, p: -p * x[1], params=e_val)
-        return Tracing(field=field, electric_field=ef, particles=particles, model="FullOrbitAdaptative",
-                       maxtime=2.0 * period, timestep=period / 40.0, times_to_trace=3, rtol=1e-10, atol=1e-10,
+        return Tracing(field=field, electric_field=ef, particles=gyrating, model="FullOrbitAdaptative",
+                       maxtime=2.0 * period, timestep=period / 40.0, times_to_trace=3, rtol=tol, atol=tol,
                        progress=False, adjoint=adjoint).trajectories[0, -1, 0]
 
     import diffrax
     g_rev = float(jax.grad(final_x_adaptive)(E0))
+    # Over whole gyro-periods dx/dE = t / B exactly (measured 9e-13 at rtol 1e-10, 1e-14 at 1e-12).
+    assert g_rev == pytest.approx(2.0 * period / B0, rel=1e-11)
+    assert float(jax.grad(lambda e: final_x_adaptive(e, tol=1e-12))(E0)) == pytest.approx(2.0 * period / B0, rel=1e-13)
     g_fwd = float(jax.jacfwd(lambda e: final_x_adaptive(e, diffrax.ForwardMode()))(E0))
     assert g_rev == pytest.approx(g_fwd, rel=1e-10)
     with pytest.raises(TypeError, match="custom_vjp"):
