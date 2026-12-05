@@ -70,6 +70,12 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
      "[[species]] 1 density_m3: a list needs one value per point of an s grid"),
     (TRACE + "\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = 1e20\ntemperature_eV = 1e3\ns = [0.5, 0.2]\n",
      "[[species]] 1 s: expected an increasing list"),
+    (f'[field]\nelectric_field = "{INPUTS / "Er.h5"}"\n\n[trace]\n', "[field] needs wout and/or coils"),
+    (f'[field]\nwout = "{WOUT}"\nelectric_field = "{INPUTS / "Er.h5"}"\n\n[trace]\nmodel = "field_line"\n',
+     "field lines take no [[species]] or electric_field"),
+    (TRACE + "\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = [1e20, 1e19]\ntemperature_eV = 1e3\ns = [0, 1]\n"
+     "\n[[species]]\ncharge_e = -1\nmass_amu = 5e-4\ndensity_m3 = 1e20\ntemperature_eV = 1e3\ns = [0, 0.5, 1]\n",
+     "[[species]] s: every species needs the same grid"),
     ("[field\n", "line 1"),
 ])
 def test_bad_input_names_the_table_and_key(tmp_path, capsys, text, message):
@@ -136,6 +142,20 @@ def test_no_particle_or_every_particle_lost(tmp_path, monkeypatch, extra, lost):
     saved = np.load("case_trace.npz")
     assert np.sum(saved["lost_times"] >= 0) == lost and saved["loss_fractions"][-1] == lost / 2
     assert sorted(p.name for p in Path(".").iterdir()) == ["case.toml", "case_summary.json", "case_trace.npz"]
+
+
+def test_a_small_fit_then_trace_writes_every_coil_output(tmp_path, monkeypatch):
+    """One coil per half period, order 1, three evaluations: the coil files, figures and VTK arrays exist."""
+    monkeypatch.chdir(tmp_path)
+    summary = run(tomllib.loads(FIELD + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
+                                "max_evaluations = 3\n\n[trace]\nparticles = 2\ntime_s = 1e-6\nsaved_times = 10\n\n"
+                                "[output]\nvtk = true\n"), ".", "case")
+    assert {"coils.json", "coils.vtu", "boundary.vts", "coils.png", "optimization.png", "orbits.png"} <= set(
+        summary["files"])
+    points, arrays = _vtk("case_coils.vtu")
+    assert points == 4 * 13 and "current_A" in arrays  # 1 coil x 2 nfp x 2 (stellarator symmetry), closed
+    assert {"B_dot_n_over_B", "B_BiotSavart", "B_VMEC"} <= _vtk("case_boundary.vts")[1]
+    assert summary["optimize"]["evaluations"] <= 4 and len(summary["optimize"]["lengths_m"]) == 1
 
 
 def test_a_failed_orbit_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
@@ -206,17 +226,18 @@ def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_pat
     assert np.isfinite(error).sum() >= 100 and np.nanmax(error) < 1e-5
 
 
-@pytest.mark.parametrize("name, model", [pytest.param("slowing_down_alphas.toml", None, marks=pytest.mark.slow),
-                                         ("full_orbit_protons.toml", None),
-                                         ("full_orbit_protons.toml", "guiding_center")])
-def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, model):
-    """Reduced to a tenth of the time: every orbit stays finite and resolved. Collisions need diffrax>=0.7.1, which
-    Python 3.10 does not have: the run stops before tracing."""
+@pytest.mark.parametrize("name, model, scale", [("slowing_down_alphas.toml", None, 100),
+                                                ("full_orbit_protons.toml", None, 10),
+                                                ("full_orbit_protons.toml", "guiding_center", 10)])
+def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, model, scale):
+    """Reduced in time: every orbit stays finite and resolved, and the figures are drawn. Collisions need
+    diffrax>=0.7.1, which Python 3.10 does not have: the run stops before tracing."""
     import diffrax
 
     case = _case(name)
-    case["trace"].update(time_s=case["trace"]["time_s"] / 10, **({"model": model} if model else {}))
-    case["output"] = {"figures": False}
+    case["trace"].update(time_s=case["trace"]["time_s"] / scale, **({"model": model} if model else {}))
+    if name.startswith("slowing"):
+        case["trace"].update(particles=2)
     monkeypatch.chdir(tmp_path)
     if name.startswith("slowing") and tuple(map(int, diffrax.__version__.split(".")[:3])) < (0, 7, 1):
         with pytest.raises(ImportError, match="diffrax>=0.7.1"):
