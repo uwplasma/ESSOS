@@ -462,10 +462,11 @@ MAX_COLLISIONAL_STEP = 0.02
 _PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
 
-def _embedded_step(rhs, y, dt, scale, method):
-    """Dormand-Prince solution and its error norm (<= 1 accepts) against ``scale``."""
-    y1, error, _ = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method])
-    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2))
+def _embedded_step(rhs, y, dt, scale, method, k1=None):
+    """Dormand-Prince solution, its error norm (<= 1 accepts) against ``scale`` and ``rhs(y1)``, which is the first
+    stage of the next step (the pair is FSAL); ``k1`` is ``rhs(y)`` if known."""
+    y1, error, k_last = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method], k1)
+    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2)), k_last
 
 
 @jax.jit
@@ -548,7 +549,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
         def adaptive(carry, t_end):
             """Error-controlled Dormand-Prince steps that land exactly on ``t_end``."""
             def attempt(state):
-                carry, attempts = state
+                carry, attempts, k1 = state
                 y, t, h = carry[0], carry[2], carry[9]
                 h_try = jnp.minimum(h, t_end - t)
                 if species is not None:  # a step that crosses ticks of the collision clock ends on the last one
@@ -559,7 +560,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                     tick = jnp.floor((t + h_try) / dt * (1 + 1e-12))
                     h_try = jnp.where(tick > jnp.floor(t / dt * (1 + 1e-12)), tick * dt - t, h_try)
                 scale = tolerance * jnp.array([1.0, 1.0, 1.0, jnp.sqrt(2 * carry[8])])
-                y1, norm = _embedded_step(rhs_of(carry), y, h_try, scale, method)
+                y1, norm, k_last = _embedded_step(rhs_of(carry), y, h_try, scale, method, k1)
                 ok = jnp.isfinite(norm) & (norm <= 1.0)
                 safe = jnp.where(jnp.isfinite(norm) & (norm > 0), norm, jnp.where(ok, 0.0, 1e10))
                 grow = jnp.clip(0.9 * safe ** (-1 / order), 0.1, 5.0)
@@ -568,16 +569,21 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 h_next = h_try * grow
                 if species is not None:  # a step cut back to a tick does not shrink the next one
                     h_next = jnp.where(ok & (h_try < h), jnp.maximum(h_next, h), h_next)
-                return carry[:9] + (h_next,) + carry[10:], attempts + 1
+                # A rejected step keeps y and mu, so rhs(y) stays valid; so does the last stage of an accepted one,
+                # unless a collision kick changed y.
+                k1 = jnp.where(ok, k_last, k1) if species is None else None
+                return carry[:9] + (h_next,) + carry[10:], attempts + 1, k1
 
             def busy(state):
-                carry, attempts = state
+                carry, attempts, _ = state
                 # A step shrunk below 1e-12 of the interval cannot advance the orbit (a singular or non-finite
                 # field rejects every step): stop and report it as failed instead of retrying MAX_ATTEMPTS times.
                 return (carry[3] & (carry[2] < t_end * (1 - 1e-12)) & (attempts < MAX_ATTEMPTS)
                         & (carry[9] > 1e-12 * t_end))
 
-            carry, attempts = jax.lax.while_loop(busy, attempt, (carry, 0))
+            # With collisions the first stage is recomputed by every step, as k1 = None says.
+            k1 = rhs_of(carry)(carry[0]) if species is None else None
+            carry, attempts, _ = jax.lax.while_loop(busy, attempt, (carry, 0, k1))
             # a particle still short of t_end has run out of attempts: report it as failed
             stuck = carry[3] & (carry[2] < t_end * (1 - 1e-12))
             return carry[:3] + (carry[3] & ~stuck, carry[4], carry[5],
