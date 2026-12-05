@@ -102,7 +102,8 @@ def alpha_loss_objective(loss_times, tmax=0.1, tau=0.1, target=0.02, eps=1 / 250
     ``exp(-t / tau)`` of its birth energy; ``L(t)`` is the sum over all particles divided by their number.
     Returns ``-log10(t_M)`` if ``L`` reaches ``target`` at ``t_M <= tmax``, otherwise
     ``log10(L(tmax) + eps) - log10(tmax) - log10(target + eps)``; the two agree at ``L(tmax) = target``.
-    Differentiable in ``loss_times``.
+    Differentiable in ``loss_times`` only: loss times read off saved states carry no gradient with respect to
+    the field, so this objective suits derivative-free optimization. A loss at ``t = 0`` gives ``inf``.
     """
     t = jnp.asarray(loss_times, dtype=float)
     t = jnp.sort(jnp.where((t >= 0) & (t <= tmax), t, jnp.inf))
