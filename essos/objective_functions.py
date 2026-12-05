@@ -549,3 +549,102 @@ def rectangular_xsection_delta(a, b):
 
 
 #######################  SURFACE GEOMETRY LOSSES ##########################
+
+
+####################### COILS FOR A VMEC BOUNDARY ##########################
+def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=100, major_radius_m=None,
+                            minor_radius_m=None, max_length_m=None, max_curvature_per_m=None,
+                            min_coil_distance_m=None, min_surface_distance_m=None, length_weight=1.0,
+                            curvature_weight=1.0, coil_distance_weight=1.0, surface_distance_weight=1.0,
+                            max_evaluations=200):
+    """Coils that minimize the mean |B.n|/|B| on the boundary of a VMEC equilibrium: ``(coils, summary)``.
+
+    ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
+    ``segments`` points start as circles of ``major_radius_m`` and
+    ``minor_radius_m`` and are repeated by the field periods and stellarator symmetry. Length above
+    ``max_length_m``, curvature above ``max_curvature_per_m``, coil-coil distance below ``min_coil_distance_m`` and
+    coil-boundary distance below ``min_surface_distance_m`` are penalized, each dimensionless and zero once met and
+    weighted by its ``*_weight`` (0 turns it off). L-BFGS-B takes at most ``max_evaluations`` evaluations of the
+    objective and its gradient. The currents are then scaled so that the toroidal mean of |B| on the axis is that of
+    the equilibrium. Unset sizes follow the major radius R of the boundary: minor radius R / 2, length 3 pi times
+    the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10.
+
+    ``summary`` holds ``inputs`` with every default resolved, ``evaluations`` and ``iterations``, the objective at the
+    start and end (``loss_initial``, ``loss_final``, ``loss_terms_final``: normal field, length, curvature, coil-coil
+    and coil-boundary distance), ``mean_abs_B_dot_n_over_B`` and ``max_abs_B_dot_n_over_B`` on a 48 x 48 nfp grid of
+    the boundary, ``on_axis_B_T``, per-coil ``lengths_m``, ``max_curvatures_per_m`` and ``currents_A``, the smallest
+    ``min_coil_coil_distance_m`` and ``min_coil_boundary_distance_m``, and ``history``: the terms at every iteration.
+    Raises RuntimeError if the objective or the dofs become non-finite.
+    """
+    import os
+
+    from scipy.optimize import minimize
+    from scipy.spatial.distance import cdist
+
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import Vmec
+    from essos.losses import custom_loss
+    from essos.surfaces import SurfaceRZFourier
+
+    vmec = Vmec(wout) if isinstance(wout, (str, os.PathLike)) else wout
+    R = float(vmec.rmnc[-1, 0])
+    minor = R / 2 if minor_radius_m is None else minor_radius_m
+    length, curvature = (3 * np.pi * minor if max_length_m is None else max_length_m,
+                         5 / R if max_curvature_per_m is None else max_curvature_per_m)
+    d_coils, d_surface = (R / 10 if min_coil_distance_m is None else min_coil_distance_m,
+                          0.3 * R if min_surface_distance_m is None else min_surface_distance_m)
+    major = R if major_radius_m is None else major_radius_m
+    surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
+    torus = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30 * vmec.nfp)
+    curves = CreateEquallySpacedCurves(coils_per_half_period, order, major, minor, n_segments=segments,
+                                       nfp=vmec.nfp, stellsym=True)
+
+    def terms(field, surface, torus):
+        c = field.coils
+        mean = jnp.mean(c.length)
+        return jnp.stack([jnp.mean(jnp.abs(BdotN_over_B(surface, field))),
+                          length_weight * jnp.mean(jnp.maximum(0, c.length / length - 1) ** 2),
+                          curvature_weight * loss_coil_curvature(c, curvature) / (curvature**2 * mean * len(c.length)),
+                          coil_distance_weight * loss_coil_separation(c, d_coils) / (d_coils * mean) ** 2,
+                          surface_distance_weight * loss_coil_surface_distance(c, torus, d_surface)
+                          / (d_surface**2 * mean)])
+
+    loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
+                       torus=torus)
+    loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * coils_per_half_period))}
+    each = jax.jit(lambda x: terms(loss.dofs_to_pytree(x)["field"], surface, torus))
+    history = [np.asarray(each(loss.starting_dofs))]
+    result = minimize(loss.value_and_grad, loss.starting_dofs, jac=True, method="L-BFGS-B",
+                      options={"maxfun": max_evaluations}, callback=lambda x: history.append(np.asarray(each(x))))
+    if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
+        raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
+                           f"{result.message}")
+    coils = loss.dofs_to_pytree(result.x)["field"].coils
+    # The loss does not depend on the current scale: fix it by the toroidal mean of |B| on the wout axis (s = 0).
+    phi = jnp.linspace(0, 2 * jnp.pi / vmec.nfp, 16, endpoint=False)
+    axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
+    B_axis = float(jnp.mean(vmap(vmec.AbsB)(axis)))
+    coils = Coils(curves=coils.curves, currents=coils.dofs_currents_raw * B_axis
+                  / jnp.mean(vmap(BiotSavart(coils).AbsB)(vmap(vmec.to_xyz)(axis))))
+    boundary = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=48, nphi=48 * vmec.nfp)
+    bn = np.asarray(BdotN_over_B(boundary, BiotSavart(coils)))
+    gamma, n = np.asarray(coils.gamma), len(coils.dofs_currents)  # the first n coils are the base coils
+    pairs = [cdist(gamma[i], gamma[j]).min() for i in range(n) for j in range(len(gamma)) if j != i]
+    history = np.asarray(history)
+    names = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance")
+    return coils, {
+        "inputs": {"coils_per_half_period": coils_per_half_period, "order": order, "segments": segments,
+                   "major_radius_m": major, "minor_radius_m": minor, "max_length_m": length,
+                   "max_curvature_per_m": curvature, "min_coil_distance_m": d_coils,
+                   "min_surface_distance_m": d_surface, "length_weight": length_weight,
+                   "curvature_weight": curvature_weight, "coil_distance_weight": coil_distance_weight,
+                   "surface_distance_weight": surface_distance_weight, "max_evaluations": max_evaluations},
+        "evaluations": int(result.nfev), "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
+        "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
+        "mean_abs_B_dot_n_over_B": float(np.mean(np.abs(bn))), "max_abs_B_dot_n_over_B": float(np.max(np.abs(bn))),
+        "on_axis_B_T": B_axis, "lengths_m": np.asarray(coils.length)[:n].tolist(),
+        "max_curvatures_per_m": np.max(np.asarray(coils.curvature), axis=1)[:n].tolist(),
+        "currents_A": np.asarray(coils.currents)[:n].tolist(),
+        "min_coil_coil_distance_m": min(pairs, default=float("nan")),
+        "min_coil_boundary_distance_m": float(cdist(gamma.reshape(-1, 3), np.asarray(boundary.gamma).reshape(-1, 3)).min()),
+        "history": history}
