@@ -10,7 +10,8 @@ from essos.constants import ALPHA_PARTICLE_CHARGE, ALPHA_PARTICLE_MASS
 from scipy.optimize import least_squares
 from essos.losses import custom_loss
 from essos.fields import BiotSavart
-from essos.objective_functions import loss_particle_radial_drift_fullorbit, loss_normB_axis_average
+from essos.objective_functions import (coil_separation, loss_linkingnumber, loss_normB_axis_average,
+                                      loss_particle_radial_drift_fullorbit)
 
 """ Creating starting coils """
 N_COILS = 3
@@ -75,6 +76,8 @@ print("Initial loss:", L_total(L_total.starting_dofs))
 print("Loss after optimization:", L_total(res.x))
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 """ Full orbits against guiding centres, before and after optimization """
 STEPS_PER_GYRATION = 20

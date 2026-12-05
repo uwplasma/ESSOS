@@ -7,6 +7,7 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_linkingnumber
 
 #  L-BFGS-B takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
@@ -25,7 +26,7 @@ surface = SurfaceRZFourier.from_wout_file(vmec_input, s=1, ntheta=30, nphi=30, r
 
 """ Setting the losses weights and targets """
 LENGTH_WEIGHT = 1.; LENGTH_TARGET = 32.
-CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 0.1
+CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 0.4
 NORMAL_FIELD_WEIGHT = 1.
 
 """ Creating the loss functions """
@@ -58,6 +59,8 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 fig = plt.figure(figsize=(8, 4))
 
