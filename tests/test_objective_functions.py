@@ -488,3 +488,45 @@ def test_linking_number_is_the_integer_gauss_linking_number():
     t = 2 * jnp.pi * jnp.arange(64)[:, None] / 64
     torus = lambda a: jnp.hstack([(2 + jnp.cos(2 * t + a)) * jnp.cos(t), (2 + jnp.cos(2 * t + a)) * jnp.sin(t), jnp.sin(2 * t + a)])
     assert objf.loss_linkingnumber(DiscretizedCoils(jnp.stack([torus(0), torus(jnp.pi)]), jnp.ones(2))) == 2  # (2,4) torus link
+
+
+def test_linking_number_is_exact_for_coils_closer_than_the_quadrature_spacing():
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # As above with the second circle centred at x = 2 -+ 0.01: 0.01 from the first, 1/20 of the spacing 2 pi / 32
+    dofs = jnp.zeros((2, 3, 3)).at[:, 0, 2].set(1).at[0, 1, 1].set(1).at[1, 2, 1].set(1)
+    for x, linked in ((1.99, 1), (2.01, 0)):
+        assert objf.loss_linkingnumber(Coils(Curves(dofs.at[1, 0, 0].set(x), 32, 1, False), jnp.ones(2))) == linked
+    # Squares whose edges pass 0.01 apart, away from every vertex: linked on one side, unlinked on the other
+    square = jnp.array([[1., -1, 0], [1, 1, 0], [-1, 1, 0], [-1, -1, 0]])
+    for x, linked in ((0.99, 1), (1.01, 0)):
+        other = jnp.array([[x, 0, -1], [x + 2, 0, -1], [x + 2, 0, 1], [x, 0, 1]])
+        coils = DiscretizedCoils(jnp.stack([square, other]), jnp.ones(2))
+        assert objf.loss_linkingnumber(coils) == linked
+        np.testing.assert_allclose(objf.coil_separation(coils), 0.01, rtol=1e-12)  # vertices are sqrt(2) apart
+
+
+def test_coil_separation_is_the_exact_polyline_distance():
+    d2 = lambda *s: objf._segment_distance_squared(*map(jnp.array, s))
+    o, x = [0., 0, 0], [1., 0, 0]
+    np.testing.assert_allclose(d2(o, x, [.5, 1, -1], [.5, 1, 1]), 1)  # skew, interior closest points
+    np.testing.assert_allclose(d2(o, x, [.5, 2, 0], [2, 2, 0]), 4)  # parallel and overlapping
+    np.testing.assert_allclose(d2(o, x, [2, 1, 0], [3, 5, 0]), 2)  # closest at two endpoints
+    np.testing.assert_allclose(d2(o, x, [.5, -1, 0], [.5, 1, 0]), 0, atol=1e-30)  # crossing
+    np.testing.assert_allclose(d2(o, x, [.5, 1, 0], [.5, 1, 0]), 1)  # a point
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # Unit circles in z = 0 and z = 0.5, 0.3 apart in x: their 16-gons cross in projection, so they are 0.5 apart
+    dofs = jnp.zeros((2, 3, 3)).at[:, 0, 2].set(1).at[:, 1, 1].set(1).at[1, 0, 0].set(0.3).at[1, 2, 0].set(0.5)
+    separation = lambda d: objf.coil_separation(Coils(Curves(d, 16, 1, False), jnp.ones(2)))
+    np.testing.assert_allclose(separation(dofs), 0.5, rtol=1e-12)
+    key, other = jax.random.split(jax.random.PRNGKey(0))
+    dofs = dofs + 0.05 * jax.random.normal(key, dofs.shape)  # a single closest pair of segments
+    direction = jax.random.normal(other, dofs.shape)
+    step = 1e-6
+    fd = (separation(dofs + step * direction) - separation(dofs - step * direction)) / (2 * step)
+    np.testing.assert_allclose(jnp.vdot(jax.grad(separation)(dofs), direction), fd, rtol=1e-6)
+    # Crossing squares: separation 0 with a finite gradient
+    square = jnp.array([[0., 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    crossing = jnp.array([[.5, 0, -1], [.5, 0, 1], [.5, -1, 1], [.5, -1, -1]])
+    touching = lambda g: objf.coil_separation(DiscretizedCoils(g, jnp.ones(2)))
+    assert touching(jnp.stack([square, crossing])) == 0
+    assert jnp.isfinite(jax.grad(touching)(jnp.stack([square, crossing]))).all()
