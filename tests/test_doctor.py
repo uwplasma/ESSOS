@@ -39,3 +39,19 @@ def test_doctor_main_in_process(monkeypatch, capsys):
     assert doctor.main() == 0
     text = capsys.readouterr().out
     assert "passed on cpu:0" in text and "Warnings:" in text and "OMP_NUM_THREADS=1000" in text
+
+
+def test_doctor_without_a_cpu_backend(monkeypatch, capsys):
+    # JAX_PLATFORMS=cuda leaves JAX without a CPU backend: jax.devices("cpu") raises, and the report must still print.
+    import jax
+    devices = jax.devices
+
+    def no_cpu(backend=None):
+        if backend == "cpu":
+            raise RuntimeError("Unknown backend cpu")
+        return devices(backend)
+
+    monkeypatch.setattr(jax, "devices", no_cpu)
+    monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+    doctor.main()
+    assert "CPU devices:   none (JAX_PLATFORMS=cuda)" in capsys.readouterr().out
