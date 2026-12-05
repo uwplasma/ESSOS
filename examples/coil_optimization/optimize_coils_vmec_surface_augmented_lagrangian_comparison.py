@@ -6,6 +6,7 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_linkingnumber
 
 import essos.augmented_lagrangian as alm
 #  The penalty optimization uses L-BFGS-B, which takes the value and gradient of the scalar loss from one call.
@@ -186,6 +187,8 @@ print("Initial length :", init_field.coils.length)
 print("Length after optimization:",opt_field.coils.length)
 print("Length after optimization alm:",opt_field_alm.coils.length)
 print("Length target:",LENGTH_TARGET)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (penalty), {coil_separation(opt_coils_alm):.3f} m (ALM)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))} (penalty), {round(float(loss_linkingnumber(opt_coils_alm)))} (ALM)")
 
 
 
