@@ -1889,7 +1889,9 @@ def test_full_orbit_collisions_ions_relax_to_the_gas_temperature():
 def test_full_orbit_collisions_ar_ion_low_field_mobility():
     """Ar+ in Ar at 300 K and E/N = 15 Td drifts with the measured reduced mobility K0 = 1.52 cm^2/(V s)
     (Ellis et al. 1976, At. Data Nucl. Data Tables 17, 177). The drift comes from the mean displacement of
-    512 ions over 300 collision times (sampling 1-sigma 3.8%, from the seed-to-seed spread). Four seeds of 2048 ions
+    512 ions over 300 collision times. Twelve seeds (velocity seed and the collision keys, which Particles fixes
+    at key(42), so changing only the velocity seed repeats the same kicks) give 1.551 +- 0.027, 1.75% one-sigma
+    and +2.1% above Ellis. Four seeds of 2048 ions
     over 1000 collision times give 1.573 +- 0.008, +3.5%, the same at timestep 0.05/nu: the offset is the
     Fokker-Planck model of large-angle charge exchange, not the step. The mean energy follows Wannier's
     3/2 T_n + (m + M) v_d^2 / 2. The drift is differentiable with respect to the field along a fixed random path."""
