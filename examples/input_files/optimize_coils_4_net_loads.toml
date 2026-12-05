@@ -1,0 +1,24 @@
+# Coil optimization 4 of 4, as examples/coil_optimization/optimize_coils_4_net_loads.py: example 3 plus the net
+# force and the net torque on each coil, the loads its support structure carries.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[optimize]
+coils_per_half_period = 4
+order = 5
+segments = 100
+max_length_m = 47.0
+max_curvature_per_m = 0.5
+min_coil_distance_m = 1.0
+min_surface_distance_m = 3.0
+coil_distance_weight = 10.0
+surface_distance_weight = 100.0
+arclength_weight = 0.01
+max_force_per_m = 1.2e8
+conductor_radius_m = 0.5
+force_weight = 1.0
+max_net_force_N = 6.0e8
+net_force_weight = 1.0
+max_net_torque_N_m = 4.0e8
+net_torque_weight = 1.0
+max_evaluations = 300

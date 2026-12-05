@@ -313,7 +313,7 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
                                 "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
     coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
     history = again.pop("history")
-    assert history.shape == (again["iterations"] + 1, 5) and set(again) == set(summary)
+    assert history.shape == (again["iterations"] + 1, 9) and set(again) == set(summary)
     assert again["loss_final"] == summary["loss_final"] and again["inputs"] == summary["inputs"]
     assert again["inputs"]["max_curvature_per_m"] == pytest.approx(5 / float(Vmec(str(WOUT)).rmnc[-1, 0]))
     assert len(coils.gamma) == 4 and again["on_axis_B_T"] == summary["on_axis_B_T"]

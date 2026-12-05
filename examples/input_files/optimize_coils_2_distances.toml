@@ -1,0 +1,18 @@
+# Coil optimization 2 of 4, as examples/coil_optimization/optimize_coils_2_distances.py: the normal field, length,
+# curvature, coil-coil and coil-boundary distance for the reactor-scale QA boundary. The thresholds are written out;
+# they are also the defaults, which scale SIMSOPT's 1 m stage-two thresholds with the major radius. The distance
+# penalties are weighted 10: a squared hinge leaves a residual violation.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[optimize]
+coils_per_half_period = 4
+order = 5
+segments = 100
+max_length_m = 47.0
+max_curvature_per_m = 0.5
+min_coil_distance_m = 1.0
+min_surface_distance_m = 3.0
+coil_distance_weight = 10.0
+surface_distance_weight = 10.0
+max_evaluations = 300
