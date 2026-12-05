@@ -1822,11 +1822,13 @@ def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_la
     np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
 
 
-@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (10, 1.136e-16), (20, 4.330e-16),
-                                           (50, 8.649e-16)])
+@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (5, 1.37e-17), (10, 1.136e-16),
+                                           (20, 4.330e-16), (50, 8.649e-16), (100, 8.45e-16)])
 def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
+    """Bosch & Hale (1992) values in cm^3/s; 5 and 100 keV to the three digits of Heltemes, Moses & Santarius,
+    UWFDM-1268 (2005), Table 6."""
     from essos.dynamics import dt_reactivity
-    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=1e-3)  # cm^3/s, Table VIII
+    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=4e-3)
 
 
 def test_volume_births_follow_the_fusion_source():
