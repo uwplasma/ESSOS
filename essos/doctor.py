@@ -153,7 +153,7 @@ def report():
     total, available = _memory_gib()
     backend = jax.default_backend()
     accelerators = [d for d in jax.devices() if d.platform != "cpu"]
-    cpu_devices = jax.devices("cpu")
+    cpu_devices = _safe(lambda: jax.devices("cpu"), [])  # none with JAX_PLATFORMS=cuda
     slurm_cpus = os.environ.get("SLURM_CPUS_PER_TASK", "")
     reason = ("XLA_FLAGS" if "xla_force_host_platform_device_count" in os.environ.get("XLA_FLAGS", "")
               else "ESSOS_CPU_DEVICES" if os.environ.get("ESSOS_CPU_DEVICES", "").strip().isdigit()
@@ -179,13 +179,14 @@ def report():
         _cache_line(jax),
         "",
         "ESSOS will use:",
-        f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)",
+        f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)" if cpu_devices else
+        f"  CPU devices:   none (JAX_PLATFORMS={os.environ.get('JAX_PLATFORMS', '')})",
         f"  Tracing:       particles split evenly over the {tracing} {backend} device(s); Tracing(devices=...) to choose",
         f"  Surface field: B_on_surface spreads the points over the {tracing} device(s) when they divide evenly",
         "",
         "Self-test (loop field and gradient against the closed form, three field lines):",
     ]
-    results = [_checked(d) for d in [cpu_devices[0], *accelerators]]
+    results = [_checked(d) for d in [*cpu_devices[:1], *accelerators]]
     lines += [f"  {text}" for _, text in results]
 
     warnings = []
