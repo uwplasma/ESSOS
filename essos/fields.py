@@ -993,9 +993,13 @@ class TimeDependentField(MagneticField):
     """
 
     def __init__(self, fields, waveforms, params=None, *, inductive=True, gauge=None):
-        fields = (fields,) if isinstance(fields, MagneticField) else tuple(fields)
+        fields = tuple(fields) if isinstance(fields, (list, tuple)) else (fields,)
         if len(fields) < 1:
             raise ValueError("TimeDependentField needs at least one field")
+        for field in fields:
+            if not hasattr(field, "B_contravariant"):
+                raise TypeError(f"TimeDependentField needs magnetic fields with B_covariant and B_contravariant "
+                                f"(MagneticField subclasses or Vmec), got {type(field).__name__}")
         if len({_coordinates(field) for field in fields}) > 1:
             raise ValueError("TimeDependentField needs fields in the same coordinates")
         if not callable(waveforms):
@@ -1009,6 +1013,9 @@ class TimeDependentField(MagneticField):
         self.coordinates = _coordinates(fields[0])
         if gauge not in (None, "poincare") or (gauge is not None and self.coordinates != "cartesian"):
             raise ValueError("gauge must be None or 'poincare' (Cartesian fields only)")
+        if self.inductive and self.coordinates != "cartesian":
+            raise ValueError("Faraday's law needs a vector potential, which fields in VMEC coordinates do not "
+                             "provide: pass inductive=False")
         if self.inductive and gauge is None and not all(hasattr(f, "A") for f in fields):
             raise ValueError("Faraday's law needs a vector potential: pass fields with A (BiotSavart), "
                              "gauge='poincare' for a field symmetric about the origin, or inductive=False")
