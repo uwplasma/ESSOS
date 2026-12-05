@@ -1,10 +1,9 @@
 """Elastic momentum-transfer cross sections of neutral gases for the collision operators of
 :mod:`essos.background_species`.
 
-The electron data come from LXCat. Its terms of use ask users to cite the database, the site and
-the retrieval date ("Hayashi database, www.lxcat.net"), the references the database gives, and
-S. Pancheshnyi et al. (2012) Chem. Phys. 398, 148; L. C. Pitchford et al. (2017) Plasma Process.
-Polym. 14, 1600098; E. Carbone et al. (2021) Atoms 9, 16.
+The argon electron table has values of unverified provenance (attributed to the Hayashi set as
+distributed by LXCat; the retrieval cannot be traced), cross-checked against Biagi's argon set in
+Magboltz 11.17 to +-6% over 0.01-12 eV, the range in which it is supported.
 """
 import numpy as np
 import jax.numpy as jnp
@@ -16,8 +15,9 @@ _ENERGY_KNOTS_EV = np.array([0.001, 0.01, 0.03, 0.08, 0.15, 0.23, 0.40, 0.70, 1.
                              60.0, 120.0, 250.0, 500.0, 1000.0, 3000.0, 10000.0])
 _LOG_E_KNOTS = jnp.asarray(np.log(_ENERGY_KNOTS_EV))
 
-# Electrons, sampled from the LXCat databases (www.lxcat.net):
-# - Ar: Hayashi database, from M. Hayashi (2003) NIFS-DATA-72 (Ramsauer minimum 7.9e-22 m^2 near 0.23 eV).
+# Electrons:
+# - Ar: values of unverified provenance, attributed to M. Hayashi (2003) NIFS-DATA-72 via LXCat (Ramsauer
+#   minimum 7.9e-22 m^2 near 0.23 eV).
 #   Against Biagi's argon set in Magboltz 11.17 (gitlab.cern.ch/garfield/garfieldpp): within 6% from 0.01 to 12 eV
 #   (peak 16.8e-20 m^2 at 11 eV), 19% below its 9.7e-22 m^2 Ramsauer minimum at 0.235 eV, 9-14% below at 25-60 eV,
 #   about 35% above at 120-250 eV and 2-4.5 times above at 3-10 keV.
