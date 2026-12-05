@@ -2,7 +2,7 @@
 
 ``B_on_surface`` (and every loss built on it) evaluates the surface a chunk of points at a time and recomputes
 each chunk in the reverse pass, so the gradient needs memory for one chunk, not for all points times all coil
-segments; with several GPUs the points are split over them. The chunk comes from the free device memory;
+segments; with several devices (GPUs, or one CPU device per core) the points are split over them. The chunk comes from the free device memory;
 ``ESSOS_SURFACE_CHUNK`` or ``B_on_surface(..., chunk_size=)`` sets it. Here 16,384 points and 16 coils of 200
 segments: unchunked, the gradient would hold about 10 GB of temporaries.
 """
