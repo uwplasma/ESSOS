@@ -54,27 +54,29 @@ def poloidal_flux(surface, field, idx=0) -> jnp.ndarray:
 
 
 @lru_cache(maxsize=None)
-def _accelerator_mesh():
-    """Every GPU of this process, or None: CPU devices share the same cores, and splitting the points over them
-    used several times the memory. Local devices, so that every task of a multi-process run evaluates its own loss."""
+def _device_mesh():
+    """Every local device of the default backend, or None for one. Local devices, so that every task of a
+    multi-process run evaluates its own loss."""
     devices = jax.local_devices()
-    return Mesh(np.asarray(devices), ("points",)) if devices[0].platform != "cpu" and len(devices) > 1 else None
+    return Mesh(np.asarray(devices), ("points",)) if len(devices) > 1 else None
 
 
 def _points_per_chunk(field, n_points):
-    """How many points B_on_surface evaluates at once: all of them unless that takes more than an eighth of the free
-    memory of a device (at most 1 GiB), at 200 bytes per point and coil quadrature node, the measured cost of the
-    reverse pass. ``ESSOS_SURFACE_CHUNK`` overrides it; 0 means all points at once."""
+    """How many points each device of B_on_surface evaluates at once: all of them unless that takes more than an eighth
+    of the free memory of a device (at most 1 GiB; CPU devices share one memory, so they share the budget), at 200
+    bytes per point and coil quadrature node, the measured cost of the reverse pass. ``ESSOS_SURFACE_CHUNK``
+    overrides it; 0 means all points at once."""
     if os.environ.get("ESSOS_SURFACE_CHUNK", "").strip().isdigit():
         return int(os.environ["ESSOS_SURFACE_CHUNK"]) or n_points
     gamma = getattr(getattr(field, "coils", None), "gamma", None)
     if gamma is None:
         return n_points
-    stats = jax.local_devices()[0].memory_stats() or {}
+    devices = jax.local_devices()
+    stats = devices[0].memory_stats() or {}
     free = stats.get("bytes_limit", 0) - stats.get("bytes_in_use", 0)
     if free <= 0:
         free = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2
-    per_point = 200 * int(np.prod(jnp.shape(gamma)[:-1]))
+    per_point = 200 * int(np.prod(jnp.shape(gamma)[:-1])) * (len(devices) if devices[0].platform == "cpu" else 1)
     most = max(1, min(2**30, free // 8) // per_point)
     return -(-n_points // -(-n_points // most))  # equal chunks
 
@@ -83,13 +85,13 @@ def _points_per_chunk(field, n_points):
 def B_on_surface(surface, field, chunk_size=None):
     """``field.B`` at every point of ``surface``, shape ``(nphi, ntheta, 3)``.
 
-    The points are split over the GPUs when there are several, and evaluated ``chunk_size`` at a time (default:
+    The points are split over the devices when there are several, and evaluated ``chunk_size`` at a time (default:
     from the free device memory, see ``ESSOS_SURFACE_CHUNK``), each chunk recomputed in reverse mode, so memory
     stays bounded on large surfaces and coil sets.
     """
     points = surface.gamma.reshape(-1, 3)
     chunk = chunk_size or _points_per_chunk(field, len(points))
-    mesh = _accelerator_mesh()
+    mesh = _device_mesh()
     if chunk >= len(points) and mesh is None:
         B = vmap(field.B)(points)
     else:

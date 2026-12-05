@@ -82,7 +82,7 @@ def test_field_on_surface_in_chunks_and_over_devices_matches_one_vmap(monkeypatc
     ref, gref = direct(coils.dofs), jax.grad(lambda d: loss(direct(d)))(coils.dofs)
     meshes = [None] + [Mesh(np.asarray(jax.devices()[:2]), ("points",))] * (len(jax.devices()) > 1)
     for mesh in meshes:
-        monkeypatch.setattr(surfaces, "_accelerator_mesh", lambda: mesh)
+        monkeypatch.setattr(surfaces, "_device_mesh", lambda: mesh)
         surfaces.B_on_surface.clear_cache()
         for chunk in (None, 7):
             got = lambda d: surfaces.B_on_surface(s, BiotSavart(coils.with_dofs(d)), chunk)
