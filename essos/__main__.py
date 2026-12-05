@@ -4,21 +4,24 @@ A case file has a [field] table and an [optimize] and/or a [trace] table; [[spec
 background and [output] names the files. Every key has a default unless it is marked required: quantities ESSOS
 defines (alpha mass, charge and energy, tolerances, step limits) are read from the library, coil sizes and penalty
 thresholds are derived from the equilibrium. Relative input paths are read from the folder of the case file,
-outputs go to [output] directory, named after the case file. Thirty-two 3.52 MeV alphas born at random on the
-s = 0.5 surface of a VMEC equilibrium, with a random pitch, traced for 0.1 ms; orbits leaving the boundary are lost::
+outputs go to [output] directory, named after the case file. 500 3.52 MeV alphas born at random on the surface
+s = 0.25 (normalized toroidal flux, 0 the axis, 1 the boundary) of a VMEC equilibrium, with a random pitch, traced for
+10 ms; orbits leaving the boundary are lost::
 
     [field]
     wout = "wout.nc"
 
     [trace]
-    particles = 32
-    time_s = 1e-4
+    s = 0.25
+    particles = 500
+    time_s = 1e-2
 
 Tables and keys:
 
 """
 import math
 import sys
+import warnings
 from pathlib import Path
 from typing import NamedTuple
 
@@ -37,12 +40,10 @@ class Library(NamedTuple):
     def value(self):
         import inspect
 
-        import essos.coils
         import essos.constants
         import essos.dynamics
-        owner = getattr(essos.dynamics, self.owner.split(".")[0], None) or getattr(essos.coils, self.owner)
-        for attribute in self.owner.split(".")[1:]:
-            owner = getattr(owner, attribute)
+        import essos.objective_functions
+        owner = getattr(essos.dynamics, self.owner, None) or getattr(essos.objective_functions, self.owner)
         value = inspect.signature(owner).parameters[self.name].default
         return value / getattr(essos.constants, self.unit) if self.unit else value
 
@@ -78,7 +79,8 @@ KINDS = {
     "positive": ("a positive number", lambda v: _number(v) and v > 0),
     "weight": ("a non-negative number", lambda v: _number(v) and v >= 0),
     "nonzero": ("a non-zero number", lambda v: _number(v) and v != 0),
-    "s": ("a number in [0, 1]", lambda v: _number(v) and 0 <= v <= 1),
+    "s": ("a number in [0, 1] or a list of them",
+          lambda v: _numbers(v) != [] and all(_number(x) and 0 <= x <= 1 for x in _numbers(v))),
     "pitch": ("a number in [-1, 1] or a list of them",
               lambda v: _numbers(v) != [] and all(_number(x) and -1 <= x <= 1 for x in _numbers(v))),
     "profile": ("a positive number or a list of them",
@@ -96,11 +98,14 @@ SCHEMA = {
         "wout": Key("path", None, "", "VMEC wout file; orbits leaving its boundary are lost"),
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
+        "scale_to_aries_cs": Key("flag", False, "", "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, "
+                                 "a 1.7044 m; needs wout, no coils"),
     },
     "optimize": {
-        "coils_per_half_period": Key("count", 4, "", "coils fitted to the wout boundary, per half field period"),
-        "order": Key("count", 5, "", "Fourier modes of each coil coordinate"),
-        "segments": Key("count", Library("CreateEquallySpacedCurves", "n_segments"), "", "points along each coil"),
+        "coils_per_half_period": Key("count", Library("optimize_coils_for_wout", "coils_per_half_period"), "",
+                                     "coils optimized for the wout boundary, per half field period"),
+        "order": Key("count", Library("optimize_coils_for_wout", "order"), "", "Fourier modes of each coil coordinate"),
+        "segments": Key("count", Library("optimize_coils_for_wout", "segments"), "", "points along each coil"),
         "major_radius_m": Key("positive", Derived("R"), "m", "major radius of the initial circular coils"),
         "minor_radius_m": Key("positive", Derived("R / 2"), "m", "minor radius of the initial circular coils"),
         "max_length_m": Key("positive", Derived("3 pi minor_radius_m"), "m", "coil length above which it is penalized"),
@@ -109,25 +114,30 @@ SCHEMA = {
                                    "coil-coil distance below which it is penalized"),
         "min_surface_distance_m": Key("positive", Derived("3 R / 10"), "m",
                                       "coil-boundary distance below which it is penalized"),
-        "length_weight": Key("weight", 1.0, "", "weight of the length penalty; 0 turns it off"),
-        "curvature_weight": Key("weight", 1.0, "", "weight of the curvature penalty"),
-        "coil_distance_weight": Key("weight", 1.0, "", "weight of the coil-coil distance penalty"),
-        "surface_distance_weight": Key("weight", 1.0, "", "weight of the coil-boundary distance penalty"),
-        "max_evaluations": Key("count", 200, "", "L-BFGS-B evaluations of the objective and its gradient"),
+        "length_weight": Key("weight", Library("optimize_coils_for_wout", "length_weight"), "",
+                             "weight of the length penalty; 0 turns it off"),
+        "curvature_weight": Key("weight", Library("optimize_coils_for_wout", "curvature_weight"), "",
+                                "weight of the curvature penalty"),
+        "coil_distance_weight": Key("weight", Library("optimize_coils_for_wout", "coil_distance_weight"), "",
+                                    "weight of the coil-coil distance penalty"),
+        "surface_distance_weight": Key("weight", Library("optimize_coils_for_wout", "surface_distance_weight"), "",
+                                       "weight of the coil-boundary distance penalty"),
+        "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
+                               "L-BFGS-B evaluations of the objective and its gradient"),
     },
     "trace": {
+        "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
+                 "in turn (needs wout)"),
         "model": Key("model", "guiding_center", "", "guiding_center, full_orbit (needs coils) or field_line"),
-        "particles": Key("count", 32, "", "particles (field lines) launched"),
-        "time_s": Key("positive", 1e-4, "s", "time traced"),
+        "particles": Key("count", 500, "", "particles (field lines) launched"),
+        "time_s": Key("positive", 1e-2, "s", "time traced"),
         "toroidal_turns": Key("positive", 50.0, "", "field lines: toroidal turns traced"),
         "energy_eV": Key("positive", Library("Particles", "energy", "ONE_EV"), "eV", "kinetic energy"),
         "mass_amu": Key("positive", Library("Particles", "mass", "ATOMIC_MASS_UNIT"), "amu", "mass"),
         "charge_e": Key("nonzero", Library("Particles", "charge", "ELEMENTARY_CHARGE"), "e", "charge"),
-        "birth_s": Key("s", 0.5, "", "flux surface of the births, at random theta and phi (needs wout)"),
         "positions": Key("points", None, "m", "start points instead: x, y, z, or s, theta, phi in a wout field"),
-        "pitch": Key("pitch", Derived("random in [-1, 1]"), "", "v_parallel / v, one value or one per particle"),
-        "seed": Key("integer", Library("Particles.InitializeParticlesAroundSurfaceAxis", "random_seed"), "",
-                    "seed of the random births, pitches and collisions"),
+        "pitch": Key("pitch", Derived("random in [-1, 1)"), "", "v_parallel / v, one value or one per particle"),
+        "seed": Key("integer", 42, "", "seed of the random births, pitches and collisions"),
         "tolerance": Key("positive", Library("Tracing", "rtol"), "", "relative error per step"),
         "timestep_s": Key("positive", Library("Tracing", "timestep"), "s",
                           "first trial step; the smallest step with collisions"),
@@ -146,13 +156,13 @@ SCHEMA = {
     "output": {
         "directory": Key("path", ".", "", "folder of the outputs, created if missing"),
         "prefix": Key("text", Derived("name of the case file"), "", "start of every output file name"),
-        "figures": Key("flag", True, "", "PNG figures of the coils, fit, orbits, losses, energy or Poincare sections"),
+        "figures": Key("flag", True, "", "PNG figures of the coils, optimization, orbits, losses, energy or Poincare"),
         "vtk": Key("flag", False, "", "VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines"),
         "vtk_particles": Key("count", 100, "", "orbits or field lines written to VTK, evenly picked"),
     },
 }
 LINE_ONLY = {"toroidal_turns"}
-PARTICLE_ONLY = {"time_s", "energy_eV", "mass_amu", "charge_e", "birth_s", "pitch", "timestep_s"}
+PARTICLE_ONLY = {"s", "time_s", "energy_eV", "mass_amu", "charge_e", "pitch", "timestep_s"}
 TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps"}
 PARTICLES = {"energy_eV": ("energy", "ONE_EV"), "mass_amu": ("mass", "ATOMIC_MASS_UNIT"),
              "charge_e": ("charge", "ELEMENTARY_CHARGE")}
@@ -229,12 +239,14 @@ def check(parameters, folder="."):
     if "optimize" not in parameters and trace is None:
         raise ValueError("needs an [optimize] or a [trace] table")
     for key, path in field.items():
-        if not (Path(folder) / path).is_file():
+        if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
             raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
     if "wout" not in field and "coils" not in field:
         raise ValueError("[field] needs wout and/or coils")
     if "optimize" in parameters and ("wout" not in field or "coils" in field):
-        raise ValueError("[optimize] needs [field] wout and no coils: it fits coils to the wout boundary")
+        raise ValueError("[optimize] needs [field] wout and no coils: it optimizes coils for the wout boundary")
+    if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field):
+        raise ValueError("[field] scale_to_aries_cs needs wout and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
     if species and trace is None:
@@ -249,10 +261,8 @@ def check(parameters, folder="."):
         raise ValueError("field lines take no [[species]] or electric_field")
     if model == "full_orbit" and "coils" not in field and "optimize" not in parameters:
         raise ValueError('[trace] model "full_orbit" needs coils: [field] coils or an [optimize] table')
-    if model != "guiding_center" and "electric_field" in field:
-        raise ValueError('[field] electric_field needs model "guiding_center"')
-    if "positions" in trace and ("particles" in trace or "birth_s" in trace):
-        raise ValueError("[trace] positions sets the starts: leave out particles and birth_s")
+    if "positions" in trace and ("particles" in trace or "s" in trace):
+        raise ValueError("[trace] positions sets the starts: leave out particles and s")
     if "positions" not in trace and "wout" not in field:
         raise ValueError("[trace] needs positions when [field] has no wout to give birth surfaces")
     n = len(trace.get("positions", [])) or trace.get("particles", SCHEMA["trace"]["particles"].default)
@@ -296,10 +306,10 @@ class Outputs:
             json.dump(self.summary, f, indent=1, default=float)
 
 
-def _boundary(wout, nfp):
-    """The wout boundary on a full-torus grid for figures and VTK: 48 poloidal by 48 nfp toroidal points."""
+def _boundary(vmec, n=48):
+    """The boundary of ``vmec`` on a full-torus grid for figures and VTK: n poloidal by n nfp toroidal points."""
     from essos.surfaces import SurfaceRZFourier
-    return SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=48, nphi=48 * nfp)
+    return SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=n, nphi=n * vmec.nfp)
 
 
 def _section(vmec, phi):
@@ -311,52 +321,35 @@ def _section(vmec, phi):
     return jnp.hypot(xyz[:, 0], xyz[:, 1]), xyz[:, 2]
 
 
-def _boundary_outputs(out, wout, vmec, coils):
-    """VTK of the boundary with |B| and, for coils, B.n/|B|; returns the surface and B.n/|B| for the figure."""
+def _boundary_vtk(out, vmec, coils):
+    """VTK of the boundary with |B| and, for coils, B.n/|B| and |B| of the coils."""
     import jax
     import numpy as np
     from essos.fields import BiotSavart
-    from essos.surfaces import BdotN_over_B
-    surface = _boundary(wout, vmec.nfp)
-    bn = None if coils is None else np.asarray(BdotN_over_B(surface, BiotSavart(coils)))
-    if out.settings["vtk"]:
-        shape = (1, surface.nphi, surface.ntheta)
-        points = np.stack([np.ones(surface.theta2d.size), np.ravel(surface.theta2d), np.ravel(surface.phi2d)], 1)
-        B = np.asarray(jax.vmap(vmec.AbsB)(points)).reshape(shape)
-        surface.to_vtk(out.path("boundary.vts")[:-4], extra_data={"B_VMEC": B},
-                       field=None if coils is None else BiotSavart(coils))
-    return surface, bn
+    surface = _boundary(vmec)
+    shape = (1, surface.nphi, surface.ntheta)
+    points = np.stack([np.ones(surface.theta2d.size), np.ravel(surface.theta2d), np.ravel(surface.phi2d)], 1)
+    B = np.asarray(jax.vmap(vmec.AbsB)(points)).reshape(shape)
+    surface.to_vtk(out.path("boundary.vts")[:-4], extra_data={"B_VMEC": B},
+                   field=None if coils is None else BiotSavart(coils))
 
 
-def _coil_metrics(coils, surface):
-    """Lengths, curvatures and the smallest coil-coil and coil-boundary distances, in m and 1/m."""
-    import numpy as np
-    from scipy.spatial.distance import cdist
-    gamma, n = np.asarray(coils.gamma), len(coils.dofs_currents)  # the first n coils are the base coils
-    pairs = [cdist(gamma[i], gamma[j]).min() for i in range(n) for j in range(len(gamma)) if j != i]
-    return {"lengths_m": np.asarray(coils.length)[:n].tolist(),
-            "max_curvatures_per_m": np.max(np.asarray(coils.curvature), axis=1)[:n].tolist(),
-            "currents_A": np.asarray(coils.currents)[:n].tolist(),
-            "min_coil_coil_distance_m": min(pairs, default=float("nan")),
-            "min_coil_boundary_distance_m": cdist(gamma.reshape(-1, 3), np.asarray(surface.gamma).reshape(-1, 3)).min()}
-
-
-def _coils_figure(coils, wout, nfp, title):
+def _coils_figure(coils, vmec, title):
     """Coils over the boundary coloured by B.n/|B| on a 64 x 64 nfp grid. mplot3d orders whole artists by depth, so
     the surface is drawn in toroidal sectors and each coil in pieces: the pieces behind the plasma are then hidden."""
     import matplotlib.pyplot as plt
     import numpy as np
     from essos.fields import BiotSavart
-    from essos.surfaces import BdotN_over_B, SurfaceRZFourier
-    surface = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=64, nphi=64 * nfp)
+    from essos.surfaces import BdotN_over_B
+    surface = _boundary(vmec, 64)
     g, bn = np.asarray(surface.gamma), np.asarray(BdotN_over_B(surface, BiotSavart(coils)))
     limit = max(float(np.max(np.abs(bn))), 1e-12)
     norm, cmap = plt.Normalize(-limit, limit), plt.get_cmap("RdBu_r")
     fig = plt.figure(figsize=(6.4, 4.6))
     ax = fig.add_subplot(projection="3d")
     for k in range(0, len(g) - 1, 8):
-        part = slice(k, k + 9)
-        ax.plot_surface(*g[part].transpose(2, 0, 1), facecolors=cmap(norm(bn[part])), rcount=9, ccount=g.shape[1],
+        part = slice(k, k + 10)  # one cell into the next sector, so that no crack shows between them
+        ax.plot_surface(*g[part].transpose(2, 0, 1), facecolors=cmap(norm(bn[part])), rcount=10, ccount=g.shape[1],
                         linewidth=0, antialiased=False, shade=False)
     for c in np.asarray(coils.gamma):
         c = np.vstack([c, c[:1]])
@@ -371,87 +364,33 @@ def _coils_figure(coils, wout, nfp, title):
     return fig
 
 
-TERMS = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance")
-
-
-def optimize(o, wout, vmec, out):
-    """Coils that minimize the mean |B.n|/|B| on the boundary of ``wout``, with length, curvature and distance penalties
-    above or below their thresholds, all dimensionless. The currents are then scaled to the on-axis |B| of ``wout``."""
-    import jax
-    import jax.numpy as jnp
+def optimize(o, vmec, out):
+    """Coils from :func:`essos.objective_functions.optimize_coils_for_wout`, with their files, figures and a line."""
     import numpy as np
-    from scipy.optimize import minimize
 
-    from essos.coils import Coils, CreateEquallySpacedCurves
-    from essos.fields import BiotSavart
-    from essos.losses import custom_loss
-    from essos.objective_functions import loss_coil_curvature, loss_coil_separation, loss_coil_surface_distance
-    from essos.surfaces import BdotN_over_B, SurfaceRZFourier
-
-    R = float(vmec.rmnc[-1, 0])
-    used = {"major_radius_m": R, "minor_radius_m": R / 2, **o}
-    used = {"max_length_m": 3 * np.pi * used["minor_radius_m"], "max_curvature_per_m": 5 / R,
-            "min_coil_distance_m": R / 10, "min_surface_distance_m": 0.3 * R, **used}
-    length, curvature = used["max_length_m"], used["max_curvature_per_m"]
-    d_coils, d_surface = used["min_coil_distance_m"], used["min_surface_distance_m"]
-    surface = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=30, nphi=30, range_torus="half period")
-    torus = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=30, nphi=30 * vmec.nfp)
-    curves = CreateEquallySpacedCurves(o["coils_per_half_period"], o["order"], used["major_radius_m"],
-                                       used["minor_radius_m"], n_segments=o["segments"], nfp=vmec.nfp, stellsym=True)
-
-    def terms(field, surface, torus):
-        c = field.coils
-        mean = jnp.mean(c.length)
-        return jnp.stack([jnp.mean(jnp.abs(BdotN_over_B(surface, field))),
-                          o["length_weight"] * jnp.mean(jnp.maximum(0, c.length / length - 1) ** 2),
-                          o["curvature_weight"] * loss_coil_curvature(c, curvature)
-                          / (curvature**2 * mean * len(c.length)),
-                          o["coil_distance_weight"] * loss_coil_separation(c, d_coils) / (d_coils * mean) ** 2,
-                          o["surface_distance_weight"] * loss_coil_surface_distance(c, torus, d_surface)
-                          / (d_surface**2 * mean)])
-
-    loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
-                       torus=torus)
-    loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * o["coils_per_half_period"]))}
-    each = jax.jit(lambda x: terms(loss.dofs_to_pytree(x)["field"], surface, torus))
-    history = [np.asarray(each(loss.starting_dofs))]
-    result = minimize(loss.value_and_grad, loss.starting_dofs, jac=True, method="L-BFGS-B",
-                      options={"maxfun": o["max_evaluations"]}, callback=lambda x: history.append(np.asarray(each(x))))
-    if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
-        raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
-                           f"{result.message}")
-    coils = loss.dofs_to_pytree(result.x)["field"].coils
-    # The loss does not depend on the current scale: fix it by the toroidal mean of |B| on the wout axis (s = 0).
-    phi = jnp.linspace(0, 2 * jnp.pi / vmec.nfp, 16, endpoint=False)
-    axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
-    B_axis = float(jnp.mean(jax.vmap(vmec.AbsB)(axis)))
-    coils = Coils(curves=coils.curves, currents=coils.dofs_currents_raw * B_axis
-                  / jnp.mean(jax.vmap(BiotSavart(coils).AbsB)(jax.vmap(vmec.to_xyz)(axis))))
+    from essos.objective_functions import optimize_coils_for_wout
+    coils, summary = optimize_coils_for_wout(vmec, **o)
+    history = summary.pop("history")
     coils.to_json(out.path("coils.json"))
-    boundary, bn = _boundary_outputs(out, wout, vmec, coils)
-    history = np.asarray(history)
-    summary = {"inputs": used, "evaluations": int(result.nfev), "iterations": len(history) - 1,
-               "loss_initial": float(history[0].sum()), "loss_final": float(result.fun),
-               "loss_terms_final": dict(zip(TERMS, history[-1].tolist())),
-               "mean_abs_B_dot_n_over_B": float(np.mean(np.abs(bn))),
-               "max_abs_B_dot_n_over_B": float(np.max(np.abs(bn))),
-               "on_axis_B_T": B_axis, **_coil_metrics(coils, boundary)}
     out.summary["optimize"] = summary
-    print(f"Coils after {result.nfev} evaluations: loss {summary['loss_initial']:.4g} -> {result.fun:.4g}, mean "
-          f"|B.n|/|B| {summary['mean_abs_B_dot_n_over_B']:.3g}, length {min(summary['lengths_m']):.3g}-"
-          f"{max(summary['lengths_m']):.3g} m (max {length:.3g}), curvature up to "
-          f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), on-axis |B| {B_axis:.4g} T", flush=True)
+    length, curvature = summary["inputs"]["max_length_m"], summary["inputs"]["max_curvature_per_m"]
+    print(f"Coils after {summary['evaluations']} evaluations: loss {summary['loss_initial']:.4g} -> "
+          f"{summary['loss_final']:.4g}, mean |B.n|/|B| {summary['mean_abs_B_dot_n_over_B']:.3g}, length "
+          f"{min(summary['lengths_m']):.3g}-{max(summary['lengths_m']):.3g} m (max {length:.3g}), curvature up to "
+          f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), on-axis |B| "
+          f"{summary['on_axis_B_T']:.4g} T", flush=True)
     if out.settings["vtk"]:
         current = np.repeat(np.asarray(coils.currents), np.asarray(coils.gamma).shape[1] + 1)
         coils.to_vtk(out.path("coils.vtu")[:-4], extra_data={"current_A": current})
+        _boundary_vtk(out, vmec, coils)
     if out.settings["figures"]:
         import matplotlib.pyplot as plt
         title = (f"{len(coils.gamma)} coils: $|B\\cdot n|/|B|$ mean {summary['mean_abs_B_dot_n_over_B']:.2g}, "
                  f"max {summary['max_abs_B_dot_n_over_B']:.2g}")
-        out.figure("coils", _coils_figure(coils, wout, vmec.nfp, title))
+        out.figure("coils", _coils_figure(coils, vmec, title))
         fig, ax = plt.subplots(figsize=(5, 3.4))
         ax.semilogy(history.sum(1), color="0.4", lw=3, alpha=0.5, label="total")
-        for k, name in enumerate(TERMS):
+        for k, name in enumerate(summary["loss_terms_final"]):
             if history[:, k].max() > 0:
                 ax.semilogy(np.where(history[:, k] > 0, history[:, k], np.nan), label=name)
         ax.set(xlabel="L-BFGS-B iteration", ylabel="weighted term", title="coil optimization",
@@ -489,7 +428,21 @@ def _polylines(path, xyz, point_data, cell_data):
                    cellData=cell_data)
 
 
-def trace(o, species, vmec, coils, electric_field, out, wout):
+def _births(vmec, s, n, rng):
+    """Angles (theta, phi) of ``n`` births on the surface ``s`` of ``vmec``, with a density proportional to the volume
+    element sqrt(g): the weight of the births of a uniform source. One field period is sampled on a 128 x 128 grid of
+    cells and repeated."""
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    theta, phi = np.meshgrid((np.arange(128) + 0.5) * 2 * np.pi / 128, (np.arange(128) + 0.5) * 2 * np.pi / vmec.nfp / 128)
+    weight = np.abs(np.asarray(jax.vmap(vmec.sqrtg)(jnp.stack([np.full(theta.size, s), theta.ravel(), phi.ravel()], 1))))
+    cell = rng.choice(weight.size, n, p=weight / weight.sum())
+    jitter = rng.uniform(-0.5, 0.5, (2, n)) * np.array([[2 * np.pi / 128], [2 * np.pi / vmec.nfp / 128]])
+    return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
+
+
+def trace(o, species, vmec, coils, electric_field, out):
     """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
     naming the failed orbits, or None."""
     import jax
@@ -506,8 +459,11 @@ def trace(o, species, vmec, coils, electric_field, out, wout):
     if "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
     else:
-        s = (np.arange(n) + 0.5) / n if lines else np.full(n, o["birth_s"])
-        angles = np.zeros((2, n)) if lines else rng.uniform(0, 2 * np.pi, (2, n))
+        s = (np.arange(n) + 0.5) / n if lines else np.resize(o["s"], n)
+        angles = np.zeros((2, n))
+        for value in () if lines else np.unique(s):
+            on = s == value
+            angles[:, on] = _births(vmec, value, on.sum(), rng)
         start = np.stack([s, *angles], axis=1)
         if coils is not None:
             start = np.asarray(jax.vmap(vmec.to_xyz)(jnp.asarray(start)))
@@ -573,8 +529,10 @@ def trace(o, species, vmec, coils, electric_field, out, wout):
         saved["energy_eV"] = energy = np.asarray(tracing.energy(), dtype=np.float64) / constants.ONE_EV
         E0 = o["energy_eV"]
         error = np.abs(energy / E0 - 1)
-        summary.update({"mean_final_energy_eV": float(np.nanmean(energy[np.arange(n), last])),
-                        "max_relative_energy_change": float(np.nanmax(np.where(np.isfinite(error), error, np.nan)))})
+        with warnings.catch_warnings():  # every orbit lost before a first save: no value
+            warnings.simplefilter("ignore", RuntimeWarning)
+            summary.update({"mean_final_energy_eV": float(np.nanmean(energy[np.arange(n), last])),
+                            "max_relative_energy_change": float(np.nanmax(np.where(np.isfinite(error), error, np.nan)))})
     if "lost" in summary:
         print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
               f"orbits at {times[-1]:.3g} s: {summary['loss_fraction']:.4g}", flush=True)
@@ -596,8 +554,8 @@ def trace(o, species, vmec, coils, electric_field, out, wout):
             point_data["energy_eV"] = saved["energy_eV"][pick]
         _polylines(out.path("lines.vtu" if lines else "orbits.vtu")[:-4], xyz[pick], point_data,
                    {"index": pick.astype(np.int32), "lost": lost[pick].astype(np.uint8)})
-        if vmec is not None and "boundary.vts" not in out.summary["files"]:
-            _boundary_outputs(out, wout, vmec, coils)
+        if vmec is not None:
+            _boundary_vtk(out, vmec, coils)
     if out.settings["figures"]:
         _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, coils is None, summary)
     if failed.any():
@@ -704,30 +662,36 @@ def run(parameters, folder=".", name="essos"):
     output = settings("output", parameters.get("output", {}))
     Path(output["directory"]).mkdir(parents=True, exist_ok=True)
     out = Outputs(str(Path(output["directory"]) / output.get("prefix", name)), output)
-    files = {key: str(Path(folder) / path) for key, path in parameters["field"].items()}
+    files = {key: str(Path(folder) / path) for key, path in parameters["field"].items()
+             if SCHEMA["field"][key].kind == "path"}
     import jax
     import matplotlib.pyplot as plt
 
     import essos
     from essos.coils import Coils
-    from essos.fields import Vmec
+    from essos.fields import ARIES_CS, Vmec
     device = jax.devices()[0]
     out.summary.update(versions={"essos": getattr(essos, "__version__", None) or _version(), "jax": jax.__version__,
                                  "python": platform.python_version()},
                        device=f"{device.platform}{'' if device.platform == 'cpu' else ' ' + device.device_kind} "
                               f"x{jax.device_count()}", wall_time_s={})
     vmec = Vmec(files["wout"]) if "wout" in files else None
+    if parameters["field"].get("scale_to_aries_cs"):
+        before = {"volavgB_T": float(vmec.nc.variables["volavgB"][()]), "minor_radius_m": float(vmec.Aminor_p)}
+        vmec = vmec.scaled_to_aries_cs()
+        out.summary["aries_cs_scaling"] = {**before, "b_scale": ARIES_CS[0] / before["volavgB_T"],
+                                           "r_scale": ARIES_CS[1] / before["minor_radius_m"]}
     coils = Coils.from_json(files["coils"]) if "coils" in files else None
     failure = None
     with plt.rc_context(STYLE):
         if "optimize" in parameters:
             t = time.perf_counter()
-            coils = optimize(settings("optimize", parameters["optimize"]), files["wout"], vmec, out)
+            coils = optimize(settings("optimize", parameters["optimize"]), vmec, out)
             out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
         if "trace" in parameters:
             t = time.perf_counter()
             failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                            files.get("electric_field"), out, files.get("wout"))
+                            files.get("electric_field"), out)
             out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     out.write_summary()
     print(f"Summary saved to {out.stem}_summary.json", flush=True)

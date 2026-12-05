@@ -1,5 +1,6 @@
-# Coils fitted to the reactor-scale QA boundary with explicit length, curvature and distance limits, then
-# 3.52 MeV alphas traced in their field; an orbit that crosses the equilibrium boundary is lost.
+# Coils optimized for the reactor-scale QA boundary with explicit length, curvature and distance limits, then
+# 3.52 MeV alphas born on the surface s = 0.25 and traced in their field; an orbit that crosses the equilibrium
+# boundary is lost.
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 
@@ -14,7 +15,7 @@ min_surface_distance_m = 2.5
 max_evaluations = 60
 
 [trace]
+s = 0.25
 particles = 16
-birth_s = 0.25
 time_s = 1e-5
 tolerance = 1e-7

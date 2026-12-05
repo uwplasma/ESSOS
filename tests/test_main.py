@@ -45,11 +45,23 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + 'time_s = "1e-5"\n', "[trace] time_s: expected a positive number, got '1e-5'"),
     (TRACE + "time_s = true\n", "[trace] time_s: expected a positive number, got True"),
     (TRACE + "time_s = nan\n", "[trace] time_s: expected a positive number"),
-    (TRACE + "birth_s = 1.5\n", "[trace] birth_s: expected a number in [0, 1]"),
+    (TRACE + "s = 1.5\n", "[trace] s: expected a number in [0, 1] or a list of them, got 1.5"),
+    (TRACE + "s = -0.1\n", "[trace] s: expected a number in [0, 1] or a list of them, got -0.1"),
+    (TRACE + "s = [0.2, 1.2]\n", "[trace] s: expected a number in [0, 1] or a list of them, got [0.2, 1.2]"),
+    (TRACE + "s = []\n", "[trace] s: expected a number in [0, 1] or a list of them"),
+    (TRACE + 's = ["a"]\n', "[trace] s: expected a number in [0, 1] or a list of them"),
+    (TRACE + "s = nan\n", "[trace] s: expected a number in [0, 1]"),
+    (TRACE + 'model = "field_line"\ns = 0.3\n', "[trace] s: not used by model field_line"),
+    (FIELD + "scale_to_aries_cs = 1\n\n[trace]\n", "[field] scale_to_aries_cs: expected true or false, got 1"),
+    (f'[field]\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\npositions = [[1.2, 0, 0]]\n',
+     "[field] scale_to_aries_cs needs wout and no coils"),
+    (f'[field]\nwout = "{WOUT}"\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\n',
+     "[field] scale_to_aries_cs needs wout and no coils"),
     (TRACE + 'pitch = [0.5, "a"]\n', "[trace] pitch: expected a number in [-1, 1]"),
     (TRACE + "particles = 2\npitch = [0.5, 0.1, 0.2]\n", "[trace] pitch: 3 values for 2 particles"),
     (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
-    (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and birth_s"),
+    (TRACE + "positions = [[0.5, 0, 0]]\ns = 0.3\n", "leave out particles and s"),
+    (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and s"),
     (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
     (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
     (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
@@ -144,7 +156,7 @@ def test_no_particle_or_every_particle_lost(tmp_path, monkeypatch, extra, lost):
     assert sorted(p.name for p in Path(".").iterdir()) == ["case.toml", "case_summary.json", "case_trace.npz"]
 
 
-def test_a_small_fit_then_trace_writes_every_coil_output(tmp_path, monkeypatch):
+def test_a_small_optimization_then_trace_writes_every_coil_output(tmp_path, monkeypatch):
     """One coil per half period, order 1, three evaluations: the coil files, figures and VTK arrays exist."""
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(FIELD + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
@@ -158,7 +170,7 @@ def test_a_small_fit_then_trace_writes_every_coil_output(tmp_path, monkeypatch):
     assert summary["optimize"]["evaluations"] <= 4 and len(summary["optimize"]["lengths_m"]) == 1
 
 
-def test_a_failed_orbit_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
+def test_a_failed_orbit_or_optimization_is_an_error(tmp_path, monkeypatch, capsys):
     """An orbit that reaches max_steps is neither lost nor confined, and makes the run fail after saving it."""
     import types
 
@@ -178,6 +190,136 @@ def test_a_failed_orbit_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
     assert "coil optimization failed" in capsys.readouterr().err
 
 
+QH = INPUTS / "wout_QH_simple_scaled.nc"  # volavgB 5.6678 T, Aminor_p 1.7 m: not of ARIES-CS size
+
+
+def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
+    """The factors are those of vmex.core.scaling.aries_cs_scales for this wout (read from VMEX 0.16), the scaled field
+    is the similar configuration, and its volume-rms |B| and minor radius, computed from the tables and from the boundary
+    rather than read from the wout, are the ARIES-CS ones."""
+    import jax
+    import jax.numpy as jnp
+
+    from essos.fields import ARIES_CS, Vmec
+    from essos.surfaces import SurfaceRZFourier
+
+    vmec = Vmec(str(QH))
+    scaled = vmec.scaled_to_aries_cs()
+    b, r = 1.0347170957973226, 1.0025882352940814  # VMEX: 5.8646 / volavgB and 1.7044 / Aminor_p
+    assert float(scaled.Aminor_p) == pytest.approx(ARIES_CS[1], rel=1e-12) == pytest.approx(r * float(vmec.Aminor_p))
+    points = jnp.array([[0.2, 0.7, 0.1], [0.6, 2.9, 0.4], [0.9, 5.0, 0.2]])
+    for name, factor in (("AbsB", b), ("sqrtg", r**3)):
+        np.testing.assert_allclose(jax.vmap(getattr(scaled, name))(points), factor * jax.vmap(getattr(vmec, name))(points),
+                                   rtol=1e-12)
+    np.testing.assert_allclose(jax.vmap(scaled.to_xyz)(points), r * jax.vmap(vmec.to_xyz)(points), rtol=1e-12)
+    np.testing.assert_allclose(jax.vmap(scaled.B_contravariant)(points), b / r * jax.vmap(vmec.B_contravariant)(points),
+                               rtol=1e-12)
+    # sqrt(<B^2>) = sqrt(int B^2 sqrt(g) / int sqrt(g)) on midpoint grids, one field period: the wout's volavgB to 1e-3.
+    s, theta, phi = np.meshgrid((np.arange(24) + 0.5) / 24, (np.arange(24) + 0.5) * 2 * np.pi / 24,
+                                (np.arange(24) + 0.5) * 2 * np.pi / vmec.nfp / 24, indexing="ij")
+    grid = jnp.stack([s.ravel(), theta.ravel(), phi.ravel()], 1)
+    B, g = jax.vmap(scaled.AbsB)(grid), jnp.abs(jax.vmap(scaled.sqrtg)(grid))
+    assert float(jnp.sqrt(jnp.sum(B**2 * g) / jnp.sum(g))) == pytest.approx(ARIES_CS[0], rel=1e-3)
+    # sqrt(mean cross-section area / pi) from the boundary, five toroidal angles in a half period: Aminor_p of VMEC, to 1e-3.
+    theta, areas = jnp.linspace(0, 2 * np.pi, 256, endpoint=False), []
+    for phi in (np.arange(5) + 0.5) * np.pi / vmec.nfp / 5:
+        xyz = np.asarray(jax.vmap(scaled.to_xyz)(jnp.stack([jnp.ones(256), theta, jnp.full(256, phi)], 1)))
+        R, Z = np.hypot(xyz[:, 0], xyz[:, 1]), xyz[:, 2]
+        areas.append(0.5 * abs(np.sum(R * np.roll(Z, -1) - np.roll(R, -1) * Z)))
+    assert np.sqrt(np.mean(areas) / np.pi) == pytest.approx(ARIES_CS[1], rel=1e-3)
+    assert float(scaled.scaled(1 / b, 1 / r).Aminor_p) == pytest.approx(float(vmec.Aminor_p), rel=1e-12)
+    np.testing.assert_allclose(SurfaceRZFourier.from_vmec(scaled).gamma, r * SurfaceRZFourier.from_vmec(vmec).gamma,
+                               rtol=1e-12)
+    with pytest.raises(ValueError, match="needs a Vmec read from a wout file"):
+        scaled.scaled_to_aries_cs()
+
+
+@pytest.mark.parametrize("s, lost", [(0, 0), (1, 4), (0.5, None)])
+def test_start_surfaces_zero_one_and_inside(tmp_path, monkeypatch, s, lost):
+    """Births sit on the surface s: on the axis, on the boundary (every orbit starts lost or leaves at once), inside."""
+    monkeypatch.chdir(tmp_path)
+    summary = run(tomllib.loads(TRACE.replace("[trace]\n", f"[trace]\ns = {s}\nparticles = 4\ntime_s = 2e-7\n")
+                                + "\n[output]\nfigures = false\n"), ".", "case")
+    saved = np.load("case_trace.npz")
+    np.testing.assert_array_equal(saved["start"][:, 0], s)
+    assert summary["trace"]["inputs"]["s"] == s and summary["trace"]["unresolved"] == 0
+    assert lost is None or summary["trace"]["lost"] == lost
+
+
+def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    summary = run(tomllib.loads(FIELD + '\n[trace]\nmodel = "field_line"\nparticles = 2\ntoroidal_turns = 2\n'), ".", "case")
+    assert "poincare.png" in summary["files"] and np.load("case_trace.npz")["poincare_R"].size > 0
+
+
+def test_a_list_of_start_surfaces_is_dealt_out_in_turn(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    run(tomllib.loads(TRACE.replace("[trace]\n", "[trace]\ns = [0.2, 0.6, 0.9]\nparticles = 7\ntime_s = 2e-7\n")
+                      + "\n[output]\nfigures = false\n"), ".", "case")
+    np.testing.assert_array_equal(np.load("case_trace.npz")["start"][:, 0], [0.2, 0.6, 0.9, 0.2, 0.6, 0.9, 0.2])
+
+
+def test_births_follow_the_volume_element():
+    """The fraction of births on the outboard half of the surface is that of the integral of sqrt(g), not 1/2."""
+    import jax
+    import jax.numpy as jnp
+
+    from essos.__main__ import _births
+    from essos.fields import Vmec
+
+    vmec = Vmec(str(WOUT))
+    theta, phi = _births(vmec, 0.5, 20000, np.random.default_rng(0))
+    assert phi.max() > 2 * np.pi * 0.9 and phi.min() < 0.1
+    t, p = np.meshgrid((np.arange(64) + 0.5) * 2 * np.pi / 64, (np.arange(64) + 0.5) * 2 * np.pi / 64)
+    g = np.abs(np.asarray(jax.vmap(vmec.sqrtg)(jnp.stack([jnp.full(t.size, 0.5), t.ravel(), p.ravel()], 1))))
+    expected = g[np.cos(t.ravel()) > 0].sum() / g.sum()
+    observed = np.mean(np.cos(theta) > 0)
+    assert expected > 0.52 and abs(observed - expected) < 4 * np.sqrt(expected * (1 - expected) / 20000)
+
+
+def test_scaling_with_an_optimization_and_an_electric_field(tmp_path, monkeypatch):
+    """Both use the scaled equilibrium: the coils carry its on-axis |B| (the wout's, times the factor), and Er stays in V/m
+    of the scaled device, whose minor radius sets E_s."""
+    pytest.importorskip("h5py")
+    from essos.electric_field import Electric_field_flux
+    from essos.fields import Vmec
+
+    monkeypatch.chdir(tmp_path)
+    field = f'[field]\nwout = "{QH}"\nscale_to_aries_cs = true\n'
+    summary = run(tomllib.loads(field + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
+                                "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "opt")
+    scaling = summary["aries_cs_scaling"]
+    assert scaling["b_scale"] == pytest.approx(1.0347170957973226) and scaling["r_scale"] == pytest.approx(1.0025882352940814)
+    scaled = Vmec(str(QH)).scaled_to_aries_cs()
+    assert summary["optimize"]["inputs"]["major_radius_m"] == pytest.approx(float(scaled.rmnc[-1, 0]))
+    axis = [float(scaled.AbsB(np.array([0.0, 0.0, p]))) for p in np.linspace(0, 2 * np.pi / scaled.nfp, 16, endpoint=False)]
+    assert summary["optimize"]["on_axis_B_T"] == pytest.approx(np.mean(axis))
+    Er = str(INPUTS / "Er.h5")
+    summary = run(tomllib.loads(field + f'electric_field = "{Er}"\n\n[trace]\ns = 0.3\nparticles = 2\ntime_s = 1e-7\n'
+                                "\n[output]\nfigures = false\n"), ".", "efield")
+    assert summary["trace"]["unresolved"] == 0 and summary["aries_cs_scaling"] == scaling
+    assert Electric_field_flux(Er, scaled).Aminor_p == pytest.approx(1.7044)
+
+
+def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypatch):
+    """optimize_coils_for_wout takes a wout path or a Vmec and returns the coils and the summary that the case file
+    writes, less the per-iteration history."""
+    from essos.fields import Vmec
+    from essos.objective_functions import optimize_coils_for_wout
+
+    monkeypatch.chdir(tmp_path)
+    keys = dict(coils_per_half_period=1, order=1, segments=12, max_evaluations=3)
+    summary = run(tomllib.loads(FIELD + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
+                                "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
+    coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
+    history = again.pop("history")
+    assert history.shape == (again["iterations"] + 1, 5) and set(again) == set(summary)
+    assert again["loss_final"] == summary["loss_final"] and again["inputs"] == summary["inputs"]
+    assert again["inputs"]["max_curvature_per_m"] == pytest.approx(5 / float(Vmec(str(WOUT)).rmnc[-1, 0]))
+    assert len(coils.gamma) == 4 and again["on_axis_B_T"] == summary["on_axis_B_T"]
+    assert optimize_coils_for_wout(str(WOUT), **keys)[1]["loss_final"] == again["loss_final"]
+
+
 def test_python_310_reads_toml_with_tomli(monkeypatch):
     import importlib
     import sys
@@ -191,8 +333,8 @@ def test_python_310_reads_toml_with_tomli(monkeypatch):
 
 
 @pytest.mark.slow
-def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_path, monkeypatch):
-    """The complex example at reduced size: the fitted coils carry the on-axis |B| of the wout, and the guiding-centre
+def test_optimized_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_path, monkeypatch):
+    """The complex example at reduced size: the optimized coils carry the on-axis |B| of the wout, and the guiding-centre
     energy, an invariant of a static field, is conserved to the tolerance."""
     import jax
     import jax.numpy as jnp
@@ -201,23 +343,23 @@ def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_pat
     from essos.constants import ALPHA_PARTICLE_MASS, ONE_EV
     from essos.fields import BiotSavart, Vmec
 
-    case = _case("fit_coils_and_trace_alphas.toml")
+    case = _case("optimize_coils_and_trace_alphas.toml")
     case["optimize"].update(max_evaluations=10, segments=24)
     case["trace"].update(particles=4)
     case["output"] = {"vtk": True}
     monkeypatch.chdir(tmp_path)
-    summary = run(case, INPUTS, "fit")
+    summary = run(case, INPUTS, "opt")
     assert {"coils.json", "coils.vtu", "boundary.vts", "coils.png", "optimization.png"} <= set(summary["files"])
-    points, arrays = _vtk("fit_coils.vtu")
+    points, arrays = _vtk("opt_coils.vtu")
     assert points == 12 * 25 and "current_A" in arrays  # 24 segments, closed
-    assert {"B_dot_n_over_B", "B_BiotSavart", "B_VMEC"} <= _vtk("fit_boundary.vts")[1]
+    assert {"B_dot_n_over_B", "B_BiotSavart", "B_VMEC"} <= _vtk("opt_boundary.vts")[1]
     assert summary["optimize"]["evaluations"] <= 11 and len(summary["optimize"]["lengths_m"]) == 3
-    field, vmec = BiotSavart(Coils.from_json("fit_coils.json")), Vmec(str(WOUT))
-    phi = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)  # not the grid of the fit
+    field, vmec = BiotSavart(Coils.from_json("opt_coils.json")), Vmec(str(WOUT))
+    phi = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)  # not the grid of the optimization
     axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
     B_coils = jnp.mean(jax.vmap(field.AbsB)(jax.vmap(vmec.to_xyz)(axis)))
     assert abs(B_coils / jnp.mean(jax.vmap(vmec.AbsB)(axis)) - 1) < 5e-3
-    saved = np.load("fit_trace.npz")
+    saved = np.load("opt_trace.npz")
     states, vpar = saved["trajectories"], saved["trajectories"][:, :, 3]
     AbsB = np.asarray(jax.vmap(jax.vmap(field.AbsB))(jnp.asarray(states[:, :, :3])))
     E0 = 3.52e6 * ONE_EV

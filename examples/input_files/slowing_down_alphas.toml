@@ -5,8 +5,8 @@
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 
 [trace]
+s = 0.25
 particles = 8
-birth_s = 0.25
 time_s = 1e-3
 timestep_s = 1e-7
 
