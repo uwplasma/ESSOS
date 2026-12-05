@@ -318,3 +318,55 @@ def test_pointwise_curvature_gradient_matches_finite_differences():
     fd = (kappa(x0 + h * d) - kappa(x0 - h * d)) / (2 * h)
     np.testing.assert_allclose(jvp, fd, rtol=1e-6, atol=1e-6 * float(jnp.abs(fd).max()))
     np.testing.assert_allclose(jax.jacfwd(kappa)(x0), jax.jacrev(kappa)(x0), rtol=1e-9, atol=1e-9)
+
+
+def test_scales_are_concrete_metadata_so_jit_after_grad_works():
+    """The current scale of Coils(Curves(d), currents) was a tracer when computed inside jit, even from concrete currents,
+    and a jitted function that had run on the concrete object failed on its cache keys (the metadata of the pytree is
+    compared with ==). The same held for scale_fixed of DiscretizedCoils(g) built under jax.grad."""
+    from essos.coils import CreateEquallySpacedCurves, DiscretizedCoils
+    from essos.fields import BiotSavart
+    from essos.objective_functions import loss_coil_separation
+
+    base = CreateEquallySpacedCurves(n_curves=2, order=3, R=5., r=1.5, n_segments=24, nfp=2, stellsym=True)
+    d, currents = base.dofs, jnp.array([1e6, 1.2e6])
+
+    def separation(d):
+        return loss_coil_separation(Coils(Curves(d, n_segments=24, nfp=2, stellsym=True), currents=currents), 4.0)
+
+    v = jnp.asarray(np.random.default_rng(0).standard_normal(d.shape))
+    h = 1e-6
+    fd = (separation(d + h * v) - separation(d - h * v)) / (2 * h)  # concrete calls first
+    grad = jax.jit(jax.grad(separation))(d)
+    np.testing.assert_allclose(jnp.vdot(grad, v), fd, rtol=1e-7)
+    assert type(Coils(Curves(d), currents=[1e6, 1.2e6]).currents_scale) is float
+    assert jax.jit(lambda d: Coils(Curves(d), currents=currents).currents_scale)(d) == 1.1e6
+
+    gamma = DiscretizedCoils.from_Coils(Coils(base, currents=[1e6, 1.2e6])).gamma[:2]
+    pts = jnp.array([5.2, 0.1, 0.3])
+
+    def field_energy(g):
+        return jnp.sum(BiotSavart(DiscretizedCoils(g, currents, nfp=2, stellsym=True)).B(pts) ** 2)
+
+    w = jnp.asarray(np.random.default_rng(1).standard_normal(gamma.shape))
+    fd = (field_energy(gamma + h * w) - field_energy(gamma - h * w)) / (2 * h)
+    for grad in (jax.grad(field_energy), jax.jit(jax.grad(field_energy))):
+        np.testing.assert_allclose(jnp.vdot(grad(gamma), w), fd, rtol=1e-7)
+
+
+def test_discretized_scale_fixed_is_a_constant_of_the_gradient():
+    """scale_fixed is computed once from max |gamma| and kept: where the maximum is attained twice (a symmetric curve)
+    its derivative split the gradient of any loss of dofs_gamma, which differed from the finite difference at a fixed scale."""
+    from essos.coils import CreateEquallySpacedCurves, DiscretizedCoils
+
+    base = CreateEquallySpacedCurves(n_curves=2, order=3, R=5., r=1.5, n_segments=24, nfp=2, stellsym=True)
+    gamma = DiscretizedCoils.from_Coils(Coils(base, currents=[1e6, 1.2e6])).gamma[:2]
+    currents = jnp.array([1e6, 1.2e6])
+    a = jnp.abs(gamma)
+    assert int(jnp.sum(a >= a.max() * (1 - 1e-12))) == 2  # the tie
+    scale = float(a.max())
+    loss = lambda g, **kw: jnp.sum(DiscretizedCoils(g, currents, nfp=2, stellsym=True, **kw).dofs_gamma ** 2)
+    w = jnp.asarray(np.random.default_rng(1).standard_normal(gamma.shape))
+    h = 1e-6
+    fd = (loss(gamma + h * w, scale_fixed=scale) - loss(gamma - h * w, scale_fixed=scale)) / (2 * h)
+    np.testing.assert_allclose(jnp.vdot(jax.grad(loss)(gamma), w), fd, rtol=1e-7)
