@@ -1191,3 +1191,80 @@ def test_finite_beta_K_satisfies_the_magnetic_differential_equation():
     big = np.abs(ks[:, j]) > 0.05 * np.abs(ks[:, j]).max()
     assert not kc.any() and big.sum() >= 2
     np.testing.assert_allclose(ks[big, j], expected[big], rtol=5e-3)
+
+
+def _single_harmonics(modes, mode_tolerance=1e-6):
+    """|B| = B0 (1 + sum_j a_j r^m_j cos(m_j theta - k_j zeta)), constant iota and G, I = 0."""
+    s = np.linspace(0.005, 0.995, 50)
+    bmnc = np.stack([np.full_like(s, B0)] + [B0 * a * np.sqrt(s)**m for m, _, a in modes])
+    return BoozerField.from_booz(s, bmnc, [0] + [m for m, _, _ in modes], [0] + [k for _, k, _ in modes],
+                                 np.full_like(s, IOTA), np.full_like(s, G), np.zeros_like(s), dpsi_ds=-PSI0, nfp=1,
+                                 mode_tolerance=mode_tolerance, angle_grid=None)
+
+
+def _trace_at(field, theta, pitch, tmax, dt, n_save, method="dopri8", speed=V0):
+    n = len(pitch)
+    return trace_boozer(field, jnp.full(n, 0.3), jnp.asarray(theta, float), jnp.zeros(n), jnp.asarray(pitch, float),
+                        speed=speed, mass=M, charge=Q, tmax=tmax, timestep=dt, n_save=n_save,
+                        devices=jax.devices()[:1], method=method, progress=False)
+
+
+@pytest.mark.slow
+def test_bounce_period_of_a_trapped_orbit_is_the_pendulum_period():
+    """|B| = B0 (1 - eps r cos theta), I = 0: with theta' = iota v_par B / G and
+    v_par' = -iota mu B dB/dtheta / G (``guiding_center_rhs``) the bounce motion is a pendulum of
+    frequency w0 = iota B0 sqrt(mu B0 eps r) / G and amplitude sin^2(theta_b / 2) = v_par0^2 / (4 mu B0 eps r),
+    period T = 4 K(sin^2(theta_b / 2)) / w0. The pendulum drops B / B0 - 1 = O(eps r) from theta' and from the
+    energy, so it is the leading order only: T_pendulum is 0.76 eps r short (measured below). The same system is
+    one-dimensional, with v_par^2 / 2 + mu B conserved, so its period is the exact quadrature
+    T = 4 int_0^theta_b dtheta / (iota B v_par / G), with v_par from the energy. Only the radial excursion, which a speed
+    of V0 / 20 makes small, is left out of it: |T / T_exact - 1| < 1e-3 (measured 1e-4 to 4e-4), against
+    |T / T_pendulum - 1| < 1.5 eps r. Births at theta = 0 with theta_b = 1 rad for eps = 0.04 and 0.01."""
+    from scipy.integrate import quad
+    from scipy.special import ellipk
+    r, speed = np.sqrt(0.3), V0 / 20
+    for eps in (0.04, 0.01):
+        er = eps * r
+        a = 2 * er * np.sin(0.5)**2 / (1 - er)
+        pitch = np.sqrt(a / (1 + a))
+        mu = speed**2 * (1 - pitch**2) / (2 * B0 * (1 - er))
+        k2 = (pitch * speed)**2 / (4 * mu * B0 * er)
+        period = 4 * ellipk(k2) / (IOTA * B0 * np.sqrt(mu * B0 * er) / G)
+        B = lambda theta: B0 * (1 - er * np.cos(theta))
+        energy = (pitch * speed)**2 / 2 + mu * B(0.0)
+        theta_b = np.arccos((1 - energy / (mu * B0)) / er)
+        # theta = theta_b sin(phi) removes the inverse-square-root singularity at the turning point
+        integrand = lambda phi: theta_b * np.cos(phi) / (IOTA / G * B(theta_b * np.sin(phi))
+                                                         * np.sqrt(2 * (energy - mu * B(theta_b * np.sin(phi)))))
+        exact = 4 * quad(integrand, 0, np.pi / 2 - 1e-9, epsabs=0, epsrel=1e-12)[0]
+        out = _trace_at(_single_harmonics([(1, 0, -eps)]), [0.0], [pitch], 3 * period, period / 2000, 601, speed=speed)
+        t, v = out.times, out.states[0, :, 3]
+        i = np.flatnonzero(np.sign(v[1:]) != np.sign(v[:-1]))
+        crossings = t[i] - v[i] * (t[i + 1] - t[i]) / (v[i + 1] - v[i])
+        assert crossings.size >= 5
+        measured = 2 * np.mean(np.diff(crossings))
+        assert abs(measured / exact - 1) < 1e-3, (eps, np.diff(crossings) / exact)
+        assert abs(measured / period - 1) < 1.5 * er, (eps, np.diff(crossings) / period)
+
+
+@pytest.mark.slow
+def test_helical_momentum_is_exact_for_one_helicity_and_broken_linearly_by_a_second():
+    """|B| = B0 (1 - 0.1 r cos(theta - 2 zeta)): J = 2 P_theta + P_zeta is conserved to the Dopri5
+    error at dt = 4e-8 s (bound 1e-9 of q psi0 s, measured 3.6e-10; Dopri8 gives 2e-14) while P_zeta alone moves by 2-6 %. Adding
+    delta r cos(theta - zeta) breaks the symmetry; dJ/dt = -dH/d(angle) is first order in delta, so the
+    drift of J over the same time scales as delta^1: exponent from delta = 1e-3 and 4e-3 in [0.9, 1.1]."""
+    theta, pitch = [0.0, 1.0, 2.0, 3.0], [0.9, 0.3, -0.5, 0.1]
+    drifts = []
+    for delta in (0.0, 1e-3, 4e-3):
+        f = _single_harmonics([(1, 2, -0.1), (1, 1, delta)], mode_tolerance=-1)  # keep the zero mode: one compilation
+        out = _trace_at(f, theta, pitch, 1e-4, 4e-8, 21, "dopri5")
+        assert not out.lost.any()
+        s, th, ze, vpar = (out.states[..., i] for i in range(4))
+        B = np.asarray(jax.vmap(f.modB)(s.ravel(), th.ravel(), ze.ravel())).reshape(s.shape)
+        p_theta, p_zeta = Q * PSI0 * s, M * vpar * G / B - Q * IOTA * PSI0 * s  # White 2014, eq. 4.25, I = 0
+        drift = lambda p: np.abs(p - p[:, :1]).max(axis=1) / (Q * PSI0 * 0.3)
+        drifts.append(drift(2 * p_theta + p_zeta))
+        if not delta:
+            assert drifts[0].max() < 1e-9 and drift(p_zeta).min() > 1e-2
+    exponent = np.log(drifts[2] / drifts[1]) / np.log(4.0)
+    assert np.all((exponent > 0.9) & (exponent < 1.1)), exponent

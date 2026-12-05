@@ -310,7 +310,7 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
   and read the per-line mask from `tracing.boundary_hits`.
 - **Step budget and tolerances.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
   so a trace that cannot finish returns instead of running unbounded; an adaptive orbit that reaches it is `failed`.
-  Adaptive models default to `rtol=1e-8` and `atol=rtol`; fixed-step models to `timestep=1e-8`.
+  Adaptive models default to `rtol=1e-8` and `atol=rtol`, each a scalar or one value per state component (scalars for VMEC guiding centres); fixed-step models to `timestep=1e-8`.
 - **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
