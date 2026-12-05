@@ -41,6 +41,19 @@ def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
         for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
             assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
 
+def test_biot_savart_coil_chunks_run_inside_shard_map():
+    # A user's shard_map over points: the chunk sum varies over the mesh axis, so the scan carry must too.
+    try:
+        from jax import shard_map
+    except ImportError:  # JAX < 0.7
+        from jax.experimental.shard_map import shard_map
+    from jax.sharding import Mesh, PartitionSpec as P
+    coils, mesh = MockCoils(), Mesh(np.asarray(jax.devices()), ("d",))
+    points = random.uniform(random.PRNGKey(1), (2 * len(jax.devices()), 3)) + 2.0
+    field = jax.vmap(lambda p: _biot_savart(p, coils.gamma, coils.gamma_dash, coils.currents, 2))
+    sharded = shard_map(field, mesh=mesh, in_specs=P("d"), out_specs=P("d"))
+    np.testing.assert_allclose(jax.jit(sharded)(points), field(points), rtol=1e-13)
+
 def test_biot_savart_initialization():
     coils = MockCoils()
     biot_savart = BiotSavart(coils)
@@ -701,7 +714,13 @@ def test_asymmetric_vmec_cartesian_field_and_coordinate_derivatives(ntor):
         np.testing.assert_allclose(shifted.B(point), jax.jacfwd(shifted.to_xyz)(point) @ shifted.B_contravariant(point),
                                    rtol=2e-11, atol=2e-11)
         np.testing.assert_allclose(shifted.dAbsB_by_dX(point), jax.grad(shifted.AbsB)(point), rtol=1e-11, atol=1e-11)
-        np.testing.assert_allclose(shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point), rtol=1e-11, atol=1e-11)
+        grad, jac = shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point)
+        # d_s B_s is zero here and enters neither curl B nor grad |B| (B^s = 0); near the axis both paths return
+        # round-off of terms that grow as s^-3/2 (2e-5 at s = 1e-8). Every other entry keeps 1e-11.
+        exact = np.ones((3, 3), bool)
+        exact[0, 0] = False
+        np.testing.assert_allclose(grad[exact], jac[exact], rtol=1e-11, atol=1e-11)
+        np.testing.assert_allclose(grad[0, 0], jac[0, 0], rtol=0, atol=1e-11 + 1e-16 * float(point[0])**-1.5)
 
 
 def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
