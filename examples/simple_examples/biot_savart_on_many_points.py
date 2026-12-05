@@ -1,8 +1,7 @@
-"""Coil field on a million points, in chunks, split over every GPU of this process.
+"""Coil field on a million points, in chunks, split over every device of this process.
 
 ``solvax.chunk_map`` evaluates ``chunk`` points at a time on each device, so memory stays bounded however many
-points there are; with several GPUs each one takes its share. On a CPU the points stay on one device to keep memory
-low; a mesh over the CPU devices, Mesh(np.asarray(jax.devices()), ("points",)), can be faster at several times the memory.
+points there are; each GPU, or each CPU device (one per core), takes its share.
 """
 import os
 from time import time
@@ -20,13 +19,13 @@ R, phi, Z = np.meshgrid(np.linspace(0.8, 1.5, 100), np.linspace(0, 2 * np.pi, 10
                         np.linspace(-0.35, 0.35, 100), indexing="ij")
 points = jnp.asarray(np.stack([R * np.cos(phi), R * np.sin(phi), Z], -1).reshape(-1, 3))
 
-gpus = [d for d in jax.devices() if d.platform != "cpu"]
-mesh = Mesh(np.asarray(gpus), ("points",)) if len(gpus) > 1 else None
+devices = jax.local_devices()
+mesh = Mesh(np.asarray(devices), ("points",)) if len(devices) > 1 else None
 chunk = 4096  # points per device at a time; temporaries grow with chunk x coils x segments
 evaluate = jax.jit(lambda p: chunk_map(field.B, p, chunk_size=chunk, mesh=mesh))
 evaluate(points).block_until_ready()  # compile
 start = time()
 B = evaluate(points).block_until_ready()
 elapsed = time() - start
-print(f"|B| on {len(points):,} points in {elapsed:.2f} s on {max(1, len(gpus))} {jax.default_backend()} device(s), "
+print(f"|B| on {len(points):,} points in {elapsed:.2f} s on {len(devices)} {jax.default_backend()} device(s), "
       f"{1e9 * elapsed / len(points):.0f} ns per point; mean |B| = {float(jnp.mean(jnp.linalg.norm(B, axis=1))):.4f} T")
