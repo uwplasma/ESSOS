@@ -409,6 +409,12 @@ class Vmec():
     in-memory wout object with the wout variable names (e.g. a VMEX ``WoutData``;
     no file is written and gradients flow) or live arrays (:meth:`from_arrays`).
 
+    A DESC output (``.h5``) or a GVEC state (``*_State_*.dat``) is read without
+    DESC or GVEC (:mod:`essos.equilibria`) and sampled on ``ns`` VMEC surfaces;
+    with ``ns = 201`` |B| matches DESC's own to 1e-7 to 1e-6 of its peak, set by
+    the radial spline near the axis and the edge (2e-8 between them in the
+    precise QA and QH). Stellarator-symmetric equilibria only.
+
     The guiding-centre quantities come from one representation, the R, Z
     series and the B^contra (bsup) tables: B_cov = g_ij B^j with g_ij = e_i.e_j
     and |B| = sqrt(B_cov.B^contra), so that |B|^2 = B_cov.B^contra holds to
@@ -430,7 +436,8 @@ class Vmec():
     """
     coordinates = "vmec"
 
-    def __init__(self, wout_filename, ntheta=50, nphi=50, close=True, range_torus='full torus', mode_tolerance=0.0):
+    def __init__(self, wout_filename, ntheta=50, nphi=50, close=True, range_torus='full torus', mode_tolerance=0.0,
+                 ns=201):
         if not isinstance(wout_filename, (str, os.PathLike)):  # an in-memory wout, e.g. a VMEX WoutData
             w, kwargs = wout_filename, dict(ntheta=ntheta, nphi=nphi, close=close, range_torus=range_torus,
                                             mode_tolerance=mode_tolerance)
@@ -442,7 +449,17 @@ class Vmec():
             return
         self.wout_filename = wout_filename
         from netCDF4 import Dataset
-        self.nc = Dataset(self.wout_filename)
+        self.nc = None if str(wout_filename).endswith('.dat') else Dataset(self.wout_filename)
+        if self.nc is None or '__class__' in self.nc.variables:  # a GVEC state or a DESC output
+            from essos import equilibria
+            if self.nc is not None:
+                self.nc.close()
+            sample, *resolution = (equilibria.gvec if self.nc is None else equilibria.desc)(wout_filename)
+            self.__dict__.update(Vmec.from_arrays(**equilibria.wout_arrays(sample, *resolution, ns=ns), ntheta=ntheta,
+                                                  nphi=nphi, close=close, range_torus=range_torus,
+                                                  mode_tolerance=mode_tolerance).__dict__)
+            self.wout_filename = wout_filename
+            return
         try:
             variables = self.nc.variables
             lasym = any(bool(np.asarray(variables[name][:]).item())
