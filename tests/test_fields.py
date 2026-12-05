@@ -1074,14 +1074,14 @@ def test_discretized_circle_has_the_exact_central_difference_length_curvature_an
 
 
 def test_fourier_circle_field_off_the_axis_matches_the_elliptic_integral_form():
-    """B_z and B_rho of a circular loop (Smythe 1950 section 7.10; Jackson eq. 5.37) with
-    m = 4 R rho / ((R + rho)^2 + z^2). The coil quadrature is the periodic trapezoidal rule on an analytic
-    integrand, which converges geometrically at a rate set by the distance to the filament (Trefethen and
-    Weideman, SIAM Review 56, 2014, Theorem 3.2); at N = 64 and a distance of at least 0.3 R the bound is below
-    1e-10, the tolerance. The length 2 pi R and curvature 1/R are exact for the Fourier circle."""
+    """B_z and B_rho of a circular loop in closed form (Smythe 1950 section 7.10; they follow from A_phi, Jackson
+    eq. 5.37, by B = curl A) with m = 4 R rho / ((R + rho)^2 + z^2). The coil quadrature is the periodic
+    trapezoidal rule on an analytic integrand, which converges geometrically at a rate set by the distance to the
+    filament (Trefethen and Weideman, SIAM Review 56, 2014, Theorem 3.2); at N = 64 and a distance of at least
+    0.3 R the bound is below 1e-10, the tolerance. The length 2 pi R and curvature 1/R are exact for the Fourier
+    circle."""
     from scipy.special import ellipe, ellipk
-    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(RADIUS).at[0, 1, 1].set(RADIUS)  # x = R cos, y = R sin
-    coils = Coils(Curves(dofs, n_segments=N, nfp=1, stellsym=False), jnp.array([CURRENT]))
+    coils = _circular_loop(RADIUS, CURRENT, N)
     np.testing.assert_allclose(coils.length, 2 * np.pi * RADIUS, rtol=1e-13)
     np.testing.assert_allclose(coils.curvature, 1 / RADIUS, rtol=1e-12)
     field, phi = BiotSavart(coils), 0.37

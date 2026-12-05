@@ -729,6 +729,11 @@ class _EventSteps(PIDController):
 
     def adapt_step_size(self, t0, t1, y0, y1, *rest):
         keep, next_t0, next_t1, jump, state, result = super().adapt_step_size(t0, t1, y0, y1, *rest)
+        if self.dtmin is not None and len(rest[-1]) == 2:  # the controller state of diffrax 0.7.0; 0.7.1 adds at_dtmin
+            # diffrax 0.7.0 keeps a step at dtmin only if t1 - t0 <= dtmin, but t0 + dtmin - t0 can exceed dtmin by the
+            # rounding of t0: such a step is rejected and retried with the same dt until max_steps. Keep it, as 0.7.1 does.
+            stuck = ~keep & (t1 - t0 <= self.dtmin + 8 * jnp.finfo(jnp.result_type(t1)).eps * jnp.abs(t1))
+            keep, next_t0, next_t1 = keep | stuck, jnp.where(stuck, t1, next_t0), jnp.where(stuck, t1 + (next_t1 - next_t0), next_t1)
         for g in self.events:
             a, b = lax.stop_gradient(g(y0)), lax.stop_gradient(g(y1))
             coarse = (a * b > 0) & (jnp.minimum(jnp.abs(a), jnp.abs(b)) > self.floor) & (jnp.abs(b - a) > 0.5 * jnp.minimum(jnp.abs(a), jnp.abs(b)))
@@ -1039,7 +1044,8 @@ class Tracing():
     in m; v_par is in m/s.
 
     Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
-    ``rtol``, in the units of that component); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
+    ``rtol``, in the units of that component); each is a scalar or has one entry per state component (not for VMEC
+    guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
     """
@@ -1218,6 +1224,15 @@ class Tracing():
             _warn_relativistic(self.particles, model)
             if self.species is not None:
                 _warn_electron_table_range(self.particles, self.species, model)
+        if model in _ADAPTIVE_MODELS or model == 'GuidingCenterCollisionsMuAdaptative':
+            for name, tol in (("rtol", self.rtol), ("atol", self.atol)):
+                shape, state = np.shape(tol), self.initial_conditions.shape[-1]
+                if shape not in ((), (state,)):
+                    raise ValueError(f"{name} must be a scalar or have one entry per state component ({state} for "
+                                     f"{model}), got shape {shape}")
+                if shape and self._axis_regular:
+                    raise ValueError(f"{name}: VMEC guiding centers integrate in a chart that mixes s and theta, "
+                                     "so their tolerances must be scalars")
         if self.times_to_trace is None:
             self.times = jnp.linspace(0, self.maxtime, 100,endpoint=True)
         else:
@@ -1264,6 +1279,11 @@ class Tracing():
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]
             if len(result) > 3:
                 self.lost_energies, self.lost_positions = result[3:]
+            # An orbit that reached the boundary before its solve failed (a stopping criterion beyond the boundary, see
+            # LevelsetStoppingCriterion) is lost at the crossing time, as in SIMPLE and simsopt, and not also unresolved.
+            self.failed = self.failed & ~(self.lost_times >= 0)
+            self.failure_times = jnp.where(self.failed, self.failure_times, jnp.inf)
+            self.total_particles_unresolved = jnp.sum(self.failed)
 
     def _trajectory_function(self):
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
@@ -1401,18 +1421,27 @@ class Tracing():
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
     def _adaptive_tolerances(self, flag=False):
-        """Use a fixed one-radian scale for periodic angles, independent of winding."""
+        """Use a fixed one-radian scale for periodic angles, independent of winding.
+
+        A tolerance with one entry per state component gets one more, the largest, for the failure flag.
+        """
+        n = self.initial_conditions.shape[-1]
         if self._axis_regular:
-            size = self.initial_conditions.shape[-1] + 1 + int(flag)
+            size = n + 1 + int(flag)
             angles = (2, size - 1 - int(flag))  # phi and Theta, before any failure flag
         elif self.model == 'FieldLineToroidal' or (isinstance(self.field, Vmec)
                 and self.model in ('FieldLineAdaptative', 'FieldLineArclength')):
-            size, angles = self.initial_conditions.shape[-1] + int(flag), (1, 2)
-        else:
+            size, angles = n + int(flag), (1, 2)
+        elif jnp.ndim(self.rtol) == jnp.ndim(self.atol) == 0:
             return self.rtol, self.atol
-        rtol = jnp.broadcast_to(jnp.asarray(self.rtol, dtype=float), (size,))
-        atol = jnp.broadcast_to(jnp.asarray(self.atol, dtype=float), (size,))
-        indices = jnp.asarray(angles)
+        else:
+            size, angles = n + int(flag), ()
+
+        def per_state(tol):
+            tol = jnp.asarray(tol, dtype=float)
+            return jnp.broadcast_to(tol, (size,)) if tol.ndim == 0 else jnp.append(tol, jnp.full(int(flag), tol.max()))
+        rtol, atol = per_state(self.rtol), per_state(self.atol)
+        indices = jnp.asarray(angles, dtype=int)
         # atol + rtol * (1 rad) also supports purely relative user tolerances.
         atol = atol.at[indices].add(rtol[indices])
         if flag:
@@ -1440,8 +1469,8 @@ class Tracing():
         if model == 'GuidingCenterCollisionsMuAdaptative':
             rtol, atol = self._adaptive_tolerances(flag)
             controller = ClipStepSizeController(
-                controller=PIDController(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol,
-                                         dtmin=dt0, dtmax=1.e-4, force_dtmin=True),
+                controller=_EventSteps(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol,
+                                       dtmin=dt0, dtmax=1.e-4, force_dtmin=True),
                 step_ts=self.times, store_rejected_steps=self.rejected_steps)
         elif model in _ADAPTIVE_MODELS:
             rtol, atol = self._adaptive_tolerances(flag)
@@ -1783,7 +1812,9 @@ class Tracing():
         criterion (see ``stopped`` and ``event_mask``), and NaN for failed orbits
         (``failed``, ``failure_times``) not lost before failing. Such an orbit is
         neither lost nor confined: the fraction at each saved time is over the orbits
-        resolved at that time. Fixed-step GuidingCenter, FullOrbit and FieldLine
+        resolved at that time. An orbit lost and then failed is lost, at its crossing
+        time: ``Tracing`` clears its ``failed`` flag, so that ``total_particles_lost``
+        and ``total_particles_unresolved`` count disjoint orbits. Fixed-step GuidingCenter, FullOrbit and FieldLine
         raise when max_steps is reached. Collision models also return the energy and
         position at the loss.
         """
