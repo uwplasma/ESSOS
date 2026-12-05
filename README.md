@@ -94,7 +94,7 @@ coils = Coils(curves=CreateEquallySpacedCurves(3, 3, 10.0, 5.6, n_segments=45,
 L = (custom_loss(lambda field, surface: abs(BdotN_over_B(surface, field)).sum(),
                  "field", surface=surface)
      + custom_loss(lambda field: (field.coils.length - 32.0).clip(0).mean(), "field")
-     + custom_loss(lambda field: (field.coils.curvature - 0.1).clip(0).mean(), "field"))
+     + custom_loss(lambda field: (field.coils.curvature - 0.4).clip(0).mean(), "field"))
 L.dependencies = {"field": BiotSavart(coils)}
 
 result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 400})
