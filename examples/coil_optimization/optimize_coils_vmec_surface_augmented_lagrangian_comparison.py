@@ -1,15 +1,13 @@
 import os
 from time import time
-import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
-from essos.losses import custom_loss, base_loss
+from essos.losses import custom_loss
 
 import essos.augmented_lagrangian as alm
-from functools import partial
 #  The penalty optimization uses L-BFGS-B, which takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 
@@ -108,9 +106,6 @@ epsilon=1.e-8
 omega_tol=1.e-7    #desired grad_tolerance, associated with grad of lagrangian to main parameters
 eta_tol=1.e-7    #desired contraint tolerance, associated with variation of contraints
 
-#curvature_constraint=alm.ScaledConstraint(alm.eq(loss_curvature_contraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
-#length_constraint=alm.ScaledConstraint(alm.eq(loss_length_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
-#field_constraint=alm.ScaledConstraint(alm.eq(BdotN_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
 curvature_constraint=alm.eq(loss_curvature_contraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 length_constraint=alm.eq(loss_length_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 field_constraint=alm.eq(BdotN_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)

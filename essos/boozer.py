@@ -28,6 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from solvax import cubic_spline, cubic_spline_coefficients, piecewise_cubic_evaluate
+from solvax.ode import DOPRI5_4, DOPRI8_7, RK4_2, erk_step
 
 from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV
 
@@ -451,37 +452,19 @@ class BoozerTrace:
 
 
 def _rk_step(rhs, y, dt, method):
-    if method == "rk4":
-        k1 = rhs(y)
-        k2 = rhs(y + 0.5 * dt * k1)
-        k3 = rhs(y + 0.5 * dt * k2)
-        k4 = rhs(y + dt * k3)
-        return y + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-    from diffrax import Dopri5, Dopri8
-
-    tableau = {"dopri5": Dopri5, "dopri8": Dopri8}[method].tableau
-    stages = [rhs(y)]
-    for weights in tableau.a_lower[:np.flatnonzero(tableau.b_sol)[-1]]:
-        stages.append(rhs(y + dt * sum(a * k for a, k in zip(weights, stages) if a)))
-    return y + dt * sum(b * k for b, k in zip(tableau.b_sol, stages) if b)
+    return erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method])[0]
 
 
 # attempted adaptive steps allowed per saved interval before a particle is failed
 MAX_ATTEMPTS = 1_000_000
 # Largest nu h of an adaptive collisional step: the Euler-Maruyama kick has a weak error of order nu h.
 MAX_COLLISIONAL_STEP = 0.02
+_PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
 
 def _embedded_step(rhs, y, dt, scale, method):
     """Dormand-Prince solution and its error norm (<= 1 accepts) against ``scale``."""
-    from diffrax import Dopri5, Dopri8
-
-    tableau = (Dopri8 if method == "adaptive8" else Dopri5).tableau
-    stages = [rhs(y)]
-    for weights in tableau.a_lower:
-        stages.append(rhs(y + dt * sum(a * k for a, k in zip(weights, stages) if a)))
-    y1 = y + dt * sum(b * k for b, k in zip(tableau.b_sol, stages) if b)
-    error = dt * sum(e * k for e, k in zip(tableau.b_error, stages) if e)
+    y1, error, _ = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method])
     return y1, jnp.sqrt(jnp.mean((error / scale) ** 2))
 
 

@@ -29,7 +29,7 @@ More examples are in the `examples` folder.
 CPU, GPU and multi-device defaults
 ----------------------------------
 
-ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``~/.cache/essos/xla``.
+ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, splits the points of ``B_on_surface`` (and so of every normal-field loss) over the devices in memory-bounded chunks, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``~/.cache/essos/xla``.
 
 .. list-table::
    :header-rows: 1
@@ -52,55 +52,18 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
    * - ``XLA_PYTHON_CLIENT_PREALLOCATE=false``
      - JAX preallocates most GPU memory
      - Several processes share one GPU
+   * - ``ESSOS_SURFACE_CHUNK`` or ``B_on_surface(..., chunk_size=)``
+     - points per chunk from the free device memory (at most 1 GiB, 200 bytes per point and coil node)
+     - A smaller chunk to fit a large surface; ``0`` for all points at once
    * - ``ESSOS_XLA_CACHE``
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
 
-Several nodes
--------------
-
-Tracing splits its particles over the tasks of one ``srun`` step when the script joins them first:
-
-.. code-block:: python
-
-   import jax
-   jax.distributed.initialize()  # first: before importing essos and before any JAX computation
-   import numpy as np
-   from essos.dynamics import Tracing
-   ...
-   tracing = Tracing(...)
-   if jax.process_index() == 0:  # every task holds every result; write files once
-       np.save("trajectories.npy", tracing.trajectories)
-
-Every task must run the same script with the same particles and fields. Each task traces an equal slice of the
-particles on its own devices, and every task receives all trajectories and loss fractions in particle order;
-collisions draw the same random numbers per particle as one process. Without ``jax.distributed.initialize()``
-the tasks of a step stay independent processes. Gradients, coil losses and Boozer tracing are not split: every
-task computes them in full, and on GPUs a gradient can differ between tasks in its last digits. Trajectories and
-loss fractions are the same in every task and agree with one process to the integration tolerance, bit for bit in
-most cases. No MPI library is needed.
-
-On GPU nodes, use one task per GPU and let every task see all GPUs of its node: JAX gives task ``SLURM_LOCALID``
-that GPU, so ``--gpus-per-task=1`` fails. Measured on Perlmutter (4 A100 per node):
-
-.. code-block:: bash
-
-   export XLA_PYTHON_CLIENT_PREALLOCATE=false
-   srun -N 4 --ntasks-per-node=4 --gpus-per-node=4 --gpu-bind=none python trace.py
-
-On CPU cores, use several tasks per node of at most 32 cores each: one task of 128 JAX CPU devices runs twice as
-slow once ``jax.distributed`` is initialized, even alone on one node, since its devices synchronize at every step.
-Measured on the CPU cores of Perlmutter GPU nodes (128 logical CPUs each):
-
-.. code-block:: bash
-
-   export JAX_PLATFORMS=cpu
-   srun -N 2 --ntasks-per-node=4 -c 32 --cpu-bind=cores python trace.py
-
-On Perlmutter, 16384 alpha guiding centres traced to 10 ms took 411 s on one A100, 138 s on one node, 101 s on two
-and 95 s on four, while four nodes traced four times as many particles in 141 s: more nodes pay off for more
-particles, since each device runs until the slowest orbit of its share ends and a 1024-particle share already takes
-most of that time.
+``python -m essos.doctor`` prints the CPU, memory, package versions, JAX devices, the relevant environment
+variables and the compile cache, then what ESSOS will use on this machine and a self-test on every device (the
+on-axis field of a circular loop and its gradient against the closed form, and three field lines). It exits with
+status 1 only when the self-test fails, and prints no user, host or home-directory names, so its output can be
+pasted into a bug report as is.
 
 Optimization geometry
 ---------------------
