@@ -13,7 +13,7 @@ of the coils, so `jax.grad` differentiates any sum of them.
 On a surface with unit normal $\mathbf n$, `BdotN_over_B` is
 $\mathbf B\cdot\mathbf n/|\mathbf B|$ at every grid point; `loss_BdotN` sums its
 absolute value. `SquaredFlux(surface, field, definition=...)` has SIMSOPT's
-`local`, `global` and `normalized` definitions of the squared flux, and the
+`quadratic flux`, `local` and `normalized` definitions of the squared flux, and the
 tests match its values and coil derivatives.
 
 ## Geometry
