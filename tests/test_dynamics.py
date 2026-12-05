@@ -1784,3 +1784,65 @@ def test_loss_fraction_of_boris_wall_uses_event_state():
     fractions, count, times = tracing.loss_fraction(plane)
     assert float(fractions[-1]) == float(count) == 1.
     assert float(times[0]) > 0.
+
+
+def test_guiding_centre_in_a_vacuum_toroidal_field_drifts_at_the_analytic_speed():
+    """In B = B0 R0 / R along phi, a guiding centre keeps R, v_par and mu and drifts along z at
+    v_d = m (v_par^2 + v_perp^2 / 2) / (q B R) (grad-B plus curvature drift in a vacuum field, Chen eqs. 2.24
+    and 2.52), so z(T) = v_d T exactly. The integrator runs at rtol = atol = 1e-10; over the few hundred accepted
+    steps the global error stays below 1e-8 relative, the tolerance for z, R and the energy."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, R0, energy, maxtime = 1.0, 1.0, 1e3 * ONE_EV, 1e-5
+    xi = np.array([0.5, -0.8])
+
+    def toroidal(xyz):
+        R2 = xyz[:, 0] ** 2 + xyz[:, 1] ** 2
+        return jnp.stack([-B0 * R0 * xyz[:, 1] / R2, B0 * R0 * xyz[:, 0] / R2, 0 * R2], 1)
+
+    particles = Particles(initial_xyz=jnp.array([[R0, 0.0, 0.0]] * 2), initial_vparallel_over_v=jnp.array(xi),
+                          charge=ELEMENTARY_CHARGE, mass=PROTON_MASS, energy=energy)
+    tracing = Tracing(field=ExternalField(toroidal), model="GuidingCenterAdaptative", particles=particles,
+                      maxtime=maxtime, timestep=1e-8, times_to_trace=11, atol=1e-10, rtol=1e-10, progress=False)
+    y = np.asarray(tracing.trajectories)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    drift = PROTON_MASS * v**2 * (xi**2 + (1 - xi**2) / 2) / (ELEMENTARY_CHARGE * B0 * R0)
+    np.testing.assert_allclose(y[:, :, 2], drift[:, None] * np.asarray(tracing.times)[None], rtol=1e-8,
+                               atol=1e-8 * drift.max() * maxtime)
+    np.testing.assert_allclose(np.hypot(y[:, :, 0], y[:, :, 1]), R0, rtol=1e-8)
+    np.testing.assert_allclose(y[:, :, 3], np.broadcast_to(v * xi[:, None], y.shape[:2]), rtol=1e-12)
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-8)
+
+
+def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_larmor_radius():
+    """A charge in uniform B z-hat moves on x - X = Rot(-Omega t)(x0 - X), z = z0 + v_par t, with
+    Omega = q B / m and |x0 - X| = m v_perp / (q B). The start built by Particles from the guiding centre has the
+    Larmor radius to rounding; the orbit over three gyro-periods at rtol = 1e-11 agrees to 1e-7 of the radius
+    (the global error of an adaptive Runge-Kutta run grows about linearly with the ~1e3 steps), and the kinetic
+    energy to 1e-7 relative."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, energy = 2.0, 1e3 * ONE_EV
+    xi = np.array([0.3, -0.6])
+    centres = np.array([[1.0, 0.0, 0.0], [0.5, 0.2, -0.1]])
+    field = ExternalField(lambda xyz: jnp.stack([0 * xyz[:, 0], 0 * xyz[:, 0], B0 + 0 * xyz[:, 0]], 1))
+    particles = Particles(initial_xyz=jnp.array(centres), initial_vparallel_over_v=jnp.array(xi), charge=ELEMENTARY_CHARGE,
+                          mass=PROTON_MASS, energy=energy, field=field)
+    omega = ELEMENTARY_CHARGE * B0 / PROTON_MASS
+    maxtime = 3 * 2 * np.pi / omega
+    tracing = Tracing(field=field, model="FullOrbitAdaptative", particles=particles, maxtime=maxtime, timestep=maxtime / 300,
+                      times_to_trace=31, atol=1e-12, rtol=1e-11, progress=False)
+    y, t = np.asarray(tracing.trajectories), np.asarray(tracing.times)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    larmor = PROTON_MASS * v * np.sqrt(1 - xi**2) / (ELEMENTARY_CHARGE * B0)
+    start = np.asarray(particles.initial_xyz_fullorbit)
+    c, s = np.cos(-omega * t), np.sin(-omega * t)
+    for k in range(2):
+        d = start[k, :2] - centres[k, :2]
+        np.testing.assert_allclose(np.linalg.norm(d), larmor[k], rtol=1e-13)
+        expected = np.stack([centres[k, 0] + c * d[0] - s * d[1], centres[k, 1] + s * d[0] + c * d[1],
+                             centres[k, 2] + v * xi[k] * t], 1)
+        np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
