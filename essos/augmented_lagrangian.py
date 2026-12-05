@@ -658,12 +658,15 @@ class ALM(NamedTuple):
 
 
 def _bound_reparametrization(params, bounds, push=False):
-    """Finite intervals use tanh; one-sided bounds reflect at their finite endpoint.
+    """Finite intervals use x = mid + half sin z; one-sided bounds reflect at their finite endpoint.
+
+    The slope cos z falls as the square root of the distance to a bound. With tanh it fell linearly,
+    so a loose inner solve moved an iterate near a bound by about distance^2 and it never left.
 
     With ``push`` (first outer iteration only) a start nearer a finite box bound than
     min(1e-2 max(1, |bound|), 1e-2 (upper - lower)) is moved to that distance, as IPOPT moves its
     start (Waechter and Biegler 2006, Sec. 3.6; bound_push = bound_frac = 1e-2). On a bound the
-    slope 1 - tanh^2 is zero and the inner solve cannot leave it. Later iterates are not pushed.
+    slope cos z is zero and the inner solve cannot leave it. Later iterates are not pushed.
     """
     lower, upper = (jnp.asarray(bound, dtype=params.dtype) for bound in bounds)
     has_lower, has_upper = jnp.isfinite(lower), jnp.isfinite(upper)
@@ -678,7 +681,7 @@ def _bound_reparametrization(params, bounds, push=False):
     push_lo = jnp.where(push, jnp.minimum(1e-2 * jnp.maximum(1.0, jnp.abs(lo)), 1e-2 * width) / half, margin)
     push_hi = jnp.where(push, jnp.minimum(1e-2 * jnp.maximum(1.0, jnp.abs(hi)), 1e-2 * width) / half, margin)
     scaled = jnp.clip((params - mid) / half, -1 + push_lo, 1 - push_hi)
-    box_initial = jnp.arctanh(scaled)
+    box_initial = jnp.arcsin(scaled)
     distance = jnp.where(has_lower, params - lo, hi - params)
     initial = jnp.where(both, box_initial,
                         jnp.where(has_lower | has_upper, distance, params))
@@ -688,7 +691,7 @@ def _bound_reparametrization(params, bounds, push=False):
         # Reflection includes the endpoint exactly and lets a boundary start
         # move inward, unlike an exponential/softplus inverse at zero distance.
         one_sided = jnp.where(has_lower, lo + jnp.abs(z), hi - jnp.abs(z))
-        result = jnp.where(both, mid + half * jnp.tanh(z),
+        result = jnp.where(both, mid + half * jnp.sin(z),
                            jnp.where(has_lower | has_upper, one_sided, z))
         return jnp.where(fixed, lo, result)
 
