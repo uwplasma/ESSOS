@@ -55,3 +55,11 @@ def test_doctor_without_a_cpu_backend(monkeypatch, capsys):
     monkeypatch.setenv("JAX_PLATFORMS", "cuda")
     doctor.main()
     assert "CPU devices:   none (JAX_PLATFORMS=cuda)" in capsys.readouterr().out
+
+
+def test_report_names_the_tasks_of_a_launch(monkeypatch):
+    from essos import doctor, tasks
+    assert "one" in doctor._tasks_line()
+    monkeypatch.setattr(tasks, "layout", lambda environ=None: (1, 4, 1, 2, "key"))
+    line = doctor._tasks_line()
+    assert "task 1 of 4, 2 on this node" in line and "essos-tasks-key" in line

@@ -23,8 +23,8 @@ from types import SimpleNamespace
 PACKAGES = ("essos", "jax", "jaxlib", "jax-cuda12-plugin", "jax-cuda13-plugin", "numpy", "scipy", "solvax",
             "equinox", "diffrax", "optimistix", "lineax", "optax", "jaxkd", "booz_xform_jax", "vmex")
 ENVIRONMENT = re.compile(r"(XLA|JAX|ESSOS)_\w+|CUDA_VISIBLE_DEVICES|(OMP|MKL|OPENBLAS)_NUM_THREADS|VECLIB_MAXIMUM_THREADS"
-                         r"|SLURM_(NNODES|NTASKS|NTASKS_PER_NODE|CPUS_PER_TASK|GPUS_PER_TASK|GPUS_PER_NODE|GPUS_ON_NODE"
-                         r"|GPU_BIND|CPU_BIND|LOCALID)")
+                         r"|SLURM_(NNODES|NTASKS|NTASKS_PER_NODE|CPUS_PER_TASK|CPUS_ON_NODE|GPUS_PER_TASK|GPUS_PER_NODE|GPUS_ON_NODE"
+                         r"|GPU_BIND|CPU_BIND|LOCALID|PROCID|STEP_NUM_TASKS)|OMPI_COMM_WORLD_(SIZE|RANK|LOCAL_SIZE|LOCAL_RANK)")
 
 
 def _scrub(text):
@@ -112,6 +112,15 @@ def _cache_line(jax):
     return f"Compile cache: {_scrub(directory)}, {size / 2**20:.0f} MiB, {writable}"
 
 
+def _tasks_line():
+    from essos import tasks
+    rank, size, _, per_node, _ = tasks.layout()
+    if size == 1:
+        return "one (not started by srun or mpirun, or ESSOS_TASKS=1)"
+    return (f"task {rank} of {size}, {per_node} on this node; a Tracing call that all tasks make alike splits its particles "
+            f"between them, exchanged through files in {tasks._folder(create=False)} (ESSOS_TASK_DIR)")
+
+
 def self_test(device):
     """Field and gradient of a circular loop on its axis, and three field lines along the axis, on ``device``."""
     import jax
@@ -152,6 +161,8 @@ def report():
     import numpy as np
     from essos.surfaces import _points_per_chunk
 
+    from essos import tasks
+    tasks_size = tasks.layout()[1]
     model, physical, logical, usable, limit = _cpu()
     total, available = _memory_gib()
     backend = jax.default_backend()
@@ -185,6 +196,7 @@ def report():
         f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)" if cpu_devices else
         f"  CPU devices:   none (JAX_PLATFORMS={os.environ.get('JAX_PLATFORMS', '')})",
         f"  Tracing:       particles split evenly over the {tracing} {backend} device(s); Tracing(devices=...) to choose",
+        f"  Tasks:         {_tasks_line()}",
         f"  Surface field: B_on_surface on {f'the {tracing} {backend} devices' if tracing > 1 else 'one device'}; "
         f"{_points_per_chunk(SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3)))), 10**6):,} points per "
         "chunk for 64 coils of 200 segments (ESSOS_SURFACE_CHUNK)",
@@ -200,10 +212,10 @@ def report():
         warnings.append("An NVIDIA GPU is present but JAX runs on the CPU: install the CUDA build "
                         "(pip install -U 'jax[cuda13]') or check JAX_PLATFORMS and CUDA_VISIBLE_DEVICES.")
     node_gpus = len(os.listdir("/proc/driver/nvidia/gpus")) if gpu_hardware else 0
-    if 0 < len(accelerators) < node_gpus and ("SLURM_GPUS_PER_TASK" in os.environ or "CUDA_VISIBLE_DEVICES" in os.environ):
+    if 0 < len(accelerators) < node_gpus and tasks_size == 1 and ("SLURM_GPUS_PER_TASK" in os.environ
+                                                                  or "CUDA_VISIBLE_DEVICES" in os.environ):
         warnings.append(f"This process sees {len(accelerators)} of the node's {node_gpus} GPUs (--gpus-per-task or "
-                        "CUDA_VISIBLE_DEVICES). ESSOS shards over the GPUs of one process; unless the tasks split the work "
-                        "between them, give each task all GPUs of its node.")
+                        "CUDA_VISIBLE_DEVICES) and is the only task: the other GPUs stay idle.")
     jax_version = tuple(int(p) for p in re.findall(r"\d+", jax.__version__)[:3])
     if (0, 5, 0) <= jax_version < (0, 8, 2):
         warnings.append(f"JAX {jax.__version__} can constant-fold a gather on a jit-captured array to wrong values "

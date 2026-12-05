@@ -42,6 +42,43 @@ print("ok")
 """
 
 
+TASK = {"OMPI_COMM_WORLD_SIZE": "4", "OMPI_COMM_WORLD_RANK": "1", "OMPI_COMM_WORLD_LOCAL_RANK": "1", "OMPI_COMM_WORLD_LOCAL_SIZE": "4",
+        "PMIX_NAMESPACE": "t"}
+GPUS = """
+import essos, os
+print(os.environ.get("CUDA_VISIBLE_DEVICES"), os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE"))
+"""
+
+
+def _python(code, env):
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("XLA_FLAGS", "SLURM_", "OMPI_", "ESSOS_", "CUDA_", "JAX_PLAT"))}
+    return subprocess.run([sys.executable, "-c", code], env=clean | env, capture_output=True, text=True, check=True).stdout.split()
+
+
+BOUND = CODE.replace("os.sched_getaffinity = lambda _pid: {0, 1, 2}", """cpus = {0, 1, 2, 3, 4, 5}
+os.sched_getaffinity = lambda _pid: cpus
+os.sched_setaffinity = lambda _pid, new: (cpus.clear(), cpus.update(new))""").replace("print(jax.config.jax_num_cpu_devices)", "print(jax.config.jax_num_cpu_devices, sorted(cpus))")
+
+
+@pytest.mark.parametrize("local, expected", [(0, 1), (1, 2), (2, 1), (3, 2)])
+def test_tasks_that_see_the_whole_node_take_an_equal_block_of_its_cores(local, expected):
+    env = TASK | {"OMPI_COMM_WORLD_LOCAL_RANK": str(local), "SLURM_CPUS_ON_NODE": "6"}
+    count, block = _python(BOUND, env)[0], _python(BOUND, env)[1:]
+    assert int(count) == expected == len(block)
+
+
+def test_tasks_that_the_launcher_bound_keep_their_cores():
+    assert _python(BOUND, TASK | {"SLURM_CPUS_ON_NODE": "128"})[0] == "6"
+
+
+@pytest.mark.parametrize("gpus, local, size, expected", [("0,1,2,3", 1, 4, "1 None"), ("0,1,2,3", 1, 2, "2,3 None"),
+                                                         ("0,1,2,3", 5, 8, "1 false"), ("2", 3, 4, "2 false")])
+def test_tasks_that_see_all_gpus_of_a_node_take_their_own(gpus, local, size, expected):
+    env = {"CUDA_VISIBLE_DEVICES": gpus, "OMPI_COMM_WORLD_SIZE": str(size), "OMPI_COMM_WORLD_RANK": str(local),
+           "OMPI_COMM_WORLD_LOCAL_RANK": str(local), "OMPI_COMM_WORLD_LOCAL_SIZE": str(size), "PMIX_NAMESPACE": "t"}
+    assert " ".join(_python(GPUS, env)) == expected
+
+
 def test_tracing_on_several_devices_accepts_field_arrays_committed_to_one_device():
     env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}  # two CPU devices even on a GPU machine
     env.pop("XLA_FLAGS", None)
