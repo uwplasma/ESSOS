@@ -967,6 +967,7 @@ class Tracing():
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
             elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
+                self._stop_boundary = boundary  # the stop event is the crossing of this surface, see loss_fraction
                 if model in _GUIDING_CENTER_COLLISION_MODELS:
                     def condition_BioSavart(t, y, args, **kwargs):
                         xx, yy, zz, _,_ = y
@@ -1146,9 +1147,13 @@ class Tracing():
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
             events, bad = solution.event_mask
+            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance)
+            # still ended the solve inside its last step, as on the VMEC path: it is not a failure.
+            reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
+                | ((solution.result == diffrax.RESULTS.nonlinear_max_steps_reached) & reached)
             )
             return trajectory, events, solution.ts[1][0], end_state, failed
 
@@ -1607,6 +1612,8 @@ class Tracing():
             j = jnp.searchsorted(times, self._end_times) - 1  # the last save before the end of the solve
             before = jnp.where((j >= 0) & ok[rows, j], d[rows, j], 0.)
             hit = ok_end & (d_end <= 1e-8 * jnp.abs(d[:, 0]))
+            if boundary is not None and boundary is getattr(self, "_stop_boundary", None):
+                hit |= ok_end & self.stopped  # the stop event is this crossing, whose root find may end short of the surface
             t_end = jnp.where(hit, crossing(times[j], before, self._end_times, d_end), jnp.inf)
             states = jnp.where((t_end < t_loss)[:, None], self._end_states, states)
             t_loss = jnp.minimum(t_loss, t_end)

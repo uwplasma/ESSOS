@@ -1833,6 +1833,36 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
     assert float(tracing.loss_fractions[-1]) == 1.0
 
 
+def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge():
+    """Newton cycles on sign(d) sqrt|d| (the kinks of an interpolated signed distance do the same): the solve ends with
+    nonlinear_max_steps_reached inside the step that crosses the boundary. The orbit has reached it, so it is lost at
+    that time and not failed. 39 of 128 alphas born at s = 0.8 in fitted coils ended like this."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    class Field(BiotSavart):  # unit B along +x
+        def B_contravariant(self, point):
+            return jnp.array([1., 0., 0.])
+
+    class Kinked(SurfaceClassifier):  # the boundary is the plane x = 1.2
+        def __init__(self):
+            pass
+
+        def evaluate_xyz(self, xyz):
+            d = 1.2 - xyz[0]
+            return jnp.sign(d) * jnp.sqrt(jnp.abs(d))
+
+    jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
+    coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    boundary = Kinked()
+    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
+                      maxtime=0.4, timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6)
+    assert tracing.stopped.tolist() == [True, False] and tracing.failed.tolist() == [False, False]
+    assert int(tracing.total_particles_lost) == 1 and int(tracing.total_particles_unresolved) == 0
+    assert float(tracing.lost_times[0]) == pytest.approx(0.2, abs=0.05) and float(tracing.lost_times[1]) == -1.
+    assert float(tracing.loss_fractions[-1]) == 0.5
+
+
 def test_loss_fraction_of_boris_wall_uses_event_state():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
     ceiling = 0.5 * 2.0e5 * 100 * period
