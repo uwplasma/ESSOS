@@ -95,7 +95,8 @@ KINDS = {
 
 SCHEMA = {
     "field": {
-        "wout": Key("path", None, "", "VMEC wout file; orbits leaving its boundary are lost"),
+        "wout": Key("path", None, "", "VMEC wout, DESC output (.h5) or GVEC state (*_State_*.dat) file; orbits "
+                     "leaving its boundary are lost"),
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
         "scale_to_aries_cs": Key("flag", False, "", "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, "
@@ -245,8 +246,9 @@ def check(parameters, folder="."):
         raise ValueError("[field] needs wout and/or coils")
     if "optimize" in parameters and ("wout" not in field or "coils" in field):
         raise ValueError("[optimize] needs [field] wout and no coils: it optimizes coils for the wout boundary")
-    if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field):
-        raise ValueError("[field] scale_to_aries_cs needs wout and no coils: coils have a size of their own")
+    if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field
+                                          or not str(field["wout"]).endswith(".nc")):
+        raise ValueError("[field] scale_to_aries_cs needs a VMEC wout (.nc) and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
     if species and trace is None:
