@@ -1,3 +1,4 @@
+"""Optimize coils to reduce full-orbit alpha radial drift, then compare full-orbit and guiding-center traces."""
 from math import ceil
 from time import time
 import jax.numpy as jnp

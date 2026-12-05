@@ -1,3 +1,4 @@
+"""Optimize coils so their on-axis B and grad B match a fixed near-axis field, with length and curvature limits."""
 import os
 number_of_processors_to_use = 4 # Parallelization, this should divide nfieldlines
 from time import time

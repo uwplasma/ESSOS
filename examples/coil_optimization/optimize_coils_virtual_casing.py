@@ -1,3 +1,4 @@
+"""Optimize coils to produce the virtual-casing external field on a finite-beta VMEC boundary and plot the result."""
 #  Coils for a finite-beta VMEC/VMEX equilibrium, using virtual casing for the field the coils must produce.
 #  The plasma carries current, so the coils must reproduce B_total - B_plasma on the boundary, not just
 #  B.n = 0. virtual_casing_jax gives that field (all three components) from the wout boundary and total field.

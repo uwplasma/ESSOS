@@ -1,3 +1,4 @@
+"""Compare full-orbit integrators (adaptive Runge-Kutta and Boris) by energy error against run time and plot it."""
 import os
 from time import time
 from jax import block_until_ready
