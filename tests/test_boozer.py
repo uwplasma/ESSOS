@@ -1209,13 +1209,18 @@ def _trace_at(field, theta, pitch, tmax, dt, n_save, method="dopri8", speed=V0):
                         devices=jax.devices()[:1], method=method, progress=False)
 
 
+@pytest.mark.slow
 def test_bounce_period_of_a_trapped_orbit_is_the_pendulum_period():
     """|B| = B0 (1 - eps r cos theta), I = 0: with theta' = iota v_par B / G and
     v_par' = -iota mu B dB/dtheta / G (``guiding_center_rhs``) the bounce motion is a pendulum of
     frequency w0 = iota B0 sqrt(mu B0 eps r) / G and amplitude sin^2(theta_b / 2) = v_par0^2 / (4 mu B0 eps r),
-    period T = 4 K(sin^2(theta_b / 2)) / w0. Neglected: B / B0 - 1 = O(eps r) in theta' and the radial
-    excursion, which a speed of V0 / 20 makes small, so |T / T_pendulum - 1| <= eps r. Births at theta = 0
-    with theta_b = 1 rad for eps = 0.04 and 0.01."""
+    period T = 4 K(sin^2(theta_b / 2)) / w0. The pendulum drops B / B0 - 1 = O(eps r) from theta' and from the
+    energy, so it is the leading order only: T_pendulum is 0.76 eps r short (measured below). The same system is
+    one-dimensional, with v_par^2 / 2 + mu B conserved, so its period is the exact quadrature
+    T = 4 int_0^theta_b dtheta / (iota B v_par / G), with v_par from the energy. Only the radial excursion, which a speed
+    of V0 / 20 makes small, is left out of it: |T / T_exact - 1| < 1e-3 (measured 1e-4 to 4e-4), against
+    |T / T_pendulum - 1| < 1.5 eps r. Births at theta = 0 with theta_b = 1 rad for eps = 0.04 and 0.01."""
+    from scipy.integrate import quad
     from scipy.special import ellipk
     r, speed = np.sqrt(0.3), V0 / 20
     for eps in (0.04, 0.01):
@@ -1225,14 +1230,24 @@ def test_bounce_period_of_a_trapped_orbit_is_the_pendulum_period():
         mu = speed**2 * (1 - pitch**2) / (2 * B0 * (1 - er))
         k2 = (pitch * speed)**2 / (4 * mu * B0 * er)
         period = 4 * ellipk(k2) / (IOTA * B0 * np.sqrt(mu * B0 * er) / G)
+        B = lambda theta: B0 * (1 - er * np.cos(theta))
+        energy = (pitch * speed)**2 / 2 + mu * B(0.0)
+        theta_b = np.arccos((1 - energy / (mu * B0)) / er)
+        # theta = theta_b sin(phi) removes the inverse-square-root singularity at the turning point
+        integrand = lambda phi: theta_b * np.cos(phi) / (IOTA / G * B(theta_b * np.sin(phi))
+                                                         * np.sqrt(2 * (energy - mu * B(theta_b * np.sin(phi)))))
+        exact = 4 * quad(integrand, 0, np.pi / 2 - 1e-9, epsabs=0, epsrel=1e-12)[0]
         out = _trace_at(_single_harmonics([(1, 0, -eps)]), [0.0], [pitch], 3 * period, period / 2000, 601, speed=speed)
         t, v = out.times, out.states[0, :, 3]
         i = np.flatnonzero(np.sign(v[1:]) != np.sign(v[:-1]))
         crossings = t[i] - v[i] * (t[i + 1] - t[i]) / (v[i + 1] - v[i])
         assert crossings.size >= 5
-        assert abs(2 * np.mean(np.diff(crossings)) / period - 1) < er, (eps, np.diff(crossings) / period)
+        measured = 2 * np.mean(np.diff(crossings))
+        assert abs(measured / exact - 1) < 1e-3, (eps, np.diff(crossings) / exact)
+        assert abs(measured / period - 1) < 1.5 * er, (eps, np.diff(crossings) / period)
 
 
+@pytest.mark.slow
 def test_helical_momentum_is_exact_for_one_helicity_and_broken_linearly_by_a_second():
     """|B| = B0 (1 - 0.1 r cos(theta - 2 zeta)): J = 2 P_theta + P_zeta is conserved to the Dopri5
     error at dt = 4e-8 s (bound 1e-9 of q psi0 s, measured 3.6e-10; Dopri8 gives 2e-14) while P_zeta alone moves by 2-6 %. Adding
