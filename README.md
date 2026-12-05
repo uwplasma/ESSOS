@@ -18,16 +18,18 @@ laptop CPU, a GPU or several nodes. Documentation:
 ## Install
 
 ```sh
-pip install essos
+git clone https://github.com/uwplasma/ESSOS.git && cd ESSOS
+pip install .
 python -m essos.doctor     # machine, installed stack, devices and a short self-test
 ```
 
-Python 3.10 or later. Three features need an extra:
+The clone also holds the examples and their input files. Python 3.10 or later;
+the full-orbit collision model needs 3.11. Three features need an extra:
 
 ```sh
-pip install 'essos[booz]'            # BOOZ_XFORM transform for essos.boozer
-pip install 'essos[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
-pip install 'essos[vmex]'            # examples that build VMEX equilibria
+pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
+pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
+pip install '.[vmex]'            # examples that build VMEX equilibria
 ```
 
 Near-axis fields need [pyQSC_JAX](https://github.com/uwplasma/pyQSC_JAX), which

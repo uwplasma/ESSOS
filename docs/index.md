@@ -8,7 +8,8 @@ objectives and adaptive tracing support `jax.grad`, on a CPU, a GPU or several
 nodes.
 
 ```console
-pip install essos
+git clone https://github.com/uwplasma/ESSOS.git && cd ESSOS
+pip install .
 python -m essos.doctor
 cd examples/input_files
 essos trace_alphas_vmec.toml       # alphas from s = 0.25 of a reactor-scale QA, lost at its boundary
