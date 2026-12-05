@@ -1069,6 +1069,11 @@ class Tracing():
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]
             if len(result) > 3:
                 self.lost_energies, self.lost_positions = result[3:]
+            # An orbit that reached the boundary before its solve failed (a stopping criterion beyond the boundary, see
+            # LevelsetStoppingCriterion) is lost at the crossing time, as in SIMPLE and simsopt, and not also unresolved.
+            self.failed = self.failed & ~(self.lost_times >= 0)
+            self.failure_times = jnp.where(self.failed, self.failure_times, jnp.inf)
+            self.total_particles_unresolved = jnp.sum(self.failed)
 
     def _trajectory_function(self):
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
@@ -1550,7 +1555,9 @@ class Tracing():
         criterion (see ``stopped`` and ``event_mask``), and NaN for failed orbits
         (``failed``, ``failure_times``) not lost before failing. Such an orbit is
         neither lost nor confined: the fraction at each saved time is over the orbits
-        resolved at that time. Fixed-step GuidingCenter, FullOrbit and FieldLine
+        resolved at that time. An orbit lost and then failed is lost, at its crossing
+        time: ``Tracing`` clears its ``failed`` flag, so that ``total_particles_lost``
+        and ``total_particles_unresolved`` count disjoint orbits. Fixed-step GuidingCenter, FullOrbit and FieldLine
         raise when max_steps is reached. Collision models also return the energy and
         position at the loss.
         """

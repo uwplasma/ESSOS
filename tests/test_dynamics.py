@@ -1740,6 +1740,41 @@ def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
     assert float(count) == 1. and float(fractions[-1]) == pytest.approx(1 / 3) and float(fractions[0]) == 0.
 
 
+def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
+    """A stop 0.1 m beyond the boundary leaves a band where the field is non-finite: the orbit that reaches it has
+    crossed the boundary first, so it is lost at the crossing time (as in SIMPLE's times_lost) and not unresolved."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    class Field(BiotSavart):  # unit B along +x; non-finite in two places
+        def B_contravariant(self, point):
+            band = (boundary.evaluate_xyz(point) < -0.05) & (point[1] < 0.5)  # outside the boundary, away from orbit C
+            window = (jnp.abs(point[0] - 1.055) < 0.005) & (point[2] > 0.05)  # inside the boundary, orbit B only
+            return jnp.where(band | window, jnp.nan, 1.0) * jnp.array([1., 0., 0.])
+
+    jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
+    surface = SurfaceRZFourier(rc=jnp.array([1.0, 0.2]), zs=jnp.array([0.0, 0.2]), nfp=1, mpol=1, ntor=0,
+                               ntheta=16, nphi=16, close=False)
+    boundary = SurfaceClassifier(surface, h=0.05, padding=0.4)
+    coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    # A crosses the boundary at x = 1.2 and fails in the band; B fails before reaching it; C is lost cleanly
+    start = jnp.array([[1.0, 0., 0.], [1.0, 0., 0.1], [0.6, 0.8, 0.]])
+    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=start, maxtime=0.4,
+                      timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6,
+                      stopping_criteria=LevelsetStoppingCriterion(boundary, maximum_distance=0.1))
+    lost_times = np.asarray(tracing.lost_times)
+    assert tracing.failed.tolist() == [False, True, False] and int(tracing.total_particles_unresolved) == 1
+    assert int(tracing.total_particles_lost) == 2 and np.isnan(lost_times[1])
+    np.testing.assert_allclose(lost_times[[0, 2]], [0.2, 0.2942], atol=2e-2)
+    failure = np.asarray(tracing.failure_times)
+    assert 0. < failure[1] < 0.2 and np.isinf(failure[[0, 2]]).all()
+    # the fractions are over the orbits resolved at each time: B leaves the count when it fails
+    expected = jnp.sum((tracing.lost_times[:, None] >= 0) & (tracing.lost_times[:, None] <= tracing.times), axis=0) \
+        / (3 - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0))
+    np.testing.assert_allclose(tracing.loss_fractions, expected)
+    assert float(tracing.loss_fractions[-1]) == 1.0
+
+
 def test_loss_fraction_of_boris_wall_uses_event_state():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
     ceiling = 0.5 * 2.0e5 * 100 * period
