@@ -392,7 +392,8 @@ def anchors(args):
                 if python:
                     np.savez(Path(tmp) / "in.npz", births=births, speed=speed, tmax=tmax, consts=consts,
                              cores=args.cores, wout=str(wout), code=code)
-                    subprocess.run([python, __file__, "_firm3d", tmp], check=True)
+                    subprocess.run([python, __file__, "_firm3d", tmp], check=True,
+                                   env=dict(os.environ, OMP_NUM_THREADS="1"))
                     out = np.load(Path(tmp) / "out.npz")
                     rows[code.upper()] = dict(lost=int(np.isfinite(out["t_loss"]).sum()), run_s=float(out["run"]),
                                               cores=args.cores)
