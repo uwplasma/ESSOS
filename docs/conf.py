@@ -31,7 +31,6 @@ napoleon_use_ivar = True  # "Attributes:" sections, not a second description of 
 autodoc_default_options = {"members": True, "undoc-members": False}
 autodoc_mock_imports = ["booz_xform_jax", "optuna", "plotly", "qsc", "h5py", "vmex"]
 # Docstrings predate the documentation build and are written for help(), not for reStructuredText.
-suppress_warnings = ["docutils", "ref.python"]
 
 GITHUB = "https://github.com/uwplasma/ESSOS/blob/main/"
 FOLDERS = {

@@ -110,6 +110,7 @@ class SelectiveConstraint:
     No need to specify indices - just the dependency names!
     
     Why filtering is necessary:
+
     - Different constraints may require different subsets of arguments (e.g., one depends on 
       'field' only, another on 'coil' only, a third on both).
     - Named filtering ensures each constraint receives only its required arguments, avoiding:

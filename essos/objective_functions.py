@@ -557,7 +557,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                             min_coil_distance_m=None, min_surface_distance_m=None, length_weight=1.0,
                             curvature_weight=1.0, coil_distance_weight=1.0, surface_distance_weight=1.0,
                             max_evaluations=200):
-    """Coils that minimize the mean |B.n|/|B| on the boundary of a VMEC equilibrium: ``(coils, summary)``.
+    """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
 
     ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
     ``segments`` points start as circles of ``major_radius_m`` and
@@ -565,7 +565,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     ``max_length_m``, curvature above ``max_curvature_per_m``, coil-coil distance below ``min_coil_distance_m`` and
     coil-boundary distance below ``min_surface_distance_m`` are penalized, each dimensionless and zero once met and
     weighted by its ``*_weight`` (0 turns it off). L-BFGS-B takes at most ``max_evaluations`` evaluations of the
-    objective and its gradient. The currents are then scaled so that the toroidal mean of |B| on the axis is that of
+    objective and its gradient. The currents are then scaled so that the toroidal mean of ``|B|`` on the axis is that of
     the equilibrium. Unset sizes follow the major radius R of the boundary: minor radius R / 2, length 3 pi times
     the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10.
 

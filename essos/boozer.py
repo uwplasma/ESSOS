@@ -2,13 +2,13 @@
 
 B = G grad(zeta) + I grad(theta) + K grad(psi); the finite-beta K is an optional
 second spectrum (``BoozerField.K``; None means K = 0).
-Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
+Interpolate the ``|B|`` spectrum in sqrt(s), with m>=1 coefficients divided by
 sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
 surface r1 each harmonic is two cubic pieces that join the spline at r1 in
 value, slope and curvature and start at the axis value and slope of
 x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
-an analytic |B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
-the axis m = 0 has no slope and m >= 2 no value, so |B| is C1 there; the angle
+an analytic ``|B|`` at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so ``|B|`` is C1 there; the angle
 table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
