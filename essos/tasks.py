@@ -11,7 +11,7 @@ import threading
 import time
 import warnings
 
-_state = {"call": 0, "alone": False}
+_state = {"call": 0, "alone": False, "tag": None}
 BEAT = 5  # seconds between the heartbeats of a task; a peer silent for 12 beats has died
 
 
@@ -175,8 +175,8 @@ def meet(fingerprint):
     me, size, _, _, _ = layout()
     if size == 1 or _state["alone"] or isinstance(jnp.zeros(()) + 0, jax.core.Tracer):  # not inside jit or grad
         return False
-    folder, k = _folder(), _state["call"]
-    path = lambda name, call=k: os.path.join(folder, f"{call}.{name}")  # noqa: E731
+    folder, k, last = _folder(), _state["call"], _state["tag"]
+    path = lambda name: os.path.join(folder, name)  # noqa: E731
     try:
         if not k:
             os.makedirs(folder, exist_ok=True)
@@ -184,29 +184,31 @@ def meet(fingerprint):
             threading.Thread(target=_beat, args=(folder, me), daemon=True).start()
             atexit.register(_leave, folder, me, size)
         fingerprint = fingerprint().encode()
-        _put(path(f"{me}.hello"), fingerprint)
+        _put(path(f"{k}.{me}.hello"), fingerprint)
     except OSError as error:
         _state["alone"] = True
         warnings.warn(f"essos: task {me} of {size} cannot exchange files ({error}); tracing alone (ESSOS_TASK_DIR)")
         return False
-    _state["call"] += 1
+    # Files that results depend on are named by the call's hash: stale ones (a crashed run) can only be equal.
+    tag = _state["tag"] = f"{k}.{fingerprint.decode()}"
+    _state["call"] = k + 1
 
     def arrived():
-        found = [_read(path(f"{q}.hello")) for q in range(size)]
-        return (None not in found and found or os.path.exists(path("decision"))
+        found = [_read(path(f"{k}.{q}.hello")) for q in range(size)]
+        return (None not in found and found or os.path.exists(path(f"{tag}.decision"))
                 or any(_gone(folder, q, me) for q in range(size)))
 
     seen = _until(arrived, float(os.environ.get("ESSOS_TASK_TIMEOUT", 120)))
     if isinstance(seen, list):  # every peer is at call k, so none still needs what call k - 1 left
-        for name in (f"{me}.hello", f"{me}.npz") + (("decision",) if not me else ()):
-            _remove(path(name, k - 1))
+        for name in (f"{k - 1}.{me}.hello", f"{last}.{me}.npz") + ((f"{last}.decision",) if not me else ()):
+            _remove(path(name))
     try:  # the first verdict wins; every task then reads it
-        _put(path(f"{me}.vote"), b"split" if isinstance(seen, list) and set(seen) == {fingerprint} else b"local")
-        os.link(path(f"{me}.vote"), path("decision"))
+        _put(path(f"{tag}.{me}.vote"), b"split" if isinstance(seen, list) and set(seen) == {fingerprint} else b"local")
+        os.link(path(f"{tag}.{me}.vote"), path(f"{tag}.decision"))
     except FileExistsError:
         pass
-    _remove(path(f"{me}.vote"))
-    if _read(path("decision")) == b"split":
+    _remove(path(f"{tag}.{me}.vote"))
+    if _read(path(f"{tag}.decision")) == b"split":
         return True
     _state["alone"] = True
     if not isinstance(seen, list):
@@ -224,7 +226,7 @@ def gather(tree, n):
     import jax
     import numpy as np
     me, size, _, _, _ = layout()
-    folder, k = _folder(), _state["call"] - 1
+    folder, k = _folder(), _state["tag"]
     leaves, treedef = jax.tree_util.tree_flatten(tree)
     data = io.BytesIO()
     np.savez(data, *map(np.asarray, leaves))

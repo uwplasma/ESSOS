@@ -18,7 +18,7 @@ class PerThread(threading.local):
     me = None
 
     def __init__(self):
-        self.state = {"call": 0, "alone": False}
+        self.state = {"call": 0, "alone": False, "tag": None}
     __getitem__ = lambda self, key: self.state[key]  # noqa: E731
     __setitem__ = lambda self, key, value: self.state.__setitem__(key, value)  # noqa: E731
 
@@ -111,6 +111,18 @@ def test_tasks_that_agree_split_and_gather_in_rank_order(launch):
         assert split
         np.testing.assert_array_equal(gathered["x"], np.arange(5))
         assert gathered["ok"].shape == (5,)
+
+
+def test_files_a_crashed_run_left_do_not_reach_the_results(launch, tmp_path):
+    def call(rank):
+        if rank == 0:  # what a crashed launch with the same key left: another call's verdict and slice
+            os.makedirs(tasks._folder(), exist_ok=True)
+            tasks._put(os.path.join(tasks._folder(), "0.old.decision"), b"split")
+            tasks._put(os.path.join(tasks._folder(), "0.old.1.npz"), b"garbage")
+        assert tasks.meet(lambda: "new")
+        return tasks.gather({"x": np.arange(2) + 2 * rank}, 4)
+    for gathered in launch(call):
+        np.testing.assert_array_equal(gathered["x"], np.arange(4))
 
 
 def test_tasks_that_differ_run_alone_from_then_on(launch):
