@@ -1260,7 +1260,7 @@ def test_aries_cs_alpha_losses_match_vmex():
     """1000 collisionless 3.5 MeV alphas from s = 0.25 of the ARIES-CS wout over 10 ms: VMEX loses 13.6 +- 1.1%.
 
     Births follow sqrt(g) on the surface (``sample_births``); the bound is three standard errors of the difference
-    of two binomial samples. About 2 min on 8 CPU cores, 20 s on one A4000.
+    of two binomial samples. About 5 min on 8 CPU cores, 80 s on four A100s.
     """
     pytest.importorskip("booz_xform_jax")
     from pathlib import Path
