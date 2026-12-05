@@ -1,4 +1,3 @@
-import sys
 import pytest
 from pathlib import Path
 import jax
@@ -631,7 +630,27 @@ def test_guiding_center_without_electric_field_is_unchanged():
     np.testing.assert_allclose(default[:, -1], REFERENCE, rtol=1e-11)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+def test_step_at_dtmin_is_kept_although_t0_plus_dtmin_minus_t0_exceeds_dtmin():
+    """diffrax 0.7.0 rejected such a step forever (with force_dtmin, until max_steps); 0.7.1 and later accept it after
+    one retry. The collisional adaptive models run with dtmin = timestep and meet it whenever the error exceeds the
+    tolerance there."""
+    from essos.dynamics import _EventSteps
+
+    dtmin = 1e-8
+    t0 = next(t for t in np.linspace(1e-6, 1e-4, 4001) if (t + dtmin) - t > dtmin)
+    controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True, pcoeff=0.1, icoeff=0.3, dcoeff=0.0)
+    y0, y1 = jnp.ones(3), 1.1 * jnp.ones(3)
+    t1 = t0 + dtmin
+    state = controller.init(None, t0, t1, y0, dtmin, None, None, 5)[1]
+    for attempt in range(1, 4):  # the error is far above the tolerance: only the dtmin rule can keep the step
+        keep, t0_next, t1_next, _, state, _ = controller.adapt_step_size(t0, t1, y0, y1, None, jnp.ones(3), 5, state)
+        if keep:
+            break
+        t0, t1 = t0_next, t1_next
+    assert keep and attempt <= 2
+    assert float(t1_next - t0_next) == pytest.approx(dtmin, rel=1e-9)
+
+
 def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature():
     """Without the noise-induced drift sigma_ik d_j sigma_jk / 2 a thermal
     ensemble heated to <E> ~ 1.35 (3T/2) within two slowing-down times."""
@@ -828,7 +847,6 @@ class _UniformField:
         return xyz
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
 @pytest.mark.parametrize("stop", [False, True])
 def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypatch, stop):
     """FullOrbitCollisions passed a four-element args tuple to drift and
@@ -862,7 +880,6 @@ def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypat
         np.testing.assert_array_equal(trace.trajectories[0, -1], trace.trajectories[0, -2])
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
 def test_tracing_pytree_round_trip_and_jit():
     """Unflatten re-ran __init__ with times as times_to_trace, passed both
     condition and stopping_criteria, and dropped species and boundary."""
