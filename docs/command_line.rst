@@ -18,11 +18,46 @@ VMEC field; an orbit that crosses the boundary is lost. The same ``[field]`` tab
 fits coils to that boundary instead.
 
 Units are in the key names (``time_s``, ``energy_eV``, ``density_m3``). Relative input paths are read from the folder of
-the case file. Outputs go to ``[output] directory``, the current folder by default, and start with the name of the
-case file: ``case_coils.json`` (read back with ``Coils.from_json``), ``case_trace.npz`` (``times``, ``trajectories``,
-``start``, ``failed``, ``pitch`` and, with a boundary, ``loss_fractions`` and ``lost_times``: -1 for a confined orbit,
-NaN for one that failed before it was lost) and PNG figures. An unknown table or key, a value of the wrong type and a
-failed fit or orbit end the run with exit code 1 and a one-line message.
+the case file. An unknown table or key, a value of the wrong type and a failed fit or orbit end the run with exit code 1
+and a one-line message.
+
+Outputs
+-------
+
+Outputs go to ``[output] directory``, the current folder by default, and start with ``prefix``, the name of the case
+file by default. Every run writes
+
+``case_summary.json``
+    The inputs with every default resolved, the ESSOS, JAX and Python versions, the device, wall times, the final loss
+    terms, coil lengths, curvatures, currents and smallest coil-coil and coil-boundary distances, the on-axis ``|B|``,
+    the number of particles lost and unresolved, the loss fraction and the largest relative energy change; and the
+    size of every file written.
+``case_coils.json``
+    Fitted coils, read back with ``Coils.from_json``.
+``case_trace.npz``
+    Compressed NumPy arrays: ``times``, ``trajectories``, ``start``, ``end_state``, ``end_time``, ``failed``, and for
+    particles ``pitch`` and ``energy_eV``; with a boundary ``loss_fractions`` and ``lost_times`` (-1 confined, NaN for an
+    orbit that failed before it was lost); with collisions ``lost_energies_eV``; for field lines the Poincare points
+    ``poincare_R``, ``poincare_Z``, ``poincare_phi`` and ``poincare_line``.
+
+``trajectories`` and the Poincare points are stored in single precision, a relative resolution of 6e-8: 0.6 um at a
+radius of 10 m, finer than anything a figure or a loss count resolves. End states, times, loss times and energies are
+in double precision, so the energy error, often 1e-8 or less, is not rounded away. The size of ``trajectories`` is
+particles x ``saved_times`` x 4 to 6 numbers: 32 alphas with 100 saved times take 61 kB, of which 25 kB are the double-precision energies; the Poincare
+example, 4 lines of 10000 saved points, takes 0.5 MB.
+
+``figures = true`` (the default) adds PNG figures at 160 dpi: ``coils`` (the coils over the boundary coloured by
+``B.n/|B|``), ``optimization`` (each weighted loss term against the L-BFGS-B iteration), ``orbits`` (saved positions
+in R-Z and from above, lost orbits in red), ``losses`` (lost percentage against log time), ``energy`` (the energy
+against time with collisions, otherwise ``|E/E_0 - 1|``) and ``poincare`` (sections at three toroidal angles in a field
+period, with the wout boundary when there is one).
+
+``vtk = true`` adds files for ParaView, written with ``pyevtk``: ``coils.vtu`` (polylines with ``current_A``),
+``boundary.vts`` (the wout boundary with ``B_VMEC`` and, for coils, ``B_dot_n_over_B`` and ``B_BiotSavart``) and
+``orbits.vtu`` or ``lines.vtu`` (polylines of ``vtk_particles`` evenly picked particles in single precision with
+``time``, ``energy_eV``, ``lost`` and ``index``). They are off by default because they repeat what ``trace.npz`` holds
+in a form only a 3D viewer needs. The largest, ``lines.vtu`` of the Poincare example, is 0.8 MB; the boundary
+is 0.15 to 0.22 MB.
 
 Examples
 --------
@@ -136,10 +171,12 @@ s               none            radial grid of list-valued densities and tempera
 
 ``[output]``
 
-=========  =====================  ====  ================================================
-key        default                unit  meaning
-=========  =====================  ====  ================================================
-directory  "."                          folder of the outputs, created if missing
-prefix     name of the case file        start of every output file name
-figures    true                         save PNG figures of the coils, orbits and losses
-=========  =====================  ====  ================================================
+=============  =====================  ====  =============================================================================
+key            default                unit  meaning
+=============  =====================  ====  =============================================================================
+directory      "."                          folder of the outputs, created if missing
+prefix         name of the case file        start of every output file name
+figures        true                         PNG figures of the coils, fit, orbits, losses, energy or Poincare sections
+vtk            false                        VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines
+vtk_particles  100                          orbits or field lines written to VTK, evenly picked
+=============  =====================  ====  =============================================================================

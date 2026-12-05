@@ -146,7 +146,9 @@ SCHEMA = {
     "output": {
         "directory": Key("path", ".", "", "folder of the outputs, created if missing"),
         "prefix": Key("text", Derived("name of the case file"), "", "start of every output file name"),
-        "figures": Key("flag", True, "", "save PNG figures of the coils, orbits and losses"),
+        "figures": Key("flag", True, "", "PNG figures of the coils, fit, orbits, losses, energy or Poincare sections"),
+        "vtk": Key("flag", False, "", "VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines"),
+        "vtk_particles": Key("count", 100, "", "orbits or field lines written to VTK, evenly picked"),
     },
 }
 LINE_ONLY = {"toroidal_turns"}
@@ -265,7 +267,105 @@ def check(parameters, folder="."):
                 raise ValueError(f"[[species]] {i + 1} {key}: a list needs one value per point of an s grid")
 
 
-def optimize(o, wout, vmec, stem, figures):
+# Figures: one style for every product, saved without a display.
+STYLE = {"savefig.dpi": 160, "font.size": 9, "axes.titlesize": 9, "legend.fontsize": 8, "axes.grid": True,
+         "grid.alpha": 0.3, "figure.constrained_layout.use": True}
+COLORS = {"confined": "tab:blue", "lost": "tab:red", "failed": "0.55"}
+
+
+class Outputs:
+    """Files of one run, named ``<stem>_<name>``, and the summary that lists them."""
+
+    def __init__(self, stem, settings):
+        self.stem, self.settings, self.summary = stem, settings, {"files": {}}
+
+    def path(self, name):
+        self.summary["files"][name] = None
+        return f"{self.stem}_{name}"
+
+    def figure(self, name, fig):
+        import matplotlib.pyplot as plt
+        fig.savefig(self.path(name + ".png"))
+        plt.close(fig)
+
+    def write_summary(self):
+        import json
+        for name in self.summary["files"]:
+            self.summary["files"][name] = Path(f"{self.stem}_{name}").stat().st_size
+        with open(f"{self.stem}_summary.json", "w") as f:
+            json.dump(self.summary, f, indent=1, default=float)
+
+
+def _boundary(wout, nfp):
+    """The wout boundary on a full-torus grid for figures and VTK: 48 poloidal by 48 nfp toroidal points."""
+    from essos.surfaces import SurfaceRZFourier
+    return SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=48, nphi=48 * nfp)
+
+
+def _section(vmec, phi):
+    """R and Z of the wout boundary at toroidal angle ``phi``."""
+    import jax
+    import jax.numpy as jnp
+    theta = jnp.linspace(0, 2 * jnp.pi, 129)
+    xyz = jax.vmap(vmec.to_xyz)(jnp.stack([jnp.ones_like(theta), theta, jnp.full_like(theta, phi)], axis=1))
+    return jnp.hypot(xyz[:, 0], xyz[:, 1]), xyz[:, 2]
+
+
+def _boundary_outputs(out, wout, vmec, coils):
+    """VTK of the boundary with |B| and, for coils, B.n/|B|; returns the surface and B.n/|B| for the figure."""
+    import jax
+    import numpy as np
+    from essos.fields import BiotSavart
+    from essos.surfaces import BdotN_over_B
+    surface = _boundary(wout, vmec.nfp)
+    bn = None if coils is None else np.asarray(BdotN_over_B(surface, BiotSavart(coils)))
+    if out.settings["vtk"]:
+        shape = (1, surface.nphi, surface.ntheta)
+        points = np.stack([np.ones(surface.theta2d.size), np.ravel(surface.theta2d), np.ravel(surface.phi2d)], 1)
+        B = np.asarray(jax.vmap(vmec.AbsB)(points)).reshape(shape)
+        surface.to_vtk(out.path("boundary.vts")[:-4], extra_data={"B_VMEC": B},
+                       field=None if coils is None else BiotSavart(coils))
+    return surface, bn
+
+
+def _coil_metrics(coils, surface):
+    """Lengths, curvatures and the smallest coil-coil and coil-boundary distances, in m and 1/m."""
+    import numpy as np
+    from scipy.spatial.distance import cdist
+    gamma, n = np.asarray(coils.gamma), len(coils.dofs_currents)  # the first n coils are the base coils
+    pairs = [cdist(gamma[i], gamma[j]).min() for i in range(n) for j in range(len(gamma)) if j != i]
+    return {"lengths_m": np.asarray(coils.length)[:n].tolist(),
+            "max_curvatures_per_m": np.max(np.asarray(coils.curvature), axis=1)[:n].tolist(),
+            "currents_A": np.asarray(coils.currents)[:n].tolist(),
+            "min_coil_coil_distance_m": min(pairs, default=float("nan")),
+            "min_coil_boundary_distance_m": cdist(gamma.reshape(-1, 3), np.asarray(surface.gamma).reshape(-1, 3)).min()}
+
+
+def _coils_figure(coils, surface, bn, title):
+    """Coils over the boundary coloured by B.n/|B|."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+    fig = plt.figure(figsize=(6.4, 4.6))
+    ax = fig.add_subplot(projection="3d")
+    g, limit = np.asarray(surface.gamma), max(float(np.max(np.abs(bn))), 1e-12)
+    norm, cmap = plt.Normalize(-limit, limit), plt.get_cmap("RdBu_r")
+    ax.plot_surface(*g.transpose(2, 0, 1), facecolors=cmap(norm(bn)), rcount=g.shape[0], ccount=g.shape[1],
+                    linewidth=0, antialiased=False, shade=False)
+    for c in np.asarray(coils.gamma):
+        ax.plot(*np.vstack([c, c[:1]]).T, color="0.2", lw=1.3)
+    extent = np.ptp(np.asarray(coils.gamma).reshape(-1, 3), axis=0)
+    ax.set_box_aspect(extent / extent.max(), zoom=1.5)
+    ax.view_init(elev=40, azim=-60)
+    ax.set_axis_off()
+    fig.colorbar(plt.cm.ScalarMappable(norm, cmap), ax=ax, shrink=0.6, label=r"$B\cdot n/|B|$ on the boundary")
+    ax.set_title(title)
+    return fig
+
+
+TERMS = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance")
+
+
+def optimize(o, wout, vmec, out):
     """Coils that minimize the mean |B.n|/|B| on the boundary of ``wout``, with length, curvature and distance penalties
     above or below their thresholds, all dimensionless. The currents are then scaled to the on-axis |B| of ``wout``."""
     import jax
@@ -280,28 +380,34 @@ def optimize(o, wout, vmec, stem, figures):
     from essos.surfaces import BdotN_over_B, SurfaceRZFourier
 
     R = float(vmec.rmnc[-1, 0])
-    radius = o.get("minor_radius_m", R / 2)
-    length, curvature = o.get("max_length_m", 3 * np.pi * radius), o.get("max_curvature_per_m", 5 / R)
-    d_coils, d_surface = o.get("min_coil_distance_m", R / 10), o.get("min_surface_distance_m", 0.3 * R)
+    used = {"major_radius_m": R, "minor_radius_m": R / 2, **o}
+    used = {"max_length_m": 3 * np.pi * used["minor_radius_m"], "max_curvature_per_m": 5 / R,
+            "min_coil_distance_m": R / 10, "min_surface_distance_m": 0.3 * R, **used}
+    length, curvature = used["max_length_m"], used["max_curvature_per_m"]
+    d_coils, d_surface = used["min_coil_distance_m"], used["min_surface_distance_m"]
     surface = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=30, nphi=30, range_torus="half period")
     torus = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=30, nphi=30 * vmec.nfp)
-    curves = CreateEquallySpacedCurves(o["coils_per_half_period"], o["order"], o.get("major_radius_m", R), radius,
-                                       n_segments=o["segments"], nfp=vmec.nfp, stellsym=True)
+    curves = CreateEquallySpacedCurves(o["coils_per_half_period"], o["order"], used["major_radius_m"],
+                                       used["minor_radius_m"], n_segments=o["segments"], nfp=vmec.nfp, stellsym=True)
 
-    def objective(field, surface, torus):
+    def terms(field, surface, torus):
         c = field.coils
         mean = jnp.mean(c.length)
-        return (jnp.mean(jnp.abs(BdotN_over_B(surface, field)))
-                + o["length_weight"] * jnp.mean(jnp.maximum(0, c.length / length - 1) ** 2)
-                + o["curvature_weight"] * loss_coil_curvature(c, curvature) / (curvature**2 * mean * len(c.length))
-                + o["coil_distance_weight"] * loss_coil_separation(c, d_coils) / (d_coils * mean) ** 2
-                + o["surface_distance_weight"] * loss_coil_surface_distance(c, torus, d_surface)
-                / (d_surface**2 * mean))
+        return jnp.stack([jnp.mean(jnp.abs(BdotN_over_B(surface, field))),
+                          o["length_weight"] * jnp.mean(jnp.maximum(0, c.length / length - 1) ** 2),
+                          o["curvature_weight"] * loss_coil_curvature(c, curvature)
+                          / (curvature**2 * mean * len(c.length)),
+                          o["coil_distance_weight"] * loss_coil_separation(c, d_coils) / (d_coils * mean) ** 2,
+                          o["surface_distance_weight"] * loss_coil_surface_distance(c, torus, d_surface)
+                          / (d_surface**2 * mean)])
 
-    loss = custom_loss(objective, "field", surface=surface, torus=torus)
+    loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
+                       torus=torus)
     loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * o["coils_per_half_period"]))}
+    each = jax.jit(lambda x: terms(loss.dofs_to_pytree(x)["field"], surface, torus))
+    history = [np.asarray(each(loss.starting_dofs))]
     result = minimize(loss.value_and_grad, loss.starting_dofs, jac=True, method="L-BFGS-B",
-                      options={"maxfun": o["max_evaluations"]})
+                      options={"maxfun": o["max_evaluations"]}, callback=lambda x: history.append(np.asarray(each(x))))
     if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
         raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
                            f"{result.message}")
@@ -309,28 +415,73 @@ def optimize(o, wout, vmec, stem, figures):
     # The loss does not depend on the current scale: fix it by the toroidal mean of |B| on the wout axis (s = 0).
     phi = jnp.linspace(0, 2 * jnp.pi / vmec.nfp, 16, endpoint=False)
     axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
-    B_axis = jnp.mean(jax.vmap(vmec.AbsB)(axis))
-    scale = B_axis / jnp.mean(jax.vmap(BiotSavart(coils).AbsB)(jax.vmap(vmec.to_xyz)(axis)))
-    coils = Coils(curves=coils.curves, currents=coils.dofs_currents_raw * scale)
-    lengths, kappa = np.asarray(coils.length), np.max(np.asarray(coils.curvature))
-    print(f"Coils after {result.nfev} evaluations: loss {float(loss(loss.starting_dofs)):.4g} -> {result.fun:.4g}, "
-          f"mean |B.n|/|B| {float(jnp.mean(jnp.abs(BdotN_over_B(surface, BiotSavart(coils))))):.3g}, length "
-          f"{lengths.min():.3g}-{lengths.max():.3g} m (max {length:.3g}), curvature up to {kappa:.3g}/m "
-          f"(max {curvature:.3g}), on-axis |B| {float(B_axis):.4g} T", flush=True)
-    coils.to_json(f"{stem}_coils.json")
-    print(f"Coils saved to {stem}_coils.json", flush=True)
-    if figures:
+    B_axis = float(jnp.mean(jax.vmap(vmec.AbsB)(axis)))
+    coils = Coils(curves=coils.curves, currents=coils.dofs_currents_raw * B_axis
+                  / jnp.mean(jax.vmap(BiotSavart(coils).AbsB)(jax.vmap(vmec.to_xyz)(axis))))
+    coils.to_json(out.path("coils.json"))
+    boundary, bn = _boundary_outputs(out, wout, vmec, coils)
+    history = np.asarray(history)
+    summary = {"inputs": used, "evaluations": int(result.nfev), "iterations": len(history) - 1,
+               "loss_initial": float(history[0].sum()), "loss_final": float(result.fun),
+               "loss_terms_final": dict(zip(TERMS, history[-1].tolist())),
+               "mean_abs_B_dot_n_over_B": float(np.mean(np.abs(bn))),
+               "max_abs_B_dot_n_over_B": float(np.max(np.abs(bn))),
+               "on_axis_B_T": B_axis, **_coil_metrics(coils, boundary)}
+    out.summary["optimize"] = summary
+    print(f"Coils after {result.nfev} evaluations: loss {summary['loss_initial']:.4g} -> {result.fun:.4g}, mean "
+          f"|B.n|/|B| {summary['mean_abs_B_dot_n_over_B']:.3g}, length {min(summary['lengths_m']):.3g}-"
+          f"{max(summary['lengths_m']):.3g} m (max {length:.3g}), curvature up to "
+          f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), on-axis |B| {B_axis:.4g} T", flush=True)
+    if out.settings["vtk"]:
+        current = np.repeat(np.asarray(coils.currents), np.asarray(coils.gamma).shape[1] + 1)
+        coils.to_vtk(out.path("coils.vtu")[:-4], extra_data={"current_A": current})
+    if out.settings["figures"]:
         import matplotlib.pyplot as plt
-        ax = plt.figure().add_subplot(projection="3d")
-        coils.plot(ax=ax, show=False)
-        vmec.surface.plot(ax=ax, show=False)
-        plt.savefig(f"{stem}_coils.png")
-        plt.close("all")
+        title = f"{len(coils.gamma)} coils, mean $|B\\cdot n|/|B|$ = {summary['mean_abs_B_dot_n_over_B']:.2g}"
+        out.figure("coils", _coils_figure(coils, boundary, bn, title))
+        fig, ax = plt.subplots(figsize=(5, 3.4))
+        ax.semilogy(history.sum(1), color="0.4", lw=3, alpha=0.5, label="total")
+        for k, name in enumerate(TERMS):
+            if history[:, k].max() > 0:
+                ax.semilogy(np.where(history[:, k] > 0, history[:, k], np.nan), label=name)
+        ax.set(xlabel="L-BFGS-B iteration", ylabel="weighted term", title="coil optimization",
+               ylim=(history.sum(1).min() * 1e-4, None))
+        ax.legend()
+        out.figure("optimization", fig)
     return coils
 
 
-def trace(o, species, vmec, coils, electric_field, stem, figures):
-    """Trace particles or field lines; save the times, states and, with a boundary, the losses."""
+def _crossings(xyz, phi):
+    """R, Z and index of every crossing of the toroidal angle ``phi`` (mod 2 pi) by the lines ``xyz``."""
+    import numpy as np
+    R, Z, line = [], [], []
+    for i, x in enumerate(xyz):
+        x = x[np.isfinite(x).all(1)]
+        angle = np.unwrap(np.arctan2(x[:, 1], x[:, 0]))
+        turns = np.floor((angle - phi) / (2 * np.pi))
+        k = np.flatnonzero(np.diff(turns))
+        f = ((phi + 2 * np.pi * np.maximum(turns[k], turns[k + 1]) - angle[k]) / (angle[k + 1] - angle[k]))[:, None]
+        p = x[k] + f * (x[k + 1] - x[k])
+        R += [np.hypot(p[:, 0], p[:, 1])]
+        Z += [p[:, 2]]
+        line += [np.full(len(k), i)]
+    return np.concatenate(R), np.concatenate(Z), np.concatenate(line)
+
+
+def _polylines(path, xyz, point_data, cell_data):
+    """Finite points of each line as VTK polylines (pyevtk, raw binary), single precision."""
+    import numpy as np
+    from pyevtk.hl import polyLinesToVTK
+    keep = np.isfinite(xyz).all(-1)
+    points = np.asarray(xyz[keep], dtype=np.float32)
+    polyLinesToVTK(path, *(np.ascontiguousarray(points[:, i]) for i in range(3)), pointsPerLine=keep.sum(1),
+                   pointData={k: np.ascontiguousarray(v[keep], dtype=np.float32) for k, v in point_data.items()},
+                   cellData=cell_data)
+
+
+def trace(o, species, vmec, coils, electric_field, out, wout):
+    """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
+    naming the failed orbits, or None."""
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -387,62 +538,165 @@ def trace(o, species, vmec, coils, electric_field, stem, figures):
             kwargs["electric_field"] = Electric_field_flux(electric_field, vmec)
         model = {"guiding_center": ("GuidingCenterAdaptative", "GuidingCenterCollisionsMuAdaptative"),
                  "full_orbit": ("FullOrbitAdaptative", "FullOrbitCollisions")}[o["model"]][bool(species)]
-        tracing = Tracing(field=field, model=model, particles=particles, maxtime=o["time_s"], **kwargs)
-    results = {"times": tracing.times, "trajectories": tracing.trajectories, "start": start, "failed": tracing.failed}
-    failed = np.asarray(tracing.failed)
+        maxtime = o["time_s"]
+        tracing = Tracing(field=field, model=model, particles=particles, maxtime=maxtime, **kwargs)
+    # States and positions in single precision: 6e-8 relative, below every tolerance the CLI accepts by default.
+    times, states, xyz = (np.asarray(a, dtype=np.float64)
+                          for a in (tracing.times, tracing.trajectories, tracing.trajectories_xyz))
+    last = np.maximum(np.isfinite(states).all(-1).cumsum(1).argmax(1), 0)
+    saved = {"times": times, "trajectories": states.astype(np.float32), "start": start,
+             "end_state": states[np.arange(n), last], "end_time": times[last], "failed": np.asarray(tracing.failed)}
+    summary = {"inputs": {**o, "library_model": model, "maxtime": float(maxtime)}, "launched": n}
+    lost = np.zeros(n, bool)
     if hasattr(tracing, "loss_fractions"):  # lost_times: -1 confined, nan failed before any loss
-        results.update(loss_fractions=tracing.loss_fractions, lost_times=tracing.lost_times)
-        failed = np.isnan(np.asarray(tracing.lost_times))
+        saved.update(loss_fractions=np.asarray(tracing.loss_fractions), lost_times=np.asarray(tracing.lost_times))
+        saved["failed"] = np.isnan(saved["lost_times"])
+        lost = saved["lost_times"] >= 0
         if hasattr(tracing, "lost_energies"):
-            results["lost_energies_eV"] = np.asarray(tracing.lost_energies) / constants.ONE_EV
-        print(f"Lost {int(tracing.total_particles_lost)} of {n}, unresolved {int(failed.sum())}; loss fraction over "
-              f"resolved orbits at {float(tracing.times[-1]):.3g} s: {float(tracing.loss_fractions[-1]):.4g}",
-              flush=True)
+            saved["lost_energies_eV"] = np.asarray(tracing.lost_energies) / constants.ONE_EV
+        summary.update(lost=int(lost.sum()), loss_fraction=float(saved["loss_fractions"][-1]))
+    failed = saved["failed"]
+    summary["unresolved"] = int(failed.sum())
     if not lines:
-        results["pitch"] = pitch
-    np.savez(f"{stem}_trace.npz", **{k: np.asarray(v) for k, v in results.items()})
-    print(f"Trajectories saved to {stem}_trace.npz", flush=True)
-    if figures:
-        import matplotlib.pyplot as plt
-        if lines:
-            tracing.trajectories = tracing.trajectories_xyz
-            tracing.poincare_plot(shifts=[0], show=False)
-            plt.savefig(f"{stem}_poincare.png")
-        else:
-            ax = plt.figure().add_subplot(projection="3d")
-            if vmec is not None:
-                vmec.surface.plot(ax=ax, show=False, alpha=0.2)
-            tracing.plot(ax=ax, show=False)
-            plt.savefig(f"{stem}_orbits.png")
-        if hasattr(tracing, "loss_fractions"):
-            plt.figure()
-            plt.semilogx(np.asarray(tracing.times[1:]), np.asarray(tracing.loss_fractions[1:]))
-            plt.xlabel("time (s)")
-            plt.ylabel("loss fraction")
-            plt.savefig(f"{stem}_losses.png")
-        plt.close("all")
+        saved["pitch"] = np.asarray(pitch, dtype=float)
+        # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
+        saved["energy_eV"] = energy = np.asarray(tracing.energy(), dtype=np.float64) / constants.ONE_EV
+        E0 = o["energy_eV"]
+        error = np.abs(energy / E0 - 1)
+        summary.update({"mean_final_energy_eV": float(np.nanmean(energy[np.arange(n), last])),
+                        "max_relative_energy_change": float(np.nanmax(np.where(np.isfinite(error), error, np.nan)))})
+    if "lost" in summary:
+        print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
+              f"orbits at {times[-1]:.3g} s: {summary['loss_fraction']:.4g}", flush=True)
+    nfp = vmec.nfp if vmec is not None else coils.nfp
+    sections = (0.0, np.pi / (2 * nfp), np.pi / nfp)
+    if lines:
+        crossings = [_crossings(xyz, p) for p in sections]
+        R, Z, line = (np.concatenate(a) for a in zip(*crossings))
+        phi = np.concatenate([np.full(len(c[0]), p) for c, p in zip(crossings, sections)])
+        saved.update(poincare_R=R.astype(np.float32), poincare_Z=Z.astype(np.float32), poincare_line=line,
+                     poincare_phi=phi)
+    np.savez_compressed(out.path("trace.npz"), **saved)
+    print(f"Trajectories saved to {out.stem}_trace.npz", flush=True)
+    out.summary["trace"] = summary
+    if out.settings["vtk"]:
+        pick = np.unique(np.linspace(0, n - 1, min(n, out.settings["vtk_particles"])).round().astype(int))
+        point_data = {"time": np.broadcast_to(times, xyz.shape[:2])[pick]}
+        if not lines:
+            point_data["energy_eV"] = saved["energy_eV"][pick]
+        _polylines(out.path("lines.vtu" if lines else "orbits.vtu")[:-4], xyz[pick], point_data,
+                   {"index": pick.astype(np.int32), "lost": lost[pick].astype(np.uint8)})
+        if vmec is not None and "boundary.vts" not in out.summary["files"]:
+            _boundary_outputs(out, wout, vmec, coils)
+    if out.settings["figures"]:
+        _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, summary)
     if failed.any():
-        raise RuntimeError(f"{int(failed.sum())} of {len(failed)} trajectories failed (non-finite state or max_steps, "
-                           f"not lost): particles {np.flatnonzero(failed).tolist()}")
-    return tracing
+        return (f"{int(failed.sum())} of {n} trajectories failed (non-finite state or max_steps, not lost): particles "
+                f"{np.flatnonzero(failed).tolist()}")
+    return None
+
+
+def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, summary):
+    import matplotlib.pyplot as plt
+    import numpy as np
+    if lines:
+        fig, axes = plt.subplots(1, len(sections), figsize=(3.2 * len(sections), 3.4))
+        colors = plt.get_cmap("viridis")(np.linspace(0, 0.9, len(xyz)))
+        for ax, phi in zip(axes, sections):
+            on = saved["poincare_phi"] == phi
+            ax.scatter(saved["poincare_R"][on], saved["poincare_Z"][on], s=1.5, c=colors[saved["poincare_line"][on]])
+            if vmec is not None:
+                ax.plot(*_section(vmec, phi), color="0.3", lw=0.8)
+            ax.set(xlabel="R (m)", ylabel="Z (m)", title=f"$\\phi$ = {np.degrees(phi):.0f}$^\\circ$")
+            ax.set_aspect("equal", adjustable="datalim")
+        out.figure("poincare", fig)
+        return
+    state = np.where(failed, "failed", np.where(lost, "lost", "confined"))
+    fig, (rz, top) = plt.subplots(1, 2, figsize=(8, 3.8))
+    for kind, size in (("confined", 1), ("failed", 3), ("lost", 4)):  # points: lines between saves cut across orbits
+        x = xyz[state == kind].reshape(-1, 3)
+        rz.scatter(np.hypot(x[:, 0], x[:, 1]), x[:, 2], s=size, color=COLORS[kind], alpha=0.6, lw=0)
+        top.scatter(x[:, 0], x[:, 1], s=size, color=COLORS[kind], alpha=0.6, lw=0)
+    if vmec is not None:
+        for phi in (0.0, np.pi / vmec.nfp):
+            rz.plot(*_section(vmec, phi), color="0.3", lw=0.8, ls="--", label=f"boundary at {np.degrees(phi):.0f} deg")
+        rz.legend(loc="upper right")
+    rz.set(xlabel="R (m)", ylabel="Z (m)", aspect="equal", title="saved positions, all toroidal angles")
+    top.set(xlabel="x (m)", ylabel="y (m)", aspect="equal", title="top view")
+    top.legend(handles=[plt.Line2D([], [], color=c, label=f"{k} ({np.sum(state == k)})") for k, c in COLORS.items()
+                        if np.any(state == k)], loc="center")
+    out.figure("orbits", fig)
+    if "loss_fractions" in saved:
+        fig, ax = plt.subplots(figsize=(4.6, 3.2))
+        ax.step(times[1:], 100 * saved["loss_fractions"][1:], where="post", color=COLORS["lost"])
+        ax.set(xscale="log", xlabel="time (s)", ylabel="lost (%)", ylim=(0, None),
+               title=f"lost {summary['lost']} of {summary['launched']}")
+        out.figure("losses", fig)
+    energy, E0 = saved["energy_eV"], summary["inputs"]["energy_eV"]
+    fig, ax = plt.subplots(figsize=(4.6, 3.2))
+    if "lost_energies_eV" in saved:  # collisions: the energy itself
+        ax.plot(times, energy.T / 1e3, color="tab:blue", lw=0.5, alpha=0.4)
+        ax.plot(times, np.nanmean(energy, 0) / 1e3, "k", lw=1.8, label="mean")
+        ax.set(xlabel="time (s)", ylabel="energy (keV)",
+               title=f"slowing down: mean {E0 / 1e3:.4g} to {np.nanmean(energy[:, -1]) / 1e3:.4g} keV")
+        ax.legend()
+    else:
+        error = np.abs(energy / E0 - 1)
+        error = np.where(error[:, 1:] > 0, error[:, 1:], np.nan)
+        ax.plot(times[1:], error.T, color="tab:blue", lw=0.5, alpha=0.4)
+        ax.plot(times[1:], np.nanmax(error, 0), "k", lw=1.5, label="largest")
+        ax.set(yscale="log", xlabel="time (s)", ylabel="$|E/E_0 - 1|$", title="energy conservation")
+        ax.legend()
+    out.figure("energy", fig)
 
 
 def run(parameters, folder=".", name="essos"):
-    """Run a parsed case file; relative input paths are read from ``folder``, outputs are named after ``name``."""
+    """Run a parsed case file; relative input paths are read from ``folder``, outputs are named after ``name``.
+    Returns the summary that is also written to ``<prefix>_summary.json``."""
+    import platform
+    import time
     check(parameters, folder)
     output = settings("output", parameters.get("output", {}))
     Path(output["directory"]).mkdir(parents=True, exist_ok=True)
-    stem = str(Path(output["directory"]) / output.get("prefix", name))
+    out = Outputs(str(Path(output["directory"]) / output.get("prefix", name)), output)
     files = {key: str(Path(folder) / path) for key, path in parameters["field"].items()}
+    import jax
+    import matplotlib.pyplot as plt
+
+    import essos
     from essos.coils import Coils
     from essos.fields import Vmec
+    device = jax.devices()[0]
+    out.summary.update(versions={"essos": getattr(essos, "__version__", None) or _version(), "jax": jax.__version__,
+                                 "python": platform.python_version()},
+                       device=f"{device.platform}{'' if device.platform == 'cpu' else ' ' + device.device_kind} "
+                              f"x{jax.device_count()}", wall_time_s={})
     vmec = Vmec(files["wout"]) if "wout" in files else None
     coils = Coils.from_json(files["coils"]) if "coils" in files else None
-    if "optimize" in parameters:
-        coils = optimize(settings("optimize", parameters["optimize"]), files["wout"], vmec, stem, output["figures"])
-    if "trace" in parameters:
-        trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-              files.get("electric_field"), stem, output["figures"])
+    failure = None
+    with plt.rc_context(STYLE):
+        if "optimize" in parameters:
+            t = time.perf_counter()
+            coils = optimize(settings("optimize", parameters["optimize"]), files["wout"], vmec, out)
+            out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
+        if "trace" in parameters:
+            t = time.perf_counter()
+            failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
+                            files.get("electric_field"), out, files.get("wout"))
+            out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
+    out.write_summary()
+    print(f"Summary saved to {out.stem}_summary.json", flush=True)
+    if failure:
+        raise RuntimeError(failure)
+    return out.summary
+
+
+def _version():
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("essos")
+    except PackageNotFoundError:
+        return None
 
 
 def main(cl_args=None):

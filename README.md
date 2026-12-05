@@ -358,7 +358,9 @@ An empty `[optimize]` table instead fits coils to that boundary, with sizes and
 penalty thresholds derived from it; with both tables the particles are traced in
 the fitted coils. Other tables set a collisional background (`[[species]]`) and
 the outputs (`[output]`). Units are in the key names, every key has a default
-and `essos --help` lists them all. The examples in
+and `essos --help` lists them all. Each run writes a JSON summary, the
+trajectories or coils, and PNG figures; `[output] vtk = true` adds ParaView
+files. The examples in
 [`examples/input_files`](examples/input_files) cover a coil fit, alpha losses,
 a Poincare section, slowing down and full orbits; the
 [command line page](docs/command_line.rst) explains the defaults.

@@ -95,6 +95,38 @@ def test_paths_outputs_and_a_second_run(tmp_path, monkeypatch, capsys):
         assert saved["trajectories"].shape == (1, 200, 3) and Path("out/lines/lines_poincare.png").is_file()
 
 
+def _vtk(path):
+    """Names and sizes of the data arrays of a VTK XML file with raw appended data, from its XML header."""
+    import xml.etree.ElementTree as ET
+    head = ET.fromstring(Path(path).read_bytes().split(b"<AppendedData")[0].decode() + "</VTKFile>")
+    piece = head.find(".//Piece")
+    points = piece.get("NumberOfPoints") or np.prod([int(b) - int(a) + 1 for a, b in
+                                                     zip(*[iter(piece.get("Extent").split())] * 2)])
+    return int(points), {a.get("Name") for a in head.iter("DataArray")}
+
+
+def test_outputs_load_back(tmp_path, monkeypatch):
+    """A trace with every output: the files exist, stay small, load back, and the summary on disk is the one returned;
+    single-precision trajectories agree with the double-precision end states to 6e-8."""
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    summary = run(tomllib.loads(TRACE + "particles = 3\ntime_s = 2e-6\nsaved_times = 20\n\n[output]\nvtk = true\n"
+                                "vtk_particles = 2\n"), ".", "case")
+    assert json.loads(Path("case_summary.json").read_text()) == json.loads(json.dumps(summary, default=float))
+    names = {"trace.npz", "orbits.vtu", "boundary.vts", "orbits.png", "losses.png", "energy.png"}
+    assert set(summary["files"]) == names
+    assert all(0 < Path(f"case_{n}").stat().st_size == summary["files"][n] < 300_000 for n in names)
+    assert {"B_VMEC"} <= _vtk("case_boundary.vts")[1]
+    points, arrays = _vtk("case_orbits.vtu")
+    assert {"time", "energy_eV", "lost", "index"} <= arrays and points == 2 * 20
+    saved = np.load("case_trace.npz")
+    assert saved["trajectories"].dtype == np.float32 and saved["trajectories"].shape == (3, 20, 4)
+    assert saved["end_state"].dtype == saved["energy_eV"].dtype == np.float64
+    np.testing.assert_allclose(saved["trajectories"][:, -1], saved["end_state"], rtol=6e-8)
+    assert summary["trace"]["launched"] == 3 and summary["trace"]["max_relative_energy_change"] < 1e-6
+
+
 @pytest.mark.parametrize("extra, lost", [("positions = [[0.3, 0, 0], [0.5, 2, 1]]\npitch = 0.9\n", 0),
                                          ("positions = [[0.9, 0, 0], [0.9, 2, 1]]\npitch = 0.0\nenergy_eV = 1e9\n", 2)])
 def test_no_particle_or_every_particle_lost(tmp_path, monkeypatch, extra, lost):
@@ -103,6 +135,7 @@ def test_no_particle_or_every_particle_lost(tmp_path, monkeypatch, extra, lost):
     assert main(["case.toml"]) == 0
     saved = np.load("case_trace.npz")
     assert np.sum(saved["lost_times"] >= 0) == lost and saved["loss_fractions"][-1] == lost / 2
+    assert sorted(p.name for p in Path(".").iterdir()) == ["case.toml", "case_summary.json", "case_trace.npz"]
 
 
 def test_a_failed_orbit_or_fit_is_an_error(tmp_path, monkeypatch, capsys):
@@ -151,8 +184,14 @@ def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_pat
     case = _case("fit_coils_and_trace_alphas.toml")
     case["optimize"].update(max_evaluations=10, segments=24)
     case["trace"].update(particles=4)
+    case["output"] = {"vtk": True}
     monkeypatch.chdir(tmp_path)
-    run(case, INPUTS, "fit")
+    summary = run(case, INPUTS, "fit")
+    assert {"coils.json", "coils.vtu", "boundary.vts", "coils.png", "optimization.png"} <= set(summary["files"])
+    points, arrays = _vtk("fit_coils.vtu")
+    assert points == 12 * 25 and "current_A" in arrays  # 24 segments, closed
+    assert {"B_dot_n_over_B", "B_BiotSavart", "B_VMEC"} <= _vtk("fit_boundary.vts")[1]
+    assert summary["optimize"]["evaluations"] <= 11 and len(summary["optimize"]["lengths_m"]) == 3
     field, vmec = BiotSavart(Coils.from_json("fit_coils.json")), Vmec(str(WOUT))
     phi = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)  # not the grid of the fit
     axis = jnp.stack([0 * phi, 0 * phi, phi], axis=1)
@@ -165,7 +204,6 @@ def test_fitted_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_pat
     mu = (E0 - 0.5 * ALPHA_PARTICLE_MASS * vpar[:, :1] ** 2) / AbsB[:, :1]
     error = np.abs((0.5 * ALPHA_PARTICLE_MASS * vpar**2 + mu * AbsB) / E0 - 1)  # non-finite after a loss
     assert np.isfinite(error).sum() >= 100 and np.nanmax(error) < 1e-5
-    assert Path("fit_coils.png").is_file() and Path("fit_losses.png").is_file()
 
 
 @pytest.mark.parametrize("name, model", [pytest.param("slowing_down_alphas.toml", None, marks=pytest.mark.slow),
