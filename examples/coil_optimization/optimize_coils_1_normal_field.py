@@ -24,9 +24,11 @@ SEGMENTS = 100             # quadrature points along each coil
 MAJOR_RADIUS = 10.0        # m, of the initial circular coils
 MINOR_RADIUS = 5.0         # m
 MAX_LENGTH = 47.0          # m, per coil
-LENGTH_WEIGHT = 1.0
+LENGTH_WEIGHT = 10.0
 CONDUCTOR_RADIUS = 0.5     # m, only to report the force: it is not optimized here
 MAX_EVALUATIONS = 300
+# A quadratic penalty leaves a small violation at its optimum: each acts 5% inside its limit so that the limit holds.
+INSIDE, OUTSIDE = 0.95, 1.05
 
 vmec = Vmec(WOUT)
 surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
@@ -38,7 +40,7 @@ coils = Coils(curves=CreateEquallySpacedCurves(COILS_PER_HALF_PERIOD, ORDER, MAJ
 def loss(dofs):
     c = coils.with_dofs(dofs)
     normal_field = jnp.mean(jnp.abs(BdotN_over_B(surface, BiotSavart(c))))
-    length = jnp.mean(jnp.maximum(c.length / MAX_LENGTH - 1, 0) ** 2)  # zero below the maximum
+    length = jnp.mean(jnp.maximum(c.length / (INSIDE * MAX_LENGTH) - 1, 0) ** 2)  # zero below the maximum
     return normal_field + LENGTH_WEIGHT * length
 
 

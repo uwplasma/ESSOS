@@ -4,7 +4,7 @@ The standard stage-two objective (Wechsung et al., PNAS 119, e2202084119 (2022);
 ``stage_two_optimization.py``): besides the normal field and length, curvature above MAX_CURVATURE, coils closer
 than MIN_COIL_DISTANCE to each other and closer than MIN_SURFACE_DISTANCE to the plasma boundary are penalized.
 SIMSOPT's 1 m thresholds (0.1 m, 0.3 m, 5 /m) become 1 m, 3 m and 0.5 /m at this 10 m scale. Each penalty is a
-squared hinge, zero once met, made dimensionless so that the weights are of order one.
+dimensionless squared hinge, zero once met.
 Same physics as ``examples/input_files/optimize_coils_2_distances.toml``.
 """
 import os
@@ -27,15 +27,17 @@ SEGMENTS = 100             # quadrature points along each coil
 MAJOR_RADIUS = 10.0        # m, of the initial circular coils
 MINOR_RADIUS = 5.0         # m
 MAX_LENGTH = 47.0          # m, per coil
-LENGTH_WEIGHT = 1.0
+LENGTH_WEIGHT = 10.0
 MAX_CURVATURE = 0.5        # 1/m
 CURVATURE_WEIGHT = 1.0
 MIN_COIL_DISTANCE = 1.0    # m
-COIL_DISTANCE_WEIGHT = 10.0  # the hinge leaves a residual violation: weigh it more
+COIL_DISTANCE_WEIGHT = 100.0
 MIN_SURFACE_DISTANCE = 3.0  # m
-SURFACE_DISTANCE_WEIGHT = 10.0
+SURFACE_DISTANCE_WEIGHT = 1000.0  # the penalty averages over the boundary, mostly far from the coils
 CONDUCTOR_RADIUS = 0.5     # m, only to report the force: it is not optimized here
 MAX_EVALUATIONS = 300
+# A quadratic penalty leaves a small violation at its optimum: each acts 5% inside its limit so that the limit holds.
+INSIDE, OUTSIDE = 0.95, 1.05
 
 vmec = Vmec(WOUT)
 surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
@@ -48,12 +50,13 @@ coils = Coils(curves=CreateEquallySpacedCurves(COILS_PER_HALF_PERIOD, ORDER, MAJ
 def loss(dofs):
     c = coils.with_dofs(dofs)
     normal_field = jnp.mean(jnp.abs(BdotN_over_B(surface, BiotSavart(c))))
-    length = jnp.mean(jnp.maximum(c.length / MAX_LENGTH - 1, 0) ** 2)  # zero below the maximum
+    length = jnp.mean(jnp.maximum(c.length / (INSIDE * MAX_LENGTH) - 1, 0) ** 2)  # zero below the maximum
     # The penalties integrate along the coils (and over the boundary): divide by the scale of a unit violation.
     L, n = jnp.mean(c.length), len(c.length)
-    curvature = loss_coil_curvature(c, MAX_CURVATURE) / (MAX_CURVATURE**2 * L * n)
-    coil_distance = loss_coil_separation(c, MIN_COIL_DISTANCE) / (MIN_COIL_DISTANCE * L) ** 2
-    surface_distance = loss_coil_surface_distance(c, torus, MIN_SURFACE_DISTANCE) / (MIN_SURFACE_DISTANCE**2 * L)
+    curvature = loss_coil_curvature(c, INSIDE * MAX_CURVATURE) / ((INSIDE * MAX_CURVATURE)**2 * L * n)
+    coil_distance = loss_coil_separation(c, OUTSIDE * MIN_COIL_DISTANCE) / (OUTSIDE * MIN_COIL_DISTANCE * L) ** 2
+    d = OUTSIDE * MIN_SURFACE_DISTANCE
+    surface_distance = loss_coil_surface_distance(c, torus, d) / (d**2 * L)
     return (normal_field + LENGTH_WEIGHT * length + CURVATURE_WEIGHT * curvature
             + COIL_DISTANCE_WEIGHT * coil_distance + SURFACE_DISTANCE_WEIGHT * surface_distance)
 

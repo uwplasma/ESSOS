@@ -617,7 +617,8 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     each coil, the force per unit length above ``max_force_per_m`` (with the self force of a circular conductor of
     radius ``conductor_radius_m``) and the net force and torque on a coil above ``max_net_force_N`` and
     ``max_net_torque_N_m`` are penalized, each dimensionless and zero once met and weighted by its
-    ``*_weight`` (0 turns it off). L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its
+    ``*_weight`` (0 turns it off); each penalty acts 5% inside its limit, since a quadratic penalty leaves a small
+    violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its
     gradient. Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2,
     length 3 pi times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and
     with the magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
@@ -655,32 +656,50 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     curves = CreateEquallySpacedCurves(coils_per_half_period, order, major, minor, n_segments=segments,
                                        nfp=vmec.nfp, stellsym=True)
 
+    # A quadratic penalty leaves a small violation at its optimum: each acts 5% inside its limit so the limit holds.
+    lo, hi = 0.95, 1.05
+    L0, k0, dc, ds, f0, F0, T0 = (lo * length, lo * curvature, hi * d_coils, hi * d_surface, lo * force, lo * net_force,
+                                  lo * net_torque)
+
     def terms(field, surface, torus):
         c = field.coils
         mean = jnp.mean(c.length)
+        on = lambda weight, term: weight * term() if weight else jnp.zeros(())  # skip the terms turned off
         out = [jnp.mean(jnp.abs(BdotN_over_B(surface, field))),
-               length_weight * jnp.mean(jnp.maximum(0, c.length / length - 1) ** 2),
-               curvature_weight * loss_coil_curvature(c, curvature) / (curvature**2 * mean * len(c.length)),
-               coil_distance_weight * loss_coil_separation(c, d_coils) / (d_coils * mean) ** 2,
-               surface_distance_weight * loss_coil_surface_distance(c, torus, d_surface) / (d_surface**2 * mean),
-               arclength_weight * loss_arclength_variation(c) / (mean**2 * len(c.length))] + [jnp.zeros(())] * 3
+               on(length_weight, lambda: jnp.mean(jnp.maximum(0, c.length / L0 - 1) ** 2)),
+               on(curvature_weight, lambda: loss_coil_curvature(c, k0) / (k0**2 * mean * len(c.length))),
+               on(coil_distance_weight, lambda: loss_coil_separation(c, dc) / (dc * mean) ** 2),
+               on(surface_distance_weight, lambda: loss_coil_surface_distance(c, torus, ds) / (ds**2 * mean)),
+               on(arclength_weight, lambda: loss_arclength_variation(c) / (mean**2 * len(c.length))),
+               *[jnp.zeros(())] * 3]
         if force_weight > 0:  # the forces need the physical currents
-            f = jnp.linalg.norm(coil_force_density(currents_for_wout(c, vmec), radius), axis=-1) / force
+            f = jnp.linalg.norm(coil_force_density(currents_for_wout(c, vmec), radius), axis=-1) / f0
             dl = jnp.linalg.norm(c.gamma_dash[:f.shape[0]], axis=-1)
             out[-3] = force_weight * jnp.mean(jnp.mean(jnp.maximum(f - 1, 0) ** 2 * dl, axis=1) / jnp.mean(dl, axis=1))
         if net_force_weight > 0 or net_torque_weight > 0:
             F, T = coil_net_force_torque(currents_for_wout(c, vmec))
             hinge = lambda x, x0: jnp.mean(jnp.maximum(jnp.linalg.norm(x, axis=-1) / x0 - 1, 0) ** 2)
-            out[-2], out[-1] = net_force_weight * hinge(F, net_force), net_torque_weight * hinge(T, net_torque)
+            out[-2], out[-1] = net_force_weight * hinge(F, F0), net_torque_weight * hinge(T, T0)
         return jnp.stack(out)
 
     loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
                        torus=torus)
     loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * coils_per_half_period))}
-    each = jax.jit(lambda x: terms(loss.dofs_to_pytree(x)["field"], surface, torus))
-    history = [np.asarray(each(loss.starting_dofs))]
-    result = minimize(loss.value_and_grad, loss.starting_dofs, jac=True, method="L-BFGS-B",
-                      options={"maxfun": max_evaluations}, callback=lambda x: history.append(np.asarray(each(x))))
+
+    def total(x):
+        t = terms(loss.dofs_to_pytree(x)["field"], surface, torus)
+        return jnp.sum(t), t
+
+    value_and_grad, last = jax.jit(jax.value_and_grad(total, has_aux=True)), {}
+
+    def fun(x):  # the terms of the last evaluation are those of the accepted point when the callback runs
+        (value, last["terms"]), grad = value_and_grad(jnp.asarray(x))
+        return float(value), np.asarray(grad)
+
+    fun(loss.starting_dofs)
+    history = [np.asarray(last["terms"])]
+    result = minimize(fun, loss.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": max_evaluations},
+                      callback=lambda x: history.append(np.asarray(last["terms"])))
     if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
         raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
                            f"{result.message}")
