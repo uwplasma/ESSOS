@@ -1820,3 +1820,30 @@ def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_la
         np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
     energies = np.asarray(tracing.energy())
     np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
+
+
+@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (10, 1.136e-16), (20, 4.330e-16),
+                                           (50, 8.649e-16)])
+def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
+    from essos.dynamics import dt_reactivity
+    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=1e-3)  # cm^3/s, Table VIII
+
+
+def test_volume_births_follow_the_fusion_source():
+    """The radial marginal is n^2 <sigma v>(T) dV/ds with dV/ds from the wout (KS, 1% critical value)."""
+    from netCDF4 import Dataset
+    from essos.dynamics import dt_reactivity, sample_births
+    wout = Path(__file__).parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec, n = Vmec(str(wout)), 400
+    births = np.asarray(sample_births(vmec, n, jax.random.key(0)))
+    with Dataset(wout) as d:
+        vp, ns = d["vp"][1:].data, int(d["ns"][:])
+    s = np.linspace(0, 1, 2001)
+    p = (1 - s**5) ** 2 * np.asarray(dt_reactivity(11.5 * (1 - s))) * np.interp(s, (np.arange(1, ns) - 0.5) / (ns - 1), vp)
+    cdf = np.concatenate([[0], np.cumsum(p[1:] + p[:-1])])
+    model = np.interp(np.sort(births[:, 0]), s, cdf / cdf[-1])
+    assert np.max(np.abs(model - np.arange(1, n + 1) / n)) < 1.63 / np.sqrt(n)
+    assert abs(births[:, 3].mean()) < 3 / np.sqrt(3 * n)  # isotropic pitch
+    np.testing.assert_array_equal(np.asarray(sample_births(vmec, 7, jax.random.key(0))), births[:7])
+    surface = np.asarray(sample_births(vmec, 8, jax.random.key(1), s=0.3))
+    assert np.all(surface[:, 0] == 0.3)

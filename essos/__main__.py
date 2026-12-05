@@ -89,6 +89,7 @@ KINDS = {
              and all(_number(x) and 0 <= x <= 1 for x in v) and all(a < b for a, b in zip(v, v[1:]))),
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
+    "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
     "model": ('"guiding_center", "full_orbit" or "field_line"',
               lambda v: v in ("guiding_center", "full_orbit", "field_line")),
 }
@@ -128,6 +129,11 @@ SCHEMA = {
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
                  "in turn (needs wout)"),
+        "birth": Key("birth", "surface", "", "surface: on s, with density sqrt(g); volume: the D-T alpha source "
+                     "n^2 <sigma v>(T) sqrt(g) over 0 < s < 1, n = 1 - s^birth_density_exponent, T = "
+                     "birth_temperature_keV (1 - s)"),
+        "birth_density_exponent": Key("positive", 5.0, "", "volume births: D and T densities ~ 1 - s^k"),
+        "birth_temperature_keV": Key("positive", 11.5, "keV", "volume births: on-axis ion temperature"),
         "model": Key("model", "guiding_center", "", "guiding_center, full_orbit (needs coils) or field_line"),
         "particles": Key("count", 500, "", "particles (field lines) launched"),
         "time_s": Key("positive", 1e-2, "s", "time traced"),
@@ -162,7 +168,8 @@ SCHEMA = {
     },
 }
 LINE_ONLY = {"toroidal_turns"}
-PARTICLE_ONLY = {"s", "time_s", "energy_eV", "mass_amu", "charge_e", "pitch", "timestep_s"}
+PARTICLE_ONLY = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
+                 "charge_e", "pitch", "timestep_s"}
 TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps"}
 PARTICLES = {"energy_eV": ("energy", "ONE_EV"), "mass_amu": ("mass", "ATOMIC_MASS_UNIT"),
              "charge_e": ("charge", "ELEMENTARY_CHARGE")}
@@ -261,8 +268,10 @@ def check(parameters, folder="."):
         raise ValueError("field lines take no [[species]] or electric_field")
     if model == "full_orbit" and "coils" not in field and "optimize" not in parameters:
         raise ValueError('[trace] model "full_orbit" needs coils: [field] coils or an [optimize] table')
-    if "positions" in trace and ("particles" in trace or "s" in trace):
-        raise ValueError("[trace] positions sets the starts: leave out particles and s")
+    if trace.get("birth") == "volume" and "s" in trace:
+        raise ValueError('[trace] s: not used by birth = "volume"')
+    if "positions" in trace and ("particles" in trace or "s" in trace or "birth" in trace):
+        raise ValueError("[trace] positions sets the starts: leave out particles and s, and birth")
     if "positions" not in trace and "wout" not in field:
         raise ValueError("[trace] needs positions when [field] has no wout to give birth surfaces")
     n = len(trace.get("positions", [])) or trace.get("particles", SCHEMA["trace"]["particles"].default)
@@ -458,6 +467,14 @@ def trace(o, species, vmec, coils, electric_field, out):
     n = len(o["positions"]) if "positions" in o else o["particles"]
     if "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
+    elif o.get("birth") == "volume":
+        from essos.dynamics import sample_births
+        k, T0 = o["birth_density_exponent"], o["birth_temperature_keV"]
+        births = np.asarray(sample_births(vmec, n, jax.random.key(o["seed"]), density=lambda s: 1 - s**k,
+                                          temperature_keV=lambda s: T0 * (1 - s)))
+        start, born_pitch = births[:, :3], births[:, 3]
+        if coils is not None:
+            start = np.asarray(jax.vmap(vmec.to_xyz)(jnp.asarray(start)))
     else:
         s = (np.arange(n) + 0.5) / n if lines else np.resize(o["s"], n)
         angles = np.zeros((2, n))
@@ -475,7 +492,8 @@ def trace(o, species, vmec, coils, electric_field, out):
         maxtime = 2 * np.pi * turns * (1 if coils is None else np.mean(np.hypot(start[:, 0], start[:, 1])))
         tracing = Tracing(field=field, model=model, initial_conditions=jnp.asarray(start), maxtime=maxtime, **kwargs)
     else:
-        pitch = np.broadcast_to(o["pitch"], n) if "pitch" in o else rng.uniform(-1, 1, n)
+        pitch = (np.broadcast_to(o["pitch"], n) if "pitch" in o
+                 else born_pitch if o.get("birth") == "volume" else rng.uniform(-1, 1, n))
         particles = Particles(initial_xyz=jnp.asarray(start), initial_vparallel_over_v=jnp.asarray(pitch, dtype=float),
                               field=field if o["model"] == "full_orbit" else None,
                               **{name: o[key] * getattr(constants, unit) for key, (name, unit) in PARTICLES.items()})

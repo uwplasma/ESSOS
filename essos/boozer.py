@@ -441,6 +441,12 @@ class BoozerTrace:
         return (np.zeros_like(self.loss_times, dtype=bool) if self.failed_times is None
                 else self.failed_times >= 0)
 
+    def energy_loss_fraction(self):
+        """Share of the birth energy carried out by the lost particles, at their last interior state;
+        with collisions the rest of the lost particles' energy and that of the others stays in the plasma."""
+        return float(np.sum(np.where(self.lost, (self.states[:, -1, 4] / self.states[:, 0, 4]) ** 2, 0.0))
+                     / self.loss_times.size)
+
     def loss_fractions(self):
         """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined."""
         if self.failed_times is None and not (np.isfinite(self.energy_error).all() and np.isfinite(self.states).all()):

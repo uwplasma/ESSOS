@@ -242,7 +242,7 @@ class TestObjectiveFunctions(unittest.TestCase):
         self.assertTrue(jnp.isfinite(objf.loss_particle_radial_drift(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_radial_drift_fullorbit(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_alpha_drift(self.field, self.particles)))
-        self.assertTrue(jnp.isfinite(objf.loss_particle_gammac(self.field, self.particles)))
+        self.assertTrue(jnp.isfinite(objf.loss_particle_drift_angle(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_rcross_final(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_Br(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_iota(self.field, self.particles)))
@@ -530,3 +530,18 @@ def test_coil_separation_is_the_exact_polyline_distance():
     touching = lambda g: objf.coil_separation(DiscretizedCoils(g, jnp.ones(2)))
     assert touching(jnp.stack([square, crossing])) == 0
     assert jnp.isfinite(jax.grad(touching)(jnp.stack([square, crossing]))).all()
+
+
+def test_alpha_loss_objective_closed_form():
+    """Eq. (9) of Landreman et al. (2026): both branches, their continuity at L(tmax) = M, and the gradient."""
+    import numpy as np
+    from essos.objective_functions import alpha_loss_objective
+    t = np.full(100, -1.0)
+    t[:4] = [0.01, 0.02, 0.03, np.nan]  # NaN: failed, not lost
+    assert float(alpha_loss_objective(t)) == pytest.approx(-np.log10(0.03))  # L reaches 0.02 at the third loss
+    assert float(alpha_loss_objective(t[1:])) == pytest.approx(  # 99 particles, two lost: L(tmax) < M
+        np.log10((np.exp(-0.2) + np.exp(-0.3)) / 99 + 1 / 25000) + 1 - np.log10(0.02 + 1 / 25000))
+    # one of 50 lost at tmax without decay: L(tmax) = M, where both branches give -log10(tmax)
+    assert float(alpha_loss_objective(np.r_[0.1, -np.ones(49)], tau=1e9)) == pytest.approx(1.0)
+    g = jax.grad(alpha_loss_objective)(jnp.asarray(t))
+    assert float(g[2]) == pytest.approx(-1 / (0.03 * np.log(10)))

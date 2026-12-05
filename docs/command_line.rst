@@ -91,6 +91,8 @@ The case files in ``examples/input_files`` each run in about a minute or less on
     Alphas in a VMEC field, lost at its boundary.
 ``trace_alphas_aries_cs.toml``
     The same for a wout that is first scaled to ARIES-CS size.
+``trace_alphas_volume_births.toml``
+    Alphas born over the volume with the D-T fusion source instead of on one surface.
 ``optimize_coils.toml``
     Coils optimized for a VMEC boundary with the default sizes and penalty thresholds.
 ``poincare_coils.toml``
@@ -163,25 +165,28 @@ max_evaluations          200                        L-BFGS-B evaluations of the 
 
 ``[trace]``
 
-==============  ====================================  ====  ===========================================================================================================
-key             default                               unit  meaning
-==============  ====================================  ====  ===========================================================================================================
-s               0.25                                        start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles in turn (needs wout)
-model           "guiding_center"                            guiding_center, full_orbit (needs coils) or field_line
-particles       500                                         particles (field lines) launched
-time_s          0.01                                  s     time traced
-toroidal_turns  50                                          field lines: toroidal turns traced
-energy_eV       3.52e+06                              eV    kinetic energy
-mass_amu        4.00151                               amu   mass
-charge_e        2                                     e     charge
-positions       none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
-pitch           random in [-1, 1)                           v_parallel / v, one value or one per particle
-seed            42                                          seed of the random births, pitches and collisions
-tolerance       1e-08                                       relative error per step
-timestep_s      1e-08                                 s     first trial step; the smallest step with collisions
-saved_times     100, or 100 per turn for field lines        equally spaced times at which the states are saved
-max_steps       1000000                                     steps after which an orbit has failed
-==============  ====================================  ====  ===========================================================================================================
+======================  ====================================  ====  ==============================================================================================================================================================================
+key                     default                               unit  meaning
+======================  ====================================  ====  ==============================================================================================================================================================================
+s                       0.25                                        start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles in turn (needs wout)
+birth                   "surface"                                   surface: on s, with density sqrt(g); volume: the D-T alpha source n^2 <sigma v>(T) sqrt(g) over 0 < s < 1, n = 1 - s^birth_density_exponent, T = birth_temperature_keV (1 - s)
+birth_density_exponent  5                                           volume births: D and T densities ~ 1 - s^k
+birth_temperature_keV   11.5                                  keV   volume births: on-axis ion temperature
+model                   "guiding_center"                            guiding_center, full_orbit (needs coils) or field_line
+particles               500                                         particles (field lines) launched
+time_s                  0.01                                  s     time traced
+toroidal_turns          50                                          field lines: toroidal turns traced
+energy_eV               3.52e+06                              eV    kinetic energy
+mass_amu                4.00151                               amu   mass
+charge_e                2                                     e     charge
+positions               none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
+pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
+seed                    42                                          seed of the random births, pitches and collisions
+tolerance               1e-08                                       relative error per step
+timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
+saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
+max_steps               1000000                                     steps after which an orbit has failed
+======================  ====================================  ====  ==============================================================================================================================================================================
 
 ``[[species]]``
 

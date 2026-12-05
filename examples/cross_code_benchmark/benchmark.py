@@ -4,6 +4,7 @@
         [--desc-python PATH] [--desc-particles 32] [--codes ESSOS,DESC] \
         [--w7x PATH/wout_w7x_standardConfig.nc] [--particles 256] [--tmax 1e-2] [--cores 8]
     python benchmark.py figure
+    python benchmark.py anchors [--cases QA,ARIES-CS-Paul,ARIES-CS-VMEX] [--particles N]
 
 ``alphas`` traces the same 3.5 MeV alpha guiding centres (one half-grid surface
 near ``s = 0.5``, uniform Boozer angles and pitch, ``s = 1`` loss,
@@ -30,6 +31,10 @@ compilation and field set-up are excluded.  The energy error is
 ``max |E/E0 - 1|`` over the horizon (SIMSOPT and FIRM3D: first 32 particles,
 traced again with their paths kept; SIMPLE not reported).  ``--codes`` reruns
 only the listed codes and keeps the others' records.
+
+``anchors`` traces ESSOS on every local device (GPU when present) for the published loss
+counts in ``ANCHORS``: 3.5 MeV alphas born on one surface with density ``sqrt(g)`` and
+uniform pitch (``essos.dynamics.sample_births``), collisionless, lost at ``s = 1``.
 
 Results go to ``cross_code_benchmark.json``; ``figure`` draws
 ``docs/cross_code_losses.png`` and ``docs/cross_code_bars.png`` from it, with
@@ -320,6 +325,54 @@ def alphas(args):
                             times=times.tolist(), codes=record, host=_host(args.cores)))
 
 
+# label: wout, birth surface, particles, horizon [s], published lost count and its source
+ANCHORS = {
+    "QA": (WOUT, 0.5, 3000, 5e-2, 194, "SIMPLE docs (Landreman-Paul QA, reactor scale)"),
+    "ARIES-CS-Paul": (EQUILIBRIA["ARIES-CS"], 0.3, 10000, 0.2, 2470, "Paul et al., NF 62 126054 (2022), Table 2"),
+    "ARIES-CS-VMEX": (EQUILIBRIA["ARIES-CS"], 0.25, 1000, 1e-2, 136, "vmex --trace, 13.6 +- 1.1%"),
+}
+
+
+def anchors(args):
+    import jax
+    from booz_xform_jax import Booz_xform
+    from netCDF4 import Dataset
+
+    from essos import constants as c
+    from essos.boozer import BoozerField, trace_boozer
+    from essos.dynamics import sample_births
+    from essos.objective_functions import alpha_loss_objective
+
+    jax.config.update("jax_enable_x64", True)
+    speed = float(np.sqrt(2 * 3.5e6 * c.ONE_EV / c.ALPHA_PARTICLE_MASS))
+    for label in (args.cases or ",".join(ANCHORS)).split(","):
+        wout, s, n, tmax, published, source = ANCHORS[label]
+        n = args.particles or n
+        booz = Booz_xform(verbose=0, mboz=MBOOZ, nboz=MBOOZ)
+        booz.read_wout(str(wout), flux=False)
+        with Dataset(wout) as ds:
+            field = BoozerField.from_booz_xform(booz, dpsi_ds=float(ds["phi"][-1]) / (2 * np.pi))
+        births = np.asarray(sample_births(field, n, jax.random.key(0), s=s))
+        kw = dict(speed=speed, mass=c.ALPHA_PARTICLE_MASS, charge=c.ALPHA_PARTICLE_CHARGE, n_save=N_TIMES,
+                  progress=False)
+        trace_boozer(field, *births[:8].T, tmax=tmax / 1000, **kw)  # compile
+        start = time.perf_counter()
+        res = trace_boozer(field, *births.T, tmax=tmax, **kw)
+        run = time.perf_counter() - start
+        lost = int(res.lost.sum())
+        f = lost / n
+        row = dict(wout=Path(wout).name, s=s, particles=n, tmax=tmax, lost=lost, sigma=float(np.sqrt(f * (1 - f) / n)),
+                   failed=int(res.failed.sum()), published=published, source=source, run_s=run,
+                   energy_loss_fraction=res.energy_loss_fraction(),
+                   objective=float(alpha_loss_objective(res.loss_times, tmax=tmax)),
+                   device=str(jax.devices()[0].device_kind), devices=jax.device_count(), host=_host(None))
+        print(f"{label:14s} lost {lost}/{n} = {100 * f:.2f} +- {100 * row['sigma']:.2f}% "
+              f"(published {published})  run {run:.0f} s on {jax.device_count()} x {row['device']}", flush=True)
+        data = json.loads(RECORD.read_text()) if RECORD.exists() else {}
+        data.setdefault("anchors", {})[label] = row
+        RECORD.write_text(json.dumps(data, indent=1) + "\n")
+
+
 def agreement(rec):
     """Per code: fraction of particles whose fate matches SIMPLE and FIRM3D where those two agree."""
     lost = {k: np.array([t is not None for t in c["loss_times"]]) for k, c in rec["codes"].items()}
@@ -343,7 +396,7 @@ def _save(fig, name):
 def figure():
     import matplotlib.pyplot as plt
 
-    data = json.loads(RECORD.read_text())
+    data = {k: v for k, v in json.loads(RECORD.read_text()).items() if k != "anchors"}
     fig, axes = plt.subplots(1, len(data), figsize=(3.2 * len(data), 2.6), sharey=True,
                              constrained_layout=True)
     for ax, (label, rec) in zip(np.atleast_1d(axes), data.items()):
@@ -442,8 +495,11 @@ def main():
     a.add_argument("--tmax", type=float, default=1e-2)
     a.add_argument("--cores", type=int, default=8)
     sub.add_parser("figure")
+    a = sub.add_parser("anchors")
+    a.add_argument("--cases", help="comma-separated subset of " + ",".join(ANCHORS))
+    a.add_argument("--particles", type=int, help="override the published marker count")
     args = ap.parse_args()
-    alphas(args) if args.command == "alphas" else figure()
+    {"alphas": alphas, "anchors": anchors, "figure": lambda _: figure()}[args.command](args)
 
 
 if __name__ == "__main__":

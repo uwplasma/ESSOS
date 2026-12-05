@@ -62,6 +62,8 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
     (TRACE + "positions = [[0.5, 0, 0]]\ns = 0.3\n", "leave out particles and s"),
     (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and s"),
+    (TRACE + 'birth = "line"\n', '[trace] birth: expected "surface" or "volume"'),
+    (TRACE + 'birth = "volume"\ns = 0.3\n', '[trace] s: not used by birth = "volume"'),
     (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
     (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
     (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
