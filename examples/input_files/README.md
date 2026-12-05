@@ -1,0 +1,20 @@
+# Input files
+
+What each file is, what it records about itself, and when it entered the repository. "Not recorded" means that the
+file and the history do not say how it was made.
+
+| File | Content | Recorded in the file | Added |
+|---|---|---|---|
+| `wout_LandremanPaul2021_QA_reactorScale_lowres.nc` (0.55 MB) | VMEC equilibrium, precise QA of Landreman & Paul, PRL 128, 035001 (2022), scaled to R = 10.2 m, <B> = 5.86 T; vacuum | VMEC 9.0, nfp 2, ns 50, mpol = ntor = 5; input `input.LandremanPaul2021_QA_reactorScale_lowres` (this folder) | 23bddff, 2025-03-23 |
+| `wout_n3are_R7.75B5.7.nc` (3.98 MB) | ARIES-CS (`n3are`), scaled to R = 7.75 m, <B> = 5.86 T, beta 4.1 % | VMEC 9.0, nfp 3, ns 100, mpol = ntor = 12; input and scaling not recorded | 9fb9c15, 2025-03-03 |
+| `wout_QH_simple_scaled.nc` (1.70 MB) | QH, scaled to R = 14.4 m, <B> = 5.67 T; vacuum | VMEC 9.0, nfp 4, ns 151, mpol = ntor = 6; input extension `QH_simple_scaled_000_000000` (a SIMSOPT run); input not recorded | 0398de6, 2025-07-30 |
+| `wout_QH_simple_finite_scaled.nc` (1.70 MB) | same QH at beta 5.1 % | as above, extension `QH_simple_finite_scaled_000_000000` | 0398de6, 2025-07-30 |
+| `SIMSOPT_biot_savart_LandremanPaulQA.json` (170 kB) | SIMSOPT `BiotSavart` of the QA coils at R = 1 m | SIMSOPT 0.11.0.post21+g59b5e211 (a modified build) | 23c6c72, 2025-03-17 |
+| `QH_simple_scaled.json` (200 kB) | SIMSOPT `BiotSavart` of coils for the QH above | SIMSOPT 1.3.1.dev0+g5b1cb70c | d086261, 2025-08-01 |
+| `ESSOS_biot_savart_LandremanPaulQA.json` | the QA coils as `Coils.to_json` writes them | nfp, order, dofs, currents | 23c6c72, 2025-03-17 |
+| `ESSOS_biot_savart_LandremanPaulQA_beta0p5_bootstrap.json` | QA coils for the 0.5 % beta bootstrap-current equilibrium | as above | b39d53a, 2026-08-16 |
+| `input.*` | VMEC input namelists | | see `git log` |
+| `Er.h5` | radial electric field: datasets `rho`, `Er`, `Jboots` | no units or source attributes | 8c55a02, 2025-07-14 |
+
+The four `wout` files are NetCDF-3. Rewritten as NetCDF-4 with zlib and shuffle they read back bitwise equal through
+`netCDF4` but shrink only from 7.9 MB to 7.1 MB (the QA file grows), so they stay as they are.
