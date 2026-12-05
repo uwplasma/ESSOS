@@ -167,9 +167,10 @@ lost, including those stopped by another of the `stopping_criteria`
 (`stopped` and `event_mask` tell them apart). An orbit with a non-finite state
 or a solver failure is `failed`, with its time in `failure_times` (`inf`
 otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
-`NaN` unless it crossed the boundary before failing. It is neither lost nor
-confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
-resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+`NaN`. It is neither lost nor confined: as in SIMPLE, the loss fraction at each
+time is taken over the orbits resolved at that time, and
+`total_particles_unresolved` counts the failed orbits. An orbit that crossed the
+boundary before failing is lost, at the crossing time, and not `failed`.
 
 ## Tracing to the wall
 
