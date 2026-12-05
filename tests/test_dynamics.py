@@ -651,6 +651,21 @@ def test_step_at_dtmin_is_kept_although_t0_plus_dtmin_minus_t0_exceeds_dtmin():
     assert float(t1_next - t0_next) == pytest.approx(dtmin, rel=1e-9)
 
 
+
+def test_step_at_dtmin_is_kept_with_the_two_tuple_state_of_diffrax_0_7_0(monkeypatch):
+    """The parent controller of diffrax 0.7.0 returns a two-tuple state and rejects the step at dtmin."""
+    from diffrax import PIDController
+    from essos.dynamics import _EventSteps
+
+    dtmin = 1e-8
+    t0 = next(t for t in np.linspace(1e-6, 1e-4, 4001) if (t + dtmin) - t > dtmin)
+    t1 = t0 + dtmin  # t1 - t0 exceeds dtmin by the rounding of t0
+    monkeypatch.setattr(PIDController, "adapt_step_size",
+                        lambda self, t0, t1, *a: (jnp.array(False), t0, t1, False, (1.0, 1.0), None))
+    controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True)
+    keep, t0_next, t1_next, *_ = controller.adapt_step_size(t0, t1, jnp.ones(3), jnp.ones(3), None, None, 5, (1.0, 1.0))
+    assert keep and t0_next == t1 and t1_next == pytest.approx(t1 + (t1 - t0))
+
 def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature():
     """Without the noise-induced drift sigma_ik d_j sigma_jk / 2 a thermal
     ensemble heated to <E> ~ 1.35 (3T/2) within two slowing-down times."""
