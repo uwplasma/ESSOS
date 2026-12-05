@@ -341,18 +341,27 @@ def _coil_metrics(coils, surface):
             "min_coil_boundary_distance_m": cdist(gamma.reshape(-1, 3), np.asarray(surface.gamma).reshape(-1, 3)).min()}
 
 
-def _coils_figure(coils, surface, bn, title):
-    """Coils over the boundary coloured by B.n/|B|."""
+def _coils_figure(coils, wout, nfp, title):
+    """Coils over the boundary coloured by B.n/|B| on a 64 x 64 nfp grid. mplot3d orders whole artists by depth, so
+    the surface is drawn in toroidal sectors and each coil in pieces: the pieces behind the plasma are then hidden."""
     import matplotlib.pyplot as plt
     import numpy as np
+    from essos.fields import BiotSavart
+    from essos.surfaces import BdotN_over_B, SurfaceRZFourier
+    surface = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=64, nphi=64 * nfp)
+    g, bn = np.asarray(surface.gamma), np.asarray(BdotN_over_B(surface, BiotSavart(coils)))
+    limit = max(float(np.max(np.abs(bn))), 1e-12)
+    norm, cmap = plt.Normalize(-limit, limit), plt.get_cmap("RdBu_r")
     fig = plt.figure(figsize=(6.4, 4.6))
     ax = fig.add_subplot(projection="3d")
-    g, limit = np.asarray(surface.gamma), max(float(np.max(np.abs(bn))), 1e-12)
-    norm, cmap = plt.Normalize(-limit, limit), plt.get_cmap("RdBu_r")
-    ax.plot_surface(*g.transpose(2, 0, 1), facecolors=cmap(norm(bn)), rcount=g.shape[0], ccount=g.shape[1],
-                    linewidth=0, antialiased=False, shade=False)
+    for k in range(0, len(g) - 1, 8):
+        part = slice(k, k + 9)
+        ax.plot_surface(*g[part].transpose(2, 0, 1), facecolors=cmap(norm(bn[part])), rcount=9, ccount=g.shape[1],
+                        linewidth=0, antialiased=False, shade=False)
     for c in np.asarray(coils.gamma):
-        ax.plot(*np.vstack([c, c[:1]]).T, color="0.2", lw=1.3)
+        c = np.vstack([c, c[:1]])
+        for k in range(0, len(c) - 1, max(1, len(c) // 16)):
+            ax.plot(*c[k:k + len(c) // 16 + 1].T, color="0.15", lw=1.3)
     extent = np.ptp(np.asarray(coils.gamma).reshape(-1, 3), axis=0)
     ax.set_box_aspect(extent / extent.max(), zoom=1.5)
     ax.view_init(elev=40, azim=-60)
@@ -437,8 +446,9 @@ def optimize(o, wout, vmec, out):
         coils.to_vtk(out.path("coils.vtu")[:-4], extra_data={"current_A": current})
     if out.settings["figures"]:
         import matplotlib.pyplot as plt
-        title = f"{len(coils.gamma)} coils, mean $|B\\cdot n|/|B|$ = {summary['mean_abs_B_dot_n_over_B']:.2g}"
-        out.figure("coils", _coils_figure(coils, boundary, bn, title))
+        title = (f"{len(coils.gamma)} coils: $|B\\cdot n|/|B|$ mean {summary['mean_abs_B_dot_n_over_B']:.2g}, "
+                 f"max {summary['max_abs_B_dot_n_over_B']:.2g}")
+        out.figure("coils", _coils_figure(coils, wout, vmec.nfp, title))
         fig, ax = plt.subplots(figsize=(5, 3.4))
         ax.semilogy(history.sum(1), color="0.4", lw=3, alpha=0.5, label="total")
         for k, name in enumerate(TERMS):
@@ -589,14 +599,15 @@ def trace(o, species, vmec, coils, electric_field, out, wout):
         if vmec is not None and "boundary.vts" not in out.summary["files"]:
             _boundary_outputs(out, wout, vmec, coils)
     if out.settings["figures"]:
-        _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, summary)
+        _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, coils is None, summary)
     if failed.any():
         return (f"{int(failed.sum())} of {n} trajectories failed (non-finite state or max_steps, not lost): particles "
                 f"{np.flatnonzero(failed).tolist()}")
     return None
 
 
-def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, summary):
+def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, flux, summary):
+    import jax
     import matplotlib.pyplot as plt
     import numpy as np
     if lines:
@@ -612,25 +623,55 @@ def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, 
         out.figure("poincare", fig)
         return
     state = np.where(failed, "failed", np.where(lost, "lost", "confined"))
-    fig, (rz, top) = plt.subplots(1, 2, figsize=(8, 3.8))
-    for kind, size in (("confined", 1), ("failed", 3), ("lost", 4)):  # points: lines between saves cut across orbits
-        x = xyz[state == kind].reshape(-1, 3)
-        rz.scatter(np.hypot(x[:, 0], x[:, 1]), x[:, 2], s=size, color=COLORS[kind], alpha=0.6, lw=0)
-        top.scatter(x[:, 0], x[:, 1], s=size, color=COLORS[kind], alpha=0.6, lw=0)
-    if vmec is not None:
-        for phi in (0.0, np.pi / vmec.nfp):
-            rz.plot(*_section(vmec, phi), color="0.3", lw=0.8, ls="--", label=f"boundary at {np.degrees(phi):.0f} deg")
-        rz.legend(loc="upper right")
-    rz.set(xlabel="R (m)", ylabel="Z (m)", aspect="equal", title="saved positions, all toroidal angles")
-    top.set(xlabel="x (m)", ylabel="y (m)", aspect="equal", title="top view")
-    top.legend(handles=[plt.Line2D([], [], color=c, label=f"{k} ({np.sum(state == k)})") for k, c in COLORS.items()
-                        if np.any(state == k)], loc="center")
+    fig, (radial, top) = plt.subplots(1, 2, figsize=(8.4, 3.8), width_ratios=(1.3, 1))
+    # The radial coordinate: s in a wout field, else the distance from its axis at the same angle, else R.
+    if flux:
+        r, label = saved["trajectories"][:, :, 0], "$s$ (normalized toroidal flux)"
+        radial.axhline(1, color="0.3", ls="--", lw=0.8)
+    elif vmec is not None:
+        phi = np.nan_to_num(np.arctan2(xyz[..., 1], xyz[..., 0]))
+        axis = np.asarray(jax.vmap(vmec.to_xyz)(np.stack([0 * phi, 0 * phi, phi], -1).reshape(-1, 3)))
+        r, label = np.linalg.norm(xyz - axis.reshape(xyz.shape), axis=-1), "distance from the magnetic axis (m)"
+    else:
+        r, label = np.hypot(xyz[..., 0], xyz[..., 1]), "R (m)"
+    lost_times = saved.get("lost_times", np.full(len(r), -1.0))
+    for i in np.argsort(state == "lost", kind="stable"):  # lost orbits on top
+        t, y = times, r[i]
+        if lost[i]:  # up to the loss: the crossing of s = 1, or the last saved point
+            last = np.flatnonzero(np.isfinite(y))[-1]
+            t, y = np.append(times[:last + 1], lost_times[i]), np.append(y[:last + 1], 1.0 if flux else y[last])
+            radial.plot(t[-1], y[-1], "o", color=COLORS["lost"], ms=3)
+        radial.plot(t, y, color=COLORS[state[i]], lw=0.6, alpha=0.9 if lost[i] else 0.5)
+    radial.set(xlabel="time (s)", ylabel=label, xlim=(0, times[-1]), title="radial position")
+    cloud = xyz.reshape(-1, 3)
+    top.scatter(cloud[:, 0], cloud[:, 1], s=0.3, color="0.75", lw=0)
+    if vmec is not None:  # the boundary at the midplane, outboard and inboard
+        phi = np.linspace(0, 2 * np.pi, 257)
+        for theta in (0.0, np.pi):
+            edge = np.asarray(jax.vmap(vmec.to_xyz)(np.stack([np.ones_like(phi), np.full_like(phi, theta), phi], -1)))
+            top.plot(edge[:, 0], edge[:, 1], color="0.4", ls="--", lw=0.7)
+    rest = np.flatnonzero(state != "lost")
+    shown = np.concatenate([np.flatnonzero(state == "lost")[:8], rest[np.linspace(0, len(rest) - 1, 8).astype(int)]
+                            if len(rest) else rest])[:8]
+    for i in np.unique(shown):  # a few orbits, interpolated in toroidal angle between saves so they follow the torus
+        x = xyz[i][np.isfinite(xyz[i]).all(1)]
+        R, phi = np.hypot(x[:, 0], x[:, 1]), np.unwrap(np.arctan2(x[:, 1], x[:, 0]))
+        t = np.linspace(0, len(x) - 1, 8 * len(x))
+        R, phi = np.interp(t, np.arange(len(x)), R), np.interp(t, np.arange(len(x)), phi)
+        top.plot(R * np.cos(phi), R * np.sin(phi), color=COLORS[state[i]], lw=0.6)
+    top.set(xlabel="x (m)", ylabel="y (m)", aspect="equal", title=f"top view, {len(np.unique(shown))} orbits")
+    shown_kinds = [k for k in COLORS if np.any(state == k) or k == "confined" or k == "lost" and "lost_times" in saved]
+    fig.legend(handles=[plt.Line2D([], [], color=COLORS[k], label=f"{k} ({np.sum(state == k)})") for k in shown_kinds],
+               loc="outside lower center", ncol=3)
     out.figure("orbits", fig)
     if "loss_fractions" in saved:
         fig, ax = plt.subplots(figsize=(4.6, 3.2))
         ax.step(times[1:], 100 * saved["loss_fractions"][1:], where="post", color=COLORS["lost"])
-        ax.set(xscale="log", xlabel="time (s)", ylabel="lost (%)", ylim=(0, None),
-               title=f"lost {summary['lost']} of {summary['launched']}")
+        ax.set(xscale="log", xlabel="time (s)", ylabel="lost (%)", xlim=(times[1], times[-1]),
+               ylim=(0, max(5, 105 * saved["loss_fractions"].max())),
+               title=f"lost {summary['lost']} of {summary['launched']} by {times[-1]:.3g} s")
+        if not summary["lost"]:
+            ax.text(0.5, 0.5, "no particle lost", ha="center", transform=ax.transAxes)
         out.figure("losses", fig)
     energy, E0 = saved["energy_eV"], summary["inputs"]["energy_eV"]
     fig, ax = plt.subplots(figsize=(4.6, 3.2))
@@ -644,9 +685,13 @@ def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, 
         error = np.abs(energy / E0 - 1)
         error = np.where(error[:, 1:] > 0, error[:, 1:], np.nan)
         ax.plot(times[1:], error.T, color="tab:blue", lw=0.5, alpha=0.4)
-        ax.plot(times[1:], np.nanmax(error, 0), "k", lw=1.5, label="largest")
-        ax.set(yscale="log", xlabel="time (s)", ylabel="$|E/E_0 - 1|$", title="energy conservation")
-        ax.legend()
+        if np.isfinite(error).any():
+            ax.plot(times[1:], np.fmax.reduce(error, 0), "k", lw=1.5, label="largest")
+            ax.set_yscale("log")
+            ax.legend()
+        else:
+            ax.text(0.5, 0.5, "energy conserved to rounding", ha="center", transform=ax.transAxes)
+        ax.set(xlabel="time (s)", ylabel="$|E/E_0 - 1|$", title="relative energy error")
     out.figure("energy", fig)
 
 
