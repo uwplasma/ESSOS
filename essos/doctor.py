@@ -185,7 +185,7 @@ def report():
         f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)" if cpu_devices else
         f"  CPU devices:   none (JAX_PLATFORMS={os.environ.get('JAX_PLATFORMS', '')})",
         f"  Tracing:       particles split evenly over the {tracing} {backend} device(s); Tracing(devices=...) to choose",
-        f"  Surface field: B_on_surface on {f'the {len(accelerators)} GPUs' if len(accelerators) > 1 else 'one device'}; "
+        f"  Surface field: B_on_surface on {f'the {tracing} {backend} devices' if tracing > 1 else 'one device'}; "
         f"{_points_per_chunk(SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3)))), 10**6):,} points per "
         "chunk for 64 coils of 200 segments (ESSOS_SURFACE_CHUNK)",
         "",
