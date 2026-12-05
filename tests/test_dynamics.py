@@ -369,6 +369,32 @@ def test_vmec_axis_events_cover_every_guiding_center_stepper():
     assert "FullOrbit_Boris" not in _VMEC_GUIDING_CENTER_MODELS
 
 
+def test_per_component_tolerances_are_honoured_or_rejected():
+    """A tolerance per state component used to fail on the extra entry of the failure flag. With B = x_hat a field line is
+    x = x0 + t exactly, whatever the steps."""
+    def steps(atol, rtol=1e-6, model="FieldLineAdaptative"):
+        tracing = Tracing(field=MockField(), model=model, initial_conditions=jnp.array([[1., 2., 3.]]), maxtime=1.,
+                          timestep=1e-3, times_to_trace=3, rtol=rtol, atol=atol, max_steps=10_000)
+        assert not tracing.failed.any()
+        np.testing.assert_allclose(tracing.trajectories[0, -1], [2., 2., 3.], rtol=1e-6)
+
+    steps(jnp.array([1e-6, 1e-6, 1e-6]))
+    steps(1e-6, rtol=jnp.array([1e-6, 1e-6, 1e-6]))
+    with pytest.raises(ValueError, match=r"atol must be a scalar or have one entry per state component \(3 for FieldLineAdaptative\), got shape \(4,\)"):
+        steps(jnp.ones(4))
+    # the array reaches the controller with the flag's entry appended (the largest)
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((1, 3)), maxtime=1.,
+                      atol=jnp.array([1e-9, 1e-6, 1e-3]))
+    np.testing.assert_array_equal(tracing._adaptive_tolerances(flag=True)[1], [1e-9, 1e-6, 1e-3, 1e-3])
+    np.testing.assert_array_equal(tracing._adaptive_tolerances(flag=True)[0], [1e-8] * 4)
+    # guiding centers: x, y, z, v_parallel
+    kwargs = dict(field=MockField(), model="GuidingCenterAdaptative", particles=Particles(jnp.array([[1., 0., 0.]])),
+                  maxtime=1e-6, times_to_trace=3)
+    scalar = Tracing(**kwargs, atol=1e-8).trajectories
+    array = Tracing(**kwargs, atol=jnp.array([1e-8, 1e-8, 1e-8, 1e-8])).trajectories
+    np.testing.assert_allclose(array, scalar, rtol=1e-6)
+
+
 def test_levelset_stopping_criterion_stops_and_fills_field_line():
     class PlaneClassifier:
         def evaluate_xyz(self, xyz):
