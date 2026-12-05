@@ -21,7 +21,7 @@ env:
   # Pushes to main: Python 3.12, and the whole suite on Python 3.10 with the oldest supported JAX.
   # The nightly schedule and manual runs: the full matrix, slow included.
   NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py
+  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_doctor.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py
   JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
   JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "0"
 

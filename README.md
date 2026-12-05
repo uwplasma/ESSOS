@@ -61,6 +61,8 @@ pip install essos
   shards particles over every CPU core or GPU (`ESSOS_CPU_DEVICES` overrides
   the count; `devices=` picks). Compiled traces are cached on disk
   (`ESSOS_XLA_CACHE`, default `~/.cache/essos/xla`).
+  `python -m essos.doctor` prints the machine, the installed stack, what ESSOS
+  will use on it and a short self-test; paste its output into a bug report.
 - **Checked against SIMSOPT.** [`examples/comparisons_simsopt`](examples/comparisons_simsopt)
   compares coils, surfaces, VMEC import, field lines, guiding-centre and
   full-orbit tracing, and losses with SIMSOPT on the same inputs. Alpha
