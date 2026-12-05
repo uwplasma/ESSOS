@@ -116,6 +116,7 @@ def desc(path, index=-1):
     member ``index``). The equilibrium needs an iota or a toroidal current profile."""
     from netCDF4 import Dataset
     with Dataset(path) as root:
+        root.set_auto_mask(False)  # plain arrays: older JAX rejects the masked arrays netCDF4 returns
         node = root
         if str(_desc_get(node, '__class__')).endswith('EquilibriaFamily'):
             family = node.groups['_equilibria']
