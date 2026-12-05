@@ -462,6 +462,8 @@ class Vmec():
             return
         try:
             variables = self.nc.variables
+            if 'rmnc' not in variables:
+                raise ValueError(f"{wout_filename} is not a VMEC wout, a DESC output or a GVEC state")
             lasym = any(bool(np.asarray(variables[name][:]).item())
                         for name in ('lasym__logical__', 'lasym') if name in variables)
             if lasym and any(name not in variables for name in VMEC_WOUT_PARTNERS.values()):
