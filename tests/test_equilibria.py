@@ -88,3 +88,83 @@ def test_desc_field_line_has_desc_s_iota(desc):
     np.testing.assert_allclose(s, 0.5, atol=1e-7)
     iota = np.polyfit(phi, np.unwrap(u), 1)[0]
     assert iota == pytest.approx(0.41914, rel=1e-3)
+
+
+def _edited_desc(tmp_path, edit):
+    """A copy of the DESC file with ``edit(h5py.File)`` applied."""
+    import shutil
+
+    import h5py
+    path = tmp_path / "desc.h5"
+    shutil.copy(DESC, path)
+    with h5py.File(path, "r+") as f:
+        edit(f)
+    return path
+
+
+def _replace(f, name, value):
+    del f[name]
+    f[name] = value
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda f: _replace(f, "__class__", b"desc.equilibrium.equilibrium.Surface"), "not a DESC Equilibrium"),
+    (lambda f: _replace(f, "_sym", False), "stellarator-symmetric"),
+    (lambda f: _replace(f, "_iota", b"None"), "neither an iota nor a current"),
+    (lambda f: _replace(f["_iota"], "__class__", b"desc.profiles.MTanhProfile"), "MTanhProfile profiles are not read"),
+])
+def test_desc_rejects_unreadable_files(tmp_path, edit, message):
+    with pytest.raises(ValueError, match=message):
+        Vmec(_edited_desc(tmp_path, edit), ntheta=4, nphi=4, ns=5)
+
+
+def test_desc_family_and_current_profile(tmp_path):
+    """The last member of an EquilibriaFamily is read, with a PowerSeriesProfile current in place of the iota:
+    I = 0 changes |B| of the QA by under 10% (its iota, set by the current, is not the file's)."""
+    import h5py
+
+    def current(f):
+        _replace(f, "_iota", b"None")
+        del f["_current"]
+        node = f.create_group("_current")
+        node["__class__"], node["_params"] = b"desc.profiles.PowerSeriesProfile", np.zeros(1)
+        node.create_group("_basis")["_modes"] = np.zeros((1, 3), int)
+    single = _edited_desc(tmp_path, current)
+    family = tmp_path / "family.h5"
+    with h5py.File(family, "w") as out, h5py.File(single) as src:
+        out["__class__"] = b"desc.equilibrium.equilibrium.EquilibriaFamily"
+        for name in ("0", "1"):
+            member = out.require_group(f"_equilibria/{name}")
+            for key in src:
+                src.copy(key, member)
+    point = jnp.array([0.5, 0.3, 0.1])
+    B = float(Vmec(family, ntheta=4, nphi=4, ns=5).AbsB(point))
+    assert B == pytest.approx(float(Vmec(DESC, ntheta=4, nphi=4, ns=5).AbsB(point)), rel=0.1)
+
+
+def test_not_an_equilibrium_file(tmp_path):
+    from netCDF4 import Dataset
+    path = tmp_path / "other.nc"
+    with Dataset(path, "w") as nc:
+        nc.createVariable("x", "f8", ())
+    with pytest.raises(ValueError, match="not a VMEC wout, a DESC output or a GVEC state"):
+        Vmec(path)
+
+
+def test_gvec_rejects_other_layouts(tmp_path):
+    text = GVEC.read_text()
+    for old, new, message in [("## grid: nElems", "# grid", "not a GVEC state file"),
+                              ("17,      21,       1", "17,      21,       2", "which_hmap"),
+                              ("15,       5,       4,      49,       1,       0",
+                               "15,       5,       3,      49,       1,       0", "continuity deg - 1")]:
+        assert old in text
+        path = tmp_path / "gvec.dat"
+        path.write_text(text.replace(old, new, 1))
+        with pytest.raises(ValueError, match=message):
+            Vmec(path)
+
+
+def test_fortran_numbers():
+    """Fortran writes three-digit exponents without the E, and D for double precision."""
+    from essos.equilibria import _numbers
+    np.testing.assert_allclose(_numbers(["1.5D+00, 2.5-100", "-3.0E-02"]), [1.5, 2.5e-100, -0.03])

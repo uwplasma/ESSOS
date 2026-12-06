@@ -5,7 +5,9 @@ of VMEC's coordinates (s the normalized toroidal flux, u the poloidal angle with
 sqrt(g) < 0 as in VMEC, v = phi the cylindrical angle). :func:`wout_arrays` Fourier
 analyses the samples on VMEC's full (R, Z) and half (the rest) radial grids, so the
 field, the surfaces and the boundary are the ones a wout gives. The sampling is in
-``jax.numpy``: the tables are differentiable in the equilibrium's coefficients.
+``jax.numpy``: the DESC tables are differentiable in the equilibrium's coefficients (GVEC's radial
+B-splines are evaluated in NumPy). The covariant tables ``bsub*`` are zero: the tracer rebuilds the
+covariant field from the metric, and nothing else should read them.
 """
 import re
 from pathlib import Path
@@ -20,15 +22,16 @@ MU0 = 4e-7 * np.pi
 
 def wout_arrays(sample, nfp, mpol, ntor, aminor, ns):
     """The arguments of :meth:`Vmec.from_arrays` from ``sample`` with modes m < mpol, |n| <= ntor
-    (twice that for the Nyquist tables: 1/sqrt(g) is not band-limited)."""
+    (three times that for the Nyquist tables: 1/sqrt(g) is not band-limited, and at twice the
+    resolution the edge error of grad |B| was 6e-3 against 2e-5)."""
     def modes(mpol, ntor):
         mn = np.array([(m, n) for m in range(mpol) for n in range(-ntor * (m > 0), ntor + 1)], float)
         return mn[:, 0], mn[:, 1] * nfp
 
     xm, xn = modes(mpol, ntor)
-    xm_nyq, xn_nyq = modes(2 * mpol, 2 * ntor)
-    u = np.linspace(0, 2 * np.pi, 4 * mpol + 2, endpoint=False)
-    v = np.linspace(0, 2 * np.pi / nfp, 4 * ntor + 2, endpoint=False)
+    xm_nyq, xn_nyq = modes(3 * mpol, 3 * ntor)
+    u = np.linspace(0, 2 * np.pi, 6 * mpol + 2, endpoint=False)
+    v = np.linspace(0, 2 * np.pi / nfp, 6 * ntor + 2, endpoint=False)
     angle = lambda m, n: (m * u[:, None, None] - n * v[None, :, None]).reshape(-1, len(m))
 
     s = np.linspace(0, 1, ns)
@@ -113,6 +116,7 @@ def desc(path, index=-1):
     member ``index``). The equilibrium needs an iota or a toroidal current profile."""
     from netCDF4 import Dataset
     with Dataset(path) as root:
+        root.set_auto_mask(False)  # plain arrays: older JAX rejects the masked arrays netCDF4 returns
         node = root
         if str(_desc_get(node, '__class__')).endswith('EquilibriaFamily'):
             family = node.groups['_equilibria']
