@@ -50,7 +50,7 @@ from pathlib import Path
 import numpy as np
 
 # Inputs. Paths of the other codes are optional; a code without a path is skipped.
-MODE = os.environ.get("BENCHMARK_MODE", "alphas")  # "alphas", "anchors" or "figure" ("_firm3d", "_desc": set by the workers)
+MODE = "alphas"  # "alphas", "anchors" or "figure"
 SIMPLE_X = None  # path to SIMPLE's simple.x
 FIRM3D_PYTHON = None  # Python interpreter with firm3d installed
 DESC_PYTHON = None  # Python interpreter with DESC installed
@@ -319,7 +319,8 @@ def _save(fig, name):
         HERE.parents[1] / "docs" / name, optimize=True)
 
 
-if MODE == "_desc":
+WORKER = os.environ.get("BENCHMARK_WORKER")  # set only in the FIRM3D and DESC subprocesses this script starts
+if WORKER == "_desc":
     TMP = Path(os.environ["BENCHMARK_TMP"])
     import jax
 
@@ -352,7 +353,7 @@ if MODE == "_desc":
     w = speed**2 * (1 - b[:, 3:4] ** 2)
     e = (v[..., 0] ** 2 + w * B / B[:, :1]) / (v[:, :1, 0] ** 2 + w) - 1
     np.savez(TMP / "out.npz", t_loss=t_loss, run=run, energy=float(np.abs(e[inside]).max()))
-elif MODE == "_firm3d":
+elif WORKER == "_firm3d":
     TMP = Path(os.environ["BENCHMARK_TMP"])
     d = np.load(TMP / "in.npz")
     WOUT = Path(str(d["wout"]))
@@ -392,7 +393,7 @@ elif MODE == "alphas":
             np.savez(tmp / "in.npz", births=births, speed=speed, tmax=TMAX, consts=consts,
                      cores=CORES, wout=str(WOUT))
             subprocess.run([FIRM3D_PYTHON, __file__], check=True,
-                           env=dict(os.environ, BENCHMARK_MODE="_firm3d", BENCHMARK_TMP=str(tmp)))
+                           env=dict(os.environ, BENCHMARK_WORKER="_firm3d", BENCHMARK_TMP=str(tmp)))
             out = np.load(tmp / "out.npz")
             results["FIRM3D"] = (out["t_loss"], float(out["run"]), float(out["energy"]),
                                  f"RK45, tol = {TOL:g} (gc_noK)")
@@ -405,7 +406,7 @@ elif MODE == "alphas":
             np.savez(tmp / "in.npz", births=births[k], theta_v=theta_v[k], phi_v=phi_v[k],
                      speed=speed, tmax=TMAX, consts=consts, wout=str(WOUT))
             subprocess.run([DESC_PYTHON, __file__], check=True,
-                           env=dict(os.environ, BENCHMARK_MODE="_desc", BENCHMARK_TMP=str(tmp)))
+                           env=dict(os.environ, BENCHMARK_WORKER="_desc", BENCHMARK_TMP=str(tmp)))
             out = np.load(tmp / "out.npz")
             results["DESC"] = (out["t_loss"], float(out["run"]), float(out["energy"]),
                                f"Tsit5, tol = 1e-7, L = 24, M = N = 8, first {DESC_PARTICLES}")
@@ -465,7 +466,7 @@ elif MODE == "anchors":
                     np.savez(Path(tmp) / "in.npz", births=births, speed=speed, tmax=tmax, consts=consts,
                              cores=CORES, wout=str(wout), code=code)
                     subprocess.run([python, __file__], check=True, env=dict(os.environ, OMP_NUM_THREADS="1",
-                                                           BENCHMARK_MODE="_firm3d", BENCHMARK_TMP=tmp))
+                                                           BENCHMARK_WORKER="_firm3d", BENCHMARK_TMP=tmp))
                     out = np.load(Path(tmp) / "out.npz")
                     rows[code.upper()] = dict(lost=int(np.isfinite(out["t_loss"]).sum()), run_s=float(out["run"]),
                                               cores=CORES)
