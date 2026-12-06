@@ -2,8 +2,9 @@
 
 ## From a case file
 
-`examples/input_files/trace_alphas_vmec.toml` traces 500 alphas of 3.52 MeV
-from `s = 0.25` of the reactor-scale QA for 10 ms:
+`examples/input_files/trace_alphas_vmec.toml` traces 64 alphas of 3.52 MeV
+from `s = 0.25` of the reactor-scale QA for 1 ms; without `particles` and
+`time_s` it traces the `vmex --trace` defaults, 500 alphas for 10 ms:
 
 ```{literalinclude} ../../examples/input_files/trace_alphas_vmec.toml
 :language: toml
