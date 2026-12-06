@@ -93,8 +93,10 @@ The case files in ``examples/input_files`` each run in about a minute or less on
     The same for a wout that is first scaled to ARIES-CS size.
 ``trace_alphas_volume_births.toml``
     Alphas born over the volume with the D-T fusion source instead of on one surface.
-``optimize_coils.toml``
-    Coils optimized for a VMEC boundary with the default sizes and penalty thresholds.
+``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
+    The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
+    the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
+    force per unit length; then the net force and torque on each coil. Each takes a few minutes on a laptop CPU.
 ``poincare_coils.toml``
     Field lines of a coil set and their Poincare section.
 ``optimize_coils_and_trace_alphas.toml``
@@ -144,24 +146,32 @@ scale_to_aries_cs  false          scale the wout to ARIES-CS size, as vmex --sca
 
 ``[optimize]``
 
-=======================  ===================  ====  ============================================================
-key                      default              unit  meaning
-=======================  ===================  ====  ============================================================
-coils_per_half_period    4                          coils optimized for the wout boundary, per half field period
-order                    5                          Fourier modes of each coil coordinate
-segments                 100                        points along each coil
-major_radius_m           R                    m     major radius of the initial circular coils
-minor_radius_m           R / 2                m     minor radius of the initial circular coils
-max_length_m             3 pi minor_radius_m  m     coil length above which it is penalized
-max_curvature_per_m      5 / R                1/m   curvature above which it is penalized
-min_coil_distance_m      R / 10               m     coil-coil distance below which it is penalized
-min_surface_distance_m   3 R / 10             m     coil-boundary distance below which it is penalized
-length_weight            1                          weight of the length penalty; 0 turns it off
-curvature_weight         1                          weight of the curvature penalty
-coil_distance_weight     1                          weight of the coil-coil distance penalty
-surface_distance_weight  1                          weight of the coil-boundary distance penalty
-max_evaluations          200                        L-BFGS-B evaluations of the objective and its gradient
-=======================  ===================  ====  ============================================================
+=======================  =======================  ====  ===========================================================================
+key                      default                  unit  meaning
+=======================  =======================  ====  ===========================================================================
+coils_per_half_period    4                              coils optimized for the wout boundary, per half field period
+order                    5                              Fourier modes of each coil coordinate
+segments                 100                            points along each coil
+major_radius_m           R                        m     major radius of the initial circular coils
+minor_radius_m           R / 2                    m     minor radius of the initial circular coils
+max_length_m             3 pi minor_radius_m      m     coil length above which it is penalized
+max_curvature_per_m      5 / R                    1/m   curvature above which it is penalized
+min_coil_distance_m      R / 10                   m     coil-coil distance below which it is penalized
+min_surface_distance_m   3 R / 10                 m     coil-boundary distance below which it is penalized
+max_force_per_m          P R, P = B^2 / (2 mu_0)  N/m   force per unit length above which it is penalized; B the mean on-axis field
+max_net_force_N          P R^2                    N     net force on a coil above which it is penalized
+max_net_torque_N_m       P R^3 / 10               N m   net torque on a coil, about its centroid, above which it is penalized
+conductor_radius_m       R / 20                   m     radius of the circular conductor, for the self force
+length_weight            1                              weight of the length penalty; 0 turns it off
+curvature_weight         1                              weight of the curvature penalty
+coil_distance_weight     1                              weight of the coil-coil distance penalty
+surface_distance_weight  1                              weight of the coil-boundary distance penalty
+arclength_weight         0                              weight of the variance of the arclength element along each coil
+force_weight             0                              weight of the force per unit length penalty
+net_force_weight         0                              weight of the net force penalty
+net_torque_weight        0                              weight of the net torque penalty
+max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient
+=======================  =======================  ====  ===========================================================================
 
 ``[trace]``
 
@@ -203,12 +213,12 @@ s               none            radial grid of list-valued densities and tempera
 
 ``[output]``
 
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================
 key            default                unit  meaning
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================
 directory      "."                          folder of the outputs, created if missing
 prefix         name of the case file        start of every output file name
 figures        true                         PNG figures of the coils, optimization, orbits, losses, energy or Poincare
-vtk            false                        VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines
+vtk            false                        VTK files for ParaView: coils, boundary with ``|B|``, ``B.n/|B|``, orbits, lines
 vtk_particles  100                          orbits or field lines written to VTK, evenly picked
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================

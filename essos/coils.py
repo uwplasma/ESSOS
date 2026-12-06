@@ -10,17 +10,17 @@ class Curves:
     """ Class to store the curves
 
     Attributes:
-        dofs (jnp.ndarray - shape (n_base_curves, 3, 2*order+1)): Fourier Coefficients of the base curves
+        dofs (jnp.ndarray): Fourier Coefficients of the base curves, shape ``(n_base_curves, 3, 2*order+1)``
         n_segments (int): Number of segments to discretize the curves
-        quadpoints (jnp.ndarray - shape (n_segments,)): Quadrature points used to discretize the curves
+        quadpoints (jnp.ndarray): Quadrature points used to discretize the curves, shape ``(n_segments,)``
         nfp (int): Number of field periods
         stellsym (bool): Stellarator symmetry
         order (int): Order of the Fourier series
         n_base_curves (int): Number of base curves before applying symmetries
-        curves (jnp.ndarray - shape (n_base_curves*nfp*(1+stellsym), 3, 2*order+1)): Curves obtained by applying rotations and flipping corresponding to nfp fold rotational symmetry and optionally stellarator symmetry
-        gamma (jnp.ndarray - shape (n_curves, n_segments, 3)): Discretized curves
-        gamma_dash (jnp.ndarray - shape (n_curves, n_segments, 3)): Discretized curves derivatives
-        gamma_dashdash (jnp.ndarray - shape (n_curves, n_segments, 3)): Discretized curves second derivatives
+        curves (jnp.ndarray): Curves obtained by applying rotations and flipping corresponding to nfp fold rotational symmetry and optionally stellarator symmetry, shape ``(n_base_curves*nfp*(1+stellsym), 3, 2*order+1)``
+        gamma (jnp.ndarray): Discretized curves, shape ``(n_curves, n_segments, 3)``
+        gamma_dash (jnp.ndarray): Discretized curves derivatives, shape ``(n_curves, n_segments, 3)``
+        gamma_dashdash (jnp.ndarray): Discretized curves second derivatives, shape ``(n_curves, n_segments, 3)``
     """
     def __init__(self,
                  dofs:        jnp.ndarray,
@@ -127,7 +127,7 @@ class Curves:
 
     @property
     def dof_names(self):
-        """Names ordered exactly like :attr:`dofs` flattened in C order."""
+        """Names ordered exactly like :attr:`Curves.dofs` flattened in C order."""
         coefficients = ["0"] + [f"{kind}({mode})" for mode in range(1, self.order + 1)
                                   for kind in ("s", "c")]
         return tuple(f"coil[{coil}].{axis}{coefficient}"
@@ -603,12 +603,12 @@ class Coils:
 
     Attributes:
         curves (Curves): Curves object storing the coil geometry
-        dofs_currents_raw (jnp.ndarray - shape (n_base_curves,)): Non-normalized currents of the base curves
+        dofs_currents_raw (jnp.ndarray): Non-normalized currents of the base curves, shape ``(n_base_curves,)``
         currents_scale (float): Normalization factor for the currents
-        dofs_currents (jnp.ndarray - shape (n_base_curves,)): Normalized currents of the base curves
-        currents (jnp.ndarray - shape (n_base_curves * nfp * (1 + stellsym),)): Currents obtained by applying symmetries to the base currents
-        dofs_curves (jnp.ndarray - shape (n_base_curves, 3, 2*order+1)): Degrees of freedom of the curves
-        dofs (jnp.ndarray - shape (n_base_curves * 3 * (2 * order + 1) + n_base_curves,)): Degrees of freedom of the coils (curves and normalized currents)
+        dofs_currents (jnp.ndarray): Normalized currents of the base curves, shape ``(n_base_curves,)``
+        currents (jnp.ndarray): Currents obtained by applying symmetries to the base currents, shape ``(n_base_curves * nfp * (1 + stellsym),)``
+        dofs_curves (jnp.ndarray): Degrees of freedom of the curves, shape ``(n_base_curves, 3, 2*order+1)``
+        dofs (jnp.ndarray): Degrees of freedom of the coils (curves and normalized currents), shape ``(n_base_curves * 3 * (2 * order + 1) + n_base_curves,)``
         
     """
     def __init__(self, curves: Curves, currents: jnp.ndarray, currents_scale=None):
@@ -697,7 +697,7 @@ class Coils:
 
     @property
     def dof_names(self):
-        """Names ordered exactly like the combined curve/current :attr:`dofs`."""
+        """Names ordered exactly like the combined curve/current :attr:`Coils.dofs`."""
         return self.curves.dof_names + tuple(
             f"coil[{coil}].current" for coil in range(self.curves.n_base_curves))
     
@@ -1168,13 +1168,10 @@ def fit_dofs_from_coils(
     assume_uniform: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """
-    Fast path (batched + JIT + rFFT).
-    coils_gamma: (Ncoils, M, 3) JAX array. If M != n_segments and assume_uniform=True,
-                 curves are uniformly subsampled in index space. If assume_uniform=False,
-                 do arclength resampling (slower but accurate).
-    Returns:
-      dofs: (Ncoils, 3, 2*order+1)
-      gamma_resampled: (Ncoils, n_segments, 3)
+    Fourier dofs ``(Ncoils, 3, 2*order+1)`` and resampled points ``(Ncoils, n_segments, 3)`` of coil curves.
+
+    ``coils_gamma`` is an ``(Ncoils, M, 3)`` array. If ``M != n_segments``, the curves are subsampled
+    uniformly in index space with ``assume_uniform=True``, else resampled in arclength (slower, accurate).
     """
     Ncoils, M, _ = coils_gamma.shape
     if assume_uniform:
@@ -1197,15 +1194,15 @@ class DiscretizedCoils:
     rather than Fourier expansion coefficients. Derivatives are computed numerically.
 
     Attributes:
-        dofs_gamma (jnp.ndarray - shape (n_base_curves, n_segments, 3)): Base discretized curves (dofs)
-        gamma (jnp.ndarray - shape (n_curves, n_segments, 3)): Discretized curves after symmetry expansion
-        currents (jnp.ndarray - shape (n_curves,)): Currents after symmetry expansion
+        dofs_gamma (jnp.ndarray): Base discretized curves (dofs), shape ``(n_base_curves, n_segments, 3)``
+        gamma (jnp.ndarray): Discretized curves after symmetry expansion, shape ``(n_curves, n_segments, 3)``
+        currents (jnp.ndarray): Currents after symmetry expansion, shape ``(n_curves,)``
         n_segments (int): Number of segments in the discretization
         nfp (int): Number of field periods
         stellsym (bool): Stellarator symmetry
-        dofs_currents_raw (jnp.ndarray - shape (n_base_curves,)): Non-normalized base currents
+        dofs_currents_raw (jnp.ndarray): Non-normalized base currents, shape ``(n_base_curves,)``
         currents_scale (float): Normalization factor for the currents
-        dofs_currents (jnp.ndarray - shape (n_base_curves,)): Normalized base currents
+        dofs_currents (jnp.ndarray): Normalized base currents, shape ``(n_base_curves,)``
     """
     def __init__(self, gamma: jnp.ndarray, currents: jnp.ndarray, nfp: int = 1, stellsym: bool = False, currents_scale=None, scale_fixed=None):
         """

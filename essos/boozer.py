@@ -2,13 +2,13 @@
 
 B = G grad(zeta) + I grad(theta) + K grad(psi); the finite-beta K is an optional
 second spectrum (``BoozerField.K``; None means K = 0).
-Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
+Interpolate the ``|B|`` spectrum in sqrt(s), with m>=1 coefficients divided by
 sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
 surface r1 each harmonic is two cubic pieces that join the spline at r1 in
 value, slope and curvature and start at the axis value and slope of
 x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
-an analytic |B| at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
-the axis m = 0 has no slope and m >= 2 no value, so |B| is C1 there; the angle
+an analytic ``|B|`` at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so ``|B|`` is C1 there; the angle
 table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
@@ -468,10 +468,11 @@ MAX_COLLISIONAL_STEP = 0.02
 _PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
 
-def _embedded_step(rhs, y, dt, scale, method):
-    """Dormand-Prince solution and its error norm (<= 1 accepts) against ``scale``."""
-    y1, error, _ = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method])
-    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2))
+def _embedded_step(rhs, y, dt, scale, method, k1=None):
+    """Dormand-Prince solution, its error norm (<= 1 accepts) against ``scale`` and ``rhs(y1)``, which is the first
+    stage of the next step (the pair is FSAL); ``k1`` is ``rhs(y)`` if known."""
+    y1, error, k_last = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method], k1)
+    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2)), k_last
 
 
 @jax.jit
@@ -554,7 +555,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
         def adaptive(carry, t_end):
             """Error-controlled Dormand-Prince steps that land exactly on ``t_end``."""
             def attempt(state):
-                carry, attempts = state
+                carry, attempts, k1 = state
                 y, t, h = carry[0], carry[2], carry[9]
                 h_try = jnp.minimum(h, t_end - t)
                 if species is not None:  # a step that crosses ticks of the collision clock ends on the last one
@@ -565,7 +566,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                     tick = jnp.floor((t + h_try) / dt * (1 + 1e-12))
                     h_try = jnp.where(tick > jnp.floor(t / dt * (1 + 1e-12)), tick * dt - t, h_try)
                 scale = tolerance * jnp.array([1.0, 1.0, 1.0, jnp.sqrt(2 * carry[8])])
-                y1, norm = _embedded_step(rhs_of(carry), y, h_try, scale, method)
+                y1, norm, k_last = _embedded_step(rhs_of(carry), y, h_try, scale, method, k1)
                 ok = jnp.isfinite(norm) & (norm <= 1.0)
                 safe = jnp.where(jnp.isfinite(norm) & (norm > 0), norm, jnp.where(ok, 0.0, 1e10))
                 grow = jnp.clip(0.9 * safe ** (-1 / order), 0.1, 5.0)
@@ -574,16 +575,21 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 h_next = h_try * grow
                 if species is not None:  # a step cut back to a tick does not shrink the next one
                     h_next = jnp.where(ok & (h_try < h), jnp.maximum(h_next, h), h_next)
-                return carry[:9] + (h_next,) + carry[10:], attempts + 1
+                # A rejected step keeps y and mu, so rhs(y) stays valid; so does the last stage of an accepted one,
+                # unless a collision kick changed y.
+                k1 = jnp.where(ok, k_last, k1) if species is None else None
+                return carry[:9] + (h_next,) + carry[10:], attempts + 1, k1
 
             def busy(state):
-                carry, attempts = state
+                carry, attempts, _ = state
                 # A step shrunk below 1e-12 of the interval cannot advance the orbit (a singular or non-finite
                 # field rejects every step): stop and report it as failed instead of retrying MAX_ATTEMPTS times.
                 return (carry[3] & (carry[2] < t_end * (1 - 1e-12)) & (attempts < MAX_ATTEMPTS)
                         & (carry[9] > 1e-12 * t_end))
 
-            carry, attempts = jax.lax.while_loop(busy, attempt, (carry, 0))
+            # With collisions the first stage is recomputed by every step, as k1 = None says.
+            k1 = rhs_of(carry)(carry[0]) if species is None else None
+            carry, attempts, _ = jax.lax.while_loop(busy, attempt, (carry, 0, k1))
             # a particle still short of t_end has run out of attempts: report it as failed
             stuck = carry[3] & (carry[2] < t_end * (1 - 1e-12))
             return carry[:3] + (carry[3] & ~stuck, carry[4], carry[5],
@@ -618,7 +624,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     keeps the Dopri8 energy error of 3.5 MeV alphas below about 1e-3 in QA, ARIES-CS
     and W7-X fields of reactor size. The step is shortened so that a whole number of steps fits between the
     ``n_save`` saved times (``t = 0`` included).  Particles are sharded over
-    ``devices`` (default: every local device).
+    ``devices`` (default: ``jax.local_devices()``, the devices of this process).
 
     ``progress`` (default ``True``, a terminal bar; off with ``False`` or
     ``ESSOS_PROGRESS=0``) may be a callable ``progress(done, total)`` in saved
@@ -694,7 +700,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
     keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
 
-    devices = jax.devices() if devices is None else devices
+    devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
     pad = (-n) % ndev
     args = [jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) for a in (y0, mu0, keys)]

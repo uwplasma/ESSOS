@@ -1,3 +1,4 @@
+"""Trace guiding-center alphas in QH coils scaled to 5.7 T on axis, lost at a VMEC boundary, and plot orbits."""
 import os
 import jax
 print(jax.devices())

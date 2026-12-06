@@ -545,3 +545,75 @@ def test_alpha_loss_objective_closed_form():
     assert float(alpha_loss_objective(np.r_[0.1, -np.ones(49)], tau=1e9)) == pytest.approx(1.0)
     g = jax.grad(alpha_loss_objective)(jnp.asarray(t))
     assert float(g[2]) == pytest.approx(-1 / (0.03 * np.log(10)))
+
+
+def _ellipse(a, b, n=64):
+    from essos.coils import Coils, Curves
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(a).at[0, 1, 1].set(b)
+    return Coils(curves=Curves(dofs, n, 1, False), currents=jnp.array([1.0]))
+
+
+def test_arclength_variation_and_mean_squared_curvature_of_an_ellipse_and_a_circle():
+    from scipy.special import ellipe
+    a, b = 2.0, 1.0
+    length = 4 * a * ellipe(1 - b**2 / a**2)
+    mean_square_speed = (2 * np.pi) ** 2 * (a**2 + b**2) / 2  # <|gamma'|^2> over t in [0, 1)
+    np.testing.assert_allclose(objf.loss_arclength_variation(_ellipse(a, b)), mean_square_speed - length**2, rtol=1e-12)
+    assert abs(float(objf.loss_arclength_variation(_ellipse(b, b)))) < 1e-12
+    np.testing.assert_allclose(objf.loss_mean_squared_curvature(_ellipse(b, b), threshold=0.25), 0.5 * 0.75**2, rtol=1e-12)
+    assert float(objf.loss_mean_squared_curvature(_ellipse(b, b), threshold=1.5)) == 0.0
+
+
+def test_net_force_between_coaxial_loops_matches_the_elliptic_integral_formula():
+    from scipy.special import ellipe, ellipk
+    radius, current, z = 1.3, 2.0e6, 0.7
+    coils, _, _ = _two_distant_loops(256, radius, current, separation=z)
+    m = 4 * radius**2 / (4 * radius**2 + z**2)
+    # Attraction of two coaxial loops with equal currents (e.g. Babic and Akyel, IEEE Trans. Magn. 44, 445 (2008)).
+    exact = 4e-7 * np.pi * current**2 * z / np.sqrt(4 * radius**2 + z**2) * (
+        -ellipk(m) + (2 * radius**2 + z**2) / z**2 * ellipe(m))
+    force, torque = objf.coil_net_force_torque(coils)
+    np.testing.assert_allclose(force[0], [0, 0, exact], atol=1e-9 * exact)
+    np.testing.assert_allclose(force[1], [0, 0, -exact], atol=1e-9 * exact)
+    np.testing.assert_allclose(torque, 0, atol=1e-9 * exact)
+
+
+def test_coil_surface_distance_is_the_closest_point_distance():
+    coils = _ellipse(1.0, 1.0)
+    surface = SimpleNamespace(gamma=jnp.array([[[4.0, 0.0, 0.0], [0.0, 0.0, 2.5]]]))
+    np.testing.assert_allclose(objf.coil_surface_distance(coils, surface), np.hypot(1.0, 2.5), rtol=1e-12)
+
+
+def test_fullorbit_radial_drift_is_the_guiding_centre_drift_whatever_the_gyrophase_and_step():
+    """B = B0 R0 / R along phi: the guiding centre rises at v_d = m (v_par^2 + v_perp^2 / 2) / (q B R0), so after T the
+    distance to the axis circle is v_d T and the loss is the sum of (v_d T / (n - 1))^2 over the particles. The distance
+    of the particle itself moves by a gyroradius (4 cm), which changed the loss by 3.4x with the gyrophase."""
+    from essos.constants import ALPHA_PARTICLE_CHARGE as q, ALPHA_PARTICLE_MASS as m
+    from essos.dynamics import Particles
+
+    B0, R0, T, n = 5.7, 7.74, 1e-6, 5
+
+    class Toroidal:
+        r_axis, z_axis = R0, 0.0
+
+        def to_xyz(self, xyz):
+            return xyz
+
+        def B_contravariant(self, xyz):
+            return B0 * R0 * jnp.array([-xyz[1], xyz[0], 0.0]) / (xyz[0] ** 2 + xyz[1] ** 2)
+
+    pitch = jnp.array([-0.9, -0.3, 0.0, 0.5, 0.95])
+    xyz = jnp.tile(jnp.array([R0, 0.0, 0.0]), (len(pitch), 1))
+    speed2 = 2 * Particles(initial_xyz=xyz).energy / m
+    v_d = m * speed2 * (pitch**2 + (1 - pitch**2) / 2) / (q * B0 * R0)
+    expected = float(jnp.sum((v_d * T / (n - 1)) ** 2))
+    gyroperiod = 2 * jnp.pi * m / (q * B0)
+    losses = {}
+    for phase in (0.0, jnp.pi / 2, jnp.pi, 3 * jnp.pi / 2):
+        for steps in (20, 40):
+            losses[phase, steps] = float(objf.loss_particle_radial_drift_fullorbit(
+                Toroidal(), Particles(initial_xyz=xyz, initial_vparallel_over_v=pitch, phase_angle_full_orbit=phase),
+                timestep=float(gyroperiod / steps), maxtime=T, num_steps=n, model="FullOrbit_Boris"))
+    values = np.array(list(losses.values()))
+    np.testing.assert_allclose(values, expected, rtol=0.03)
+    assert values.max() / values.min() < 1.02

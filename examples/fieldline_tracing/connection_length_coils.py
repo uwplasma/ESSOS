@@ -1,3 +1,4 @@
+"""Compute connection lengths of field lines to a wall in the Landreman-Paul QA coil field and plot them."""
 import os
 from time import time
 import jax.numpy as jnp
