@@ -10,7 +10,7 @@ from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
 from essos.surfaces import SurfaceRZFourier
 
-def evaluate(field, points, quantity="B"):
+def evaluate(field, points, quantity="B", chunk_size=None):
     """Evaluate a single-point field method on an array of points.
 
     ``points`` has shape ``(..., 3)`` in the field's own coordinates
@@ -20,12 +20,23 @@ def evaluate(field, points, quantity="B"):
     with ``jax.vmap`` over the flattened leading axes, so the result has shape
     ``points.shape[:-1] + single_point_result.shape``. It works with any field
     object, including :class:`Vmec`, and is differentiable and jittable.
+
+    With ``chunk_size`` the points are mapped ``chunk_size`` at a time
+    (``lax.map``) and each chunk is recomputed in reverse mode
+    (``jax.checkpoint``), so the temporaries of a Biot-Savart sum, about
+    chunk x coils x segments, are bounded by the chunk instead of the point
+    count, also under ``grad``. ``None`` maps all points at once.
     """
     points = jnp.asarray(points)
     if points.ndim < 1 or points.shape[-1] != 3:
         raise ValueError(f"points must have shape (..., 3); got {points.shape}")
-    method = getattr(field, quantity)
-    flat = vmap(method)(points.reshape((-1, 3)))
+    if chunk_size is not None and (isinstance(chunk_size, bool) or not isinstance(chunk_size, (int, np.integer))
+                                   or chunk_size <= 0):
+        raise ValueError(f"chunk_size must be None (all points at once) or a positive integer number of points, "
+                         f"e.g. 1024; got {chunk_size!r}")
+    method, flat = getattr(field, quantity), points.reshape((-1, 3))
+    flat = vmap(method)(flat) if chunk_size is None else lax.map(
+        jax.checkpoint(method, prevent_cse=False), flat, batch_size=int(chunk_size))
     return flat.reshape(points.shape[:-1] + flat.shape[1:])
 
 
@@ -105,9 +116,9 @@ class MagneticField():
     def to_xyz(self, points):
         raise NotImplementedError("to_xyz method not implemented")
 
-    def evaluate(self, points, quantity="B"):
+    def evaluate(self, points, quantity="B", chunk_size=None):
         """``quantity`` at every point of a ``(..., 3)`` array; see :func:`evaluate`."""
-        return evaluate(self, points, quantity)
+        return evaluate(self, points, quantity, chunk_size)
 
 
 def _gc_from_jacobian(field, jacobian):

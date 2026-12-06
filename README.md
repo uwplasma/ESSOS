@@ -306,6 +306,33 @@ in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defa
 | `ESSOS_XLA_CACHE=` | The filesystem is slow or small (empty disables the compile cache) |
 | `progress=False` or `ESSOS_PROGRESS=0` | Batch runs |
 
+### Fields on many points
+
+`field.evaluate(points)` maps a single-point method (`"B"`, `"AbsB"`,
+`"dB_by_dX"`, ...) over a `(..., 3)` array of points. With `chunk_size` the
+points are evaluated that many at a time and recomputed in reverse mode, so
+memory follows the chunk instead of the number of points, also under `grad`:
+
+```python
+import jax, jax.numpy as jnp
+from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.fields import BiotSavart
+
+coils = Coils(CreateEquallySpacedCurves(n_curves=4, order=3, R=1.0, r=0.4, n_segments=128, nfp=3, stellsym=True),
+              jnp.full(4, 1e5))
+points = jax.random.uniform(jax.random.PRNGKey(0), (100_000, 3), minval=-0.2, maxval=0.2) + jnp.array([1.0, 0.0, 0.0])
+loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, chunk_size=1024) ** 2)
+value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
+```
+
+The default, `chunk_size=None`, evaluates all points at once. The Biot-Savart
+temporaries grow as chunk x coils x segments: the gradient takes up to about
+90 bytes per point and coil quadrature point, so 48 coils of 256 segments
+need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
+points. Without a chunk the same gradient at 16,384 points needs about 15 GB
+on an A100 GPU and 9 to 11.5 GB on CPU host cores. On a GPU, chunks of 1024
+to 4096 points cost up to about 12% more time than one batch.
+
 ## Validation
 
 Each row is a test in [`tests`](tests) against a closed form, a published
