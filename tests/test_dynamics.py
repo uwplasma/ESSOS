@@ -1287,10 +1287,11 @@ def test_vmec_lost_energies_come_from_the_last_finite_state():
 
 def test_particle_batches_report_completed_particles_and_match_one_batch(capsys, monkeypatch):
     """Batches of 6 (the last one padded) give the orbits, events and losses of one batch."""
-    whole = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9)
+    import diffrax  # the pool, which has no batches, is the default
+    whole = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9, solver=diffrax.Dopri8())
     capsys.readouterr()
     monkeypatch.delenv("ESSOS_PROGRESS")
-    batched = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9,
+    batched = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9, solver=diffrax.Dopri8(),
                             particle_batch_size=6)
     progress = capsys.readouterr().err
     assert "Tracing particles" in progress and "16/16" in progress
@@ -1855,7 +1856,7 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
     class Field(BiotSavart):  # unit B along +x; non-finite in two places
         def B_contravariant(self, point):
             band = (boundary.evaluate_xyz(point) < -0.05) & (point[1] < 0.5)  # outside the boundary, away from orbit C
-            window = (jnp.abs(point[0] - 1.055) < 0.005) & (point[2] > 0.05)  # inside the boundary, orbit B only
+            window = (jnp.abs(point[0] - 1.055) < 0.05) & (point[2] > 0.05)  # inside the boundary, orbit B only, wide enough for any step
             return jnp.where(band | window, jnp.nan, 1.0) * jnp.array([1., 0., 0.])
 
     jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))

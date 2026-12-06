@@ -810,9 +810,9 @@ def _never(t, y, args, **kwargs):
 
 
 def _margin(criterion, t, y, args):
-    """The value of a stopping criterion as a real number whose sign change is the event: a bool is -1 if True."""
+    """A stopping criterion as a real number whose sign change, or zero, is the event: a bool is 0 where True."""
     v = jnp.asarray(criterion(t, y, args))
-    return jnp.where(v, -1.0, 1.0) if v.dtype == jnp.bool_ else jnp.where(jnp.isfinite(v), v, -1.0)
+    return jnp.where(v, 0.0, 1.0) if v.dtype == jnp.bool_ else jnp.where(jnp.isfinite(v), v, -1.0)
 
 
 def _vmec_edge(t, y, args, **kwargs):
@@ -1268,7 +1268,8 @@ class Tracing():
 
     def _trace_on(self, y0, keys, traced):
         n = len(y0)
-        pooled = self.model in _POOL_MODELS and self.solver is None and not self._axis_regular and not traced
+        pooled = (self.model in _POOL_MODELS and self.solver is None and not traced
+                  and (self.exterior_field is None or not self._vmec_default))
         batch = n if pooled or self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
         # Sharding pays off for plain traces. A differentiated trace stays on one device: XLA 0.6 aborts compiling
         # a gradient through a while loop sharded over several CPU devices.
@@ -1307,14 +1308,41 @@ class Tracing():
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
     def _pool_solve(self, y0, mesh):
-        """The results of ``_trajectory_function`` for all of ``y0``, from the slot pool (essos.pool)."""
-        criteria, treedef = tree_util.tree_flatten(self.condition)
+        """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool."""
+        rhs = lambda t, y: self.ODE_term.vector_field(t, y, self.args)
         rtol, atol = self._adaptive_tolerances()
-        ys, t_end, y_end, hit, failed = pool.trace(
-            lambda t, y: self.ODE_term.vector_field(t, y, self.args), y0, self.times, self.timestep, rtol, atol,
-            lambda t, y: jnp.stack([_margin(c, t, y, self.args) for c in criteria]), self.max_steps, mesh)
+        if self._vmec_default:
+            return self._pool_vmec(rhs, y0, rtol, atol, mesh)
+        criteria, treedef = tree_util.tree_flatten(self.condition)
+        values = lambda t, y: jnp.stack([_margin(c, t, y, self.args) for c in criteria])
+        if self._axis_regular:
+            y0 = vmap(_to_axis_regular)(y0)
+        ys, t_end, y_end, hit, failed = pool.trace(rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh)
+        if self._axis_regular:
+            ys, y_end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(y_end)
         events = treedef.unflatten([hit[:, i] for i in range(len(criteria))])
         return ys, events, t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+
+    def _pool_vmec(self, rhs, y0, rtol, atol, mesh):
+        """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
+        start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
+        chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
+        ys, t_end, end, hit, failed = pool.trace(
+            rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
+            self.max_steps, mesh)
+        saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
+        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
+        crossed = (hit[:, 0] & ~failed) | start
+        t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)
+        window = (self.times <= t_end[:, None]) & jnp.isfinite(saves).all(-1)
+        points = jnp.where(window[..., None], saves[..., :3], 0.5).reshape(-1, 3)
+        xyz = lax.map(self.field.to_xyz, points, batch_size=4096).reshape(window.shape + (3,))
+        x, energy = vmap(self._vmec_to_exterior)(end)
+        return dict(t=t_end, y=y0, x=x, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
+                    returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
+                    lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
+                    traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
+                    region=jnp.where(window, 0, -1).astype(jnp.int8))
 
     def _adaptive_tolerances(self, flag=False):
         """Use a fixed one-radian scale for periodic angles, independent of winding.

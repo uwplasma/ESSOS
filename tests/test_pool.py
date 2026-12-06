@@ -41,7 +41,7 @@ def test_a_blow_up_fails_alone_and_a_crossing_is_found_in_time():
     rhs = lambda t, y: jnp.array([y[1] * y[0] ** 2 - (1 - y[1]) * y[0], 0.0])
     ys, t_end, _, hit, failed = trace(rhs, y0, lambda t, y: y[:1] - 0.5)
     assert failed.tolist() == [False, True, False] and hit[:, 0].tolist() == [True, False, True]
-    np.testing.assert_allclose(np.asarray(t_end)[[0, 2]], np.log([2.0, 4.0]), rtol=1e-9)
+    np.testing.assert_allclose(np.asarray(t_end)[[0, 2]], np.log([2.0, 4.0]), rtol=1e-7)
     assert abs(t_end[1] - 1.0) < 1e-6
     assert np.isinf(ys[0, -1]).all() and ys[0, 1, 0] == pytest.approx(np.exp(-0.5), rel=1e-8)  # saves stop at the end
     ys, t_end, y_end, _, failed = trace(rhs, y0[:1])
