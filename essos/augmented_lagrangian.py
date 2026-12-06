@@ -724,7 +724,8 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         grad,info=jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
         # With bounds the state flags the first update, the only one that pushes the start inside.
         lag_state=optax.EmptyState() if bounds is None else jnp.asarray(True)
-        return lag_state,grad,info        
+        # info[3] is the inner-solve report of update_fn; here a placeholder of the same structure keeps update_fn from retracing
+        return lag_state,grad,(*info, dict(converged=jnp.asarray(False), steps=jnp.asarray(0)))
 
     if model_lagrangian=='Standard':
         def lagrangian(main_params,lagrange_params,**kargs):
