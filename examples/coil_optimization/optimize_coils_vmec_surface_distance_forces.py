@@ -12,6 +12,7 @@ from essos.objective_functions import (
     loss_coil_surface_distance,
     loss_lorentz_force_coils,
     loss_linkingnumber,
+    coil_separation,
 )
 
 #  In this exmple, `scipy.optimize.least_squares` is used, but any other optimizer, e.g. from
@@ -35,7 +36,7 @@ surface = SurfaceRZFourier.from_wout_file(vmec_input, s=1, ntheta=30, nphi=30, r
 """ Setting the losses weights and targets """
 NORMAL_FIELD_WEIGHT = 1.
 SURFACE_DISTANCE_WEIGHT = 1.
-COIL_DISTANCE_WEIGHT = 1.
+COIL_DISTANCE_WEIGHT = 1.e3
 FORCE_WEIGHT = 1.
 LINKING_WEIGHT = 1.
 
@@ -133,6 +134,8 @@ opt_coils = opt_field.coils
 
 print_loss_costs("Loss costs before optimization", init_field)
 print_loss_costs("Loss costs after optimization", opt_field)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (target {MIN_COIL_DISTANCE} m)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 fig = plt.figure(figsize=(8, 4))
 
