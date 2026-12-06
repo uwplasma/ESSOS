@@ -51,6 +51,7 @@ and run `essos alphas.toml`:
 ```toml
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default with a wout; this one is of ARIES-CS size already
 
 [trace]
 s = 0.25          # start surface: normalized toroidal flux, 0 the axis, 1 the boundary
@@ -72,6 +73,7 @@ essos optimize_coils_2_distances.toml
 ```toml
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true
 
 [optimize]
 max_evaluations = 50
@@ -83,8 +85,8 @@ Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
 timings, loss fractions or coil properties), `<case>_trace.npz` or
 `<case>_coils.json`, PNG figures, and ParaView files with `[output] vtk = true`.
 With both `[optimize]` and `[trace]`, particles are traced in the optimized
-coils. `scale_to_aries_cs = true` in `[field]` scales the equilibrium to
-ARIES-CS size first, as `vmex --scale` does. The other case files cover alpha
+coils. `scale_to_aries_cs` in `[field]` scales a wout to
+ARIES-CS size first, as `vmex --scale` does; it is on by default and off with coils. The other case files cover alpha
 losses at reactor size, a Poincare section, slowing down on a deuterium-tritium
 plasma, and full orbits; the
 [command-line page](docs/command_line.rst) documents every key.
