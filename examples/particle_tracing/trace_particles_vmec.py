@@ -1,3 +1,4 @@
+"""Trace guiding-center alphas from the s = 0.6 surface of a VMEC equilibrium and plot orbits, energy error and s."""
 import os
 from time import time
 import jax.numpy as jnp

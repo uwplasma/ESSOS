@@ -1,3 +1,4 @@
+"""Build coils around a near-axis surface, optimize their Fourier representation, and trace field lines to compare."""
 import os
 number_of_processors_to_use = 6 # Parallelization, this should divide nfieldlines
 import jax.numpy as jnp

@@ -1,3 +1,4 @@
+"""Trace guiding-center alphas from s = 0.6 of a VMEC equilibrium with a radial electric field and plot the orbits."""
 import os
 from time import time
 import jax.numpy as jnp

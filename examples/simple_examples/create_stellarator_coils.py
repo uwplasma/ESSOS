@@ -1,3 +1,4 @@
+"""Create equally spaced stellarator coils, change one coil's parameters and plot the result."""
 from essos.coils import Coils, CreateEquallySpacedCurves
 
 # Initialize coils

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3.11
+"""Build coils from the Boozer-coordinate surface of a VMEC equilibrium, trace field lines and plot Poincare sections."""
 import os
 number_of_processors_to_use = 6 # Parallelization, this should divide nfieldlines
 import numpy as np

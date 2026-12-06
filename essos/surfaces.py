@@ -1,15 +1,14 @@
-from functools import partial
+import os
+from functools import lru_cache, partial
 import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.scipy.interpolate import RegularGridInterpolator
-from jax import tree_util, jit, vmap, devices
-from jax.sharding import Mesh, NamedSharding, PartitionSpec
+from jax import tree_util, jit, vmap
+from jax.sharding import Mesh
+from solvax.autodiff import chunk_map
 from essos.plot import fix_matplotlib_3d
 import jaxkd
-
-mesh = Mesh(devices(), ("dev",))
-sharding = NamedSharding(mesh, PartitionSpec("dev"))
 
 
 def _cacheable(*values):
@@ -54,22 +53,51 @@ def poloidal_flux(surface, field, idx=0) -> jnp.ndarray:
     return 2 * jnp.pi * jnp.mean(jnp.sum(vmap(field.A)(curve) * tangent, axis=-1))
 
 
-@jit
-def B_on_surface(surface, field):
-    ntheta = surface.ntheta
-    nphi = surface.nphi
-    gamma = surface.gamma
-    gamma_reshaped = gamma.reshape(nphi * ntheta, 3)
-    # Spread the points over the devices when they divide evenly (sharding the
-    # surface pytree itself failed whenever its leaves did not).
-    if len(gamma_reshaped) % sharding.num_devices == 0:
-        gamma_reshaped = jax.lax.with_sharding_constraint(gamma_reshaped, sharding)
+@lru_cache(maxsize=None)
+def _device_mesh():
+    """Every local device of the default backend, or None for one. Local devices, so that every task of a
+    multi-process run evaluates its own loss."""
+    devices = jax.local_devices()
+    return Mesh(np.asarray(devices), ("points",)) if len(devices) > 1 else None
 
-    # Map field.B over all positions
-    B_on_surface = vmap(field.B)(gamma_reshaped)
 
-    return B_on_surface.reshape(nphi, ntheta, 3)
-    
+def _points_per_chunk(field, n_points):
+    """How many points each device of B_on_surface evaluates at once: all of them unless that takes more than an eighth
+    of the free memory of a device (at most 1 GiB; CPU devices share one memory, so they share the budget), at 200
+    bytes per point and coil quadrature node, the measured cost of the reverse pass. ``ESSOS_SURFACE_CHUNK``
+    overrides it; 0 means all points at once."""
+    if os.environ.get("ESSOS_SURFACE_CHUNK", "").strip().isdigit():
+        return int(os.environ["ESSOS_SURFACE_CHUNK"]) or n_points
+    gamma = getattr(getattr(field, "coils", None), "gamma", None)
+    if gamma is None:
+        return n_points
+    devices = jax.local_devices()
+    stats = devices[0].memory_stats() or {}
+    free = stats.get("bytes_limit", 0) - stats.get("bytes_in_use", 0)
+    if free <= 0:
+        free = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2
+    per_point = 200 * int(np.prod(jnp.shape(gamma)[:-1])) * (len(devices) if devices[0].platform == "cpu" else 1)
+    most = max(1, min(2**30, free // 8) // per_point)
+    return -(-n_points // -(-n_points // most))  # equal chunks
+
+
+@partial(jit, static_argnames=["chunk_size"])
+def B_on_surface(surface, field, chunk_size=None):
+    """``field.B`` at every point of ``surface``, shape ``(nphi, ntheta, 3)``.
+
+    The points are split over the devices when there are several, and evaluated ``chunk_size`` at a time (default:
+    from the free device memory, see ``ESSOS_SURFACE_CHUNK``), each chunk recomputed in reverse mode, so memory
+    stays bounded on large surfaces and coil sets.
+    """
+    points = surface.gamma.reshape(-1, 3)
+    chunk = chunk_size or _points_per_chunk(field, len(points))
+    mesh = _device_mesh()
+    if chunk >= len(points) and mesh is None:
+        B = vmap(field.B)(points)
+    else:
+        B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
+    return B.reshape(surface.nphi, surface.ntheta, 3)
+
 
 @jit
 def BdotN(surface, field):
@@ -79,7 +107,8 @@ def BdotN(surface, field):
 
 @jit
 def BdotN_over_B(surface, field, **kwargs):
-    return BdotN(surface, field) / jnp.linalg.norm(B_on_surface(surface, field), axis=2)
+    B = B_on_surface(surface, field)
+    return jnp.sum(B * surface.unitnormal, axis=2) / jnp.linalg.norm(B, axis=2)
 
 def _surface_mean(surface, values):
     """Average of ``values`` (on the ``(nphi, ntheta)`` grid) over the whole torus.
@@ -104,11 +133,11 @@ def _surface_mean(surface, values):
 @jit
 def _squared_flux_local(surface, field):
     return 0.5 * _surface_mean(surface, BdotN(surface, field)**2 / jnp.sum(B_on_surface(surface, field)**2, axis=2)
-                                       * surface.area_element)
+                                       * surface.area_element) * (2 * jnp.pi)**2
 
 @jit
 def _squared_flux_global(surface, field):
-    return 0.5 * _surface_mean(surface, BdotN(surface, field)**2 * surface.area_element)
+    return 0.5 * _surface_mean(surface, BdotN(surface, field)**2 * surface.area_element) * (2 * jnp.pi)**2
 
 @jit
 def _squared_flux_normalized(surface, field):
@@ -116,6 +145,17 @@ def _squared_flux_normalized(surface, field):
                  _surface_mean(surface, jnp.sum(B_on_surface(surface, field)**2, axis=2) * surface.area_element)
 
 def SquaredFlux(surface, field, definition='local'):
+    """Squared normal field on ``surface``, as SIMSOPT's ``SquaredFlux``.
+
+    ``'quadratic flux'``: (1/2) int (B.n)^2 dS, in T^2 m^2.
+    ``'local'``: (1/2) int (B.n)^2 / ``|B|^2`` dS, in m^2.
+    ``'normalized'``: (1/2) int (B.n)^2 dS / int ``|B|^2`` dS, dimensionless.
+    The integrals are over the whole torus in the units of ``area``.
+    On a half-period grid the field is assumed stellarator symmetric.
+    Breaking after v0.23.0: through v0.23.0 'quadratic flux' and 'local' omitted
+    the (2 pi)^2 of the d(theta) d(phi) measure and were (2 pi)^2 smaller; divide
+    a weight tuned for those values by (2 pi)^2 to keep the same optimum.
+    """
     if definition == 'local':
         return _squared_flux_local(surface, field)
     elif definition == 'quadratic flux':

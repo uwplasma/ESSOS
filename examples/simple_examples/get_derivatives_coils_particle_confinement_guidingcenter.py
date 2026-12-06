@@ -1,3 +1,4 @@
+"""Compute the gradient of a total coil loss (length, curvature, on-axis B) with respect to the coil DOFs."""
 
 import os
 from jax import vmap
