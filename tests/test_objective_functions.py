@@ -567,3 +567,38 @@ def test_coil_surface_distance_is_the_closest_point_distance():
     coils = _ellipse(1.0, 1.0)
     surface = SimpleNamespace(gamma=jnp.array([[[4.0, 0.0, 0.0], [0.0, 0.0, 2.5]]]))
     np.testing.assert_allclose(objf.coil_surface_distance(coils, surface), np.hypot(1.0, 2.5), rtol=1e-12)
+
+
+def test_fullorbit_radial_drift_is_the_guiding_centre_drift_whatever_the_gyrophase_and_step():
+    """B = B0 R0 / R along phi: the guiding centre rises at v_d = m (v_par^2 + v_perp^2 / 2) / (q B R0), so after T the
+    distance to the axis circle is v_d T and the loss is the sum of (v_d T / (n - 1))^2 over the particles. The distance
+    of the particle itself moves by a gyroradius (4 cm), which changed the loss by 3.4x with the gyrophase."""
+    from essos.constants import ALPHA_PARTICLE_CHARGE as q, ALPHA_PARTICLE_MASS as m
+    from essos.dynamics import Particles
+
+    B0, R0, T, n = 5.7, 7.74, 1e-6, 5
+
+    class Toroidal:
+        r_axis, z_axis = R0, 0.0
+
+        def to_xyz(self, xyz):
+            return xyz
+
+        def B_contravariant(self, xyz):
+            return B0 * R0 * jnp.array([-xyz[1], xyz[0], 0.0]) / (xyz[0] ** 2 + xyz[1] ** 2)
+
+    pitch = jnp.array([-0.9, -0.3, 0.0, 0.5, 0.95])
+    xyz = jnp.tile(jnp.array([R0, 0.0, 0.0]), (len(pitch), 1))
+    speed2 = 2 * Particles(initial_xyz=xyz).energy / m
+    v_d = m * speed2 * (pitch**2 + (1 - pitch**2) / 2) / (q * B0 * R0)
+    expected = float(jnp.sum((v_d * T / (n - 1)) ** 2))
+    gyroperiod = 2 * jnp.pi * m / (q * B0)
+    losses = {}
+    for phase in (0.0, jnp.pi / 2, jnp.pi, 3 * jnp.pi / 2):
+        for steps in (20, 40):
+            losses[phase, steps] = float(objf.loss_particle_radial_drift_fullorbit(
+                Toroidal(), Particles(initial_xyz=xyz, initial_vparallel_over_v=pitch, phase_angle_full_orbit=phase),
+                timestep=float(gyroperiod / steps), maxtime=T, num_steps=n, model="FullOrbit_Boris"))
+    values = np.array(list(losses.values()))
+    np.testing.assert_allclose(values, expected, rtol=0.03)
+    assert values.max() / values.min() < 1.02
