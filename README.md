@@ -94,7 +94,7 @@ coils = Coils(curves=CreateEquallySpacedCurves(3, 3, 10.0, 5.6, n_segments=45,
 L = (custom_loss(lambda field, surface: abs(BdotN_over_B(surface, field)).sum(),
                  "field", surface=surface)
      + custom_loss(lambda field: (field.coils.length - 32.0).clip(0).mean(), "field")
-     + custom_loss(lambda field: (field.coils.curvature - 0.1).clip(0).mean(), "field"))
+     + custom_loss(lambda field: (field.coils.curvature - 0.4).clip(0).mean(), "field"))
 L.dependencies = {"field": BiotSavart(coils)}
 
 result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 400})
@@ -167,9 +167,10 @@ lost, including those stopped by another of the `stopping_criteria`
 (`stopped` and `event_mask` tell them apart). An orbit with a non-finite state
 or a solver failure is `failed`, with its time in `failure_times` (`inf`
 otherwise; `failed_times` in `trace_boozer`, `-1` otherwise) and a loss time of
-`NaN` unless it crossed the boundary before failing. It is neither lost nor
-confined: as in SIMPLE, the loss fraction at each time is taken over the orbits
-resolved at that time, and `total_particles_unresolved` counts the failed orbits.
+`NaN`. It is neither lost nor confined: as in SIMPLE, the loss fraction at each
+time is taken over the orbits resolved at that time, and
+`total_particles_unresolved` counts the failed orbits. An orbit that crossed the
+boundary before failing is lost, at the crossing time, and not `failed`.
 
 ## Tracing to the wall
 
@@ -309,7 +310,7 @@ the `wout` directly and DESC fits it. ± is the binomial standard error.
   and read the per-line mask from `tracing.boundary_hits`.
 - **Step budget and tolerances.** `max_steps` (default `1_000_000`) bounds every Diffrax solve,
   so a trace that cannot finish returns instead of running unbounded; an adaptive orbit that reaches it is `failed`.
-  Adaptive models default to `rtol=1e-8` and `atol=rtol`; fixed-step models to `timestep=1e-8`.
+  Adaptive models default to `rtol=1e-8` and `atol=rtol`, each a scalar or one value per state component (scalars for VMEC guiding centres); fixed-step models to `timestep=1e-8`.
 - **Progress bars** are on by default; pass `progress=False` (or set `ESSOS_PROGRESS=0`) for batch runs.
   With `particle_batch_size=n` particles are traced `n` at a time and the bar
   counts completed particles (batches are bypassed under `jax.jit`/`grad`).
@@ -341,6 +342,37 @@ pip install git+https://github.com/uwplasma/pyQSC_JAX.git
 
 Everything else works without it; the near-axis entry points raise with this
 command if it is missing.
+
+## Command line
+
+`essos case.toml` runs a case file without writing Python. 500 alphas of 3.52 MeV
+born on the surface `s = 0.25` of a VMEC equilibrium (`s` is the normalized
+toroidal flux: 0 is the axis, 1 the boundary), traced for 10 ms and lost when
+they cross its boundary:
+
+```toml
+[field]
+wout = "wout.nc"
+scale_to_aries_cs = true   # optional: scale to ARIES-CS size, as `vmex --scale`
+
+[trace]
+s = 0.25                   # start surface
+particles = 500
+time_s = 1e-2
+```
+
+`s` is the same key as `--trace-s` of `vmex --trace`, and with `scale_to_aries_cs`
+the loss fraction is that of a reactor. An empty `[optimize]` table instead
+optimizes coils for that boundary, with sizes and penalty thresholds derived from
+it (`essos.objective_functions.optimize_coils_for_wout` does the same from
+Python); with both tables the particles are traced in the optimized coils. Other
+tables set a collisional background (`[[species]]`) and the outputs (`[output]`).
+Units are in the key names, every key has a default and `essos --help` lists them
+all. Each run writes a JSON summary, the trajectories or coils, and PNG figures;
+`[output] vtk = true` adds ParaView files. The examples in
+[`examples/input_files`](examples/input_files) cover a coil optimization, alpha
+losses, a Poincare section, slowing down and full orbits; the
+[command line page](docs/command_line.rst) explains the defaults.
 
 ## Examples
 
