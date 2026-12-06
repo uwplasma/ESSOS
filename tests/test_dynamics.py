@@ -1,3 +1,4 @@
+import sys
 import pytest
 from pathlib import Path
 import jax
@@ -677,7 +678,6 @@ def test_step_at_dtmin_is_kept_although_t0_plus_dtmin_minus_t0_exceeds_dtmin():
     assert float(t1_next - t0_next) == pytest.approx(dtmin, rel=1e-9)
 
 
-
 def test_step_at_dtmin_is_kept_with_the_two_tuple_state_of_diffrax_0_7_0(monkeypatch):
     """The parent controller of diffrax 0.7.0 returns a two-tuple state and rejects the step at dtmin."""
     from diffrax import PIDController
@@ -691,6 +691,7 @@ def test_step_at_dtmin_is_kept_with_the_two_tuple_state_of_diffrax_0_7_0(monkeyp
     controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True)
     keep, t0_next, t1_next, *_ = controller.adapt_step_size(t0, t1, jnp.ones(3), jnp.ones(3), None, None, 5, (1.0, 1.0))
     assert keep and t0_next == t1 and t1_next == pytest.approx(t1 + (t1 - t0))
+
 
 def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature():
     """Without the noise-induced drift sigma_ik d_j sigma_jk / 2 a thermal
@@ -889,17 +890,9 @@ class _UniformField:
 
 
 @pytest.mark.parametrize("stop", [False, True])
-def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypatch, stop):
+def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(stop):
     """FullOrbitCollisions passed a four-element args tuple to drift and
     diffusion terms that unpack three, and energy()/v_perp() rejected it."""
-    import essos.dynamics as dynamics
-
-    controller = dynamics.PIDController
-    def checked_controller(**kwargs):
-        assert kwargs["rtol"] == 1e-6
-        assert kwargs["atol"] == 1e-7
-        return controller(**kwargs)
-    monkeypatch.setattr(dynamics, "PIDController", checked_controller)
     field = _UniformField((0., 0., 1.), magnitude=1e-3)
     particles = Particles([[1., 0., 0.]], [.5], field=field)
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]),
@@ -1902,6 +1895,443 @@ def test_loss_fraction_of_boris_wall_uses_event_state():
     fractions, count, times = tracing.loss_fraction(plane)
     assert float(fractions[-1]) == float(count) == 1.
     assert float(times[0]) > 0.
+
+
+def test_electric_field_exb_drift_energy_conservation_and_grad():
+    """ElectricField(potential=...) and ElectricField(field=...) give exact E x B / B^2 drift across
+    FullOrbit_Boris, FullOrbitAdaptative, and GuidingCenterAdaptative, conserve 1/2 m v^2 + q Phi,
+    and differentiate with respect to potential parameters."""
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+
+    B0, E0 = 2.0, 4.0e3  # v_ExB = (E_y * B_z) / B_z^2 = 2000 m/s along +x
+    field = _MuField()
+    field.to_xyz = lambda x: x
+    field.B = field.B_contravariant
+    ef_vec = ElectricField(field=jnp.array([0.0, E0, 0.0]))
+    ef_pot = ElectricField(potential=lambda x, p: -p[0] * x[1], params=jnp.array([E0]))
+    np.testing.assert_allclose(ef_vec.E(jnp.zeros(3)), ef_pot.E(jnp.zeros(3)), rtol=1e-13)
+    with pytest.raises(ValueError, match="Specify exactly one"):
+        ElectricField()
+    with pytest.raises(ValueError, match="own params"):
+        ElectricField(field=[0.0, 0.0, 100.0], params=jnp.array([5.0, 6.0, 7.0]))
+    with pytest.raises(ValueError, match="positional arguments"):
+        ElectricField(field=lambda x, time=0.0: jnp.array([time, 1.0, 0.0]))
+    ramped = ElectricField(field=lambda x, t, p: jnp.array([p * t, 0.0, 0.0]), params=3.0, time_dependent=True)
+    np.testing.assert_allclose(ramped.E(jnp.zeros(3), 2.0), [6.0, 0.0, 0.0])
+
+    particles = Particles(
+        initial_xyz=jnp.zeros((1, 3)),
+        initial_xyz_fullorbit=jnp.zeros((1, 3)),
+        initial_vxvyvz=jnp.array([[2.0e3, 0.0, 5.0e3]]),
+        initial_vparallel_over_v=jnp.array([1.0]),
+        mass=PROTON_MASS,
+        charge=ELEMENTARY_CHARGE,
+        energy=0.5 * PROTON_MASS * 5.0e3**2,
+    )
+    period = 2.0 * np.pi * PROTON_MASS / (ELEMENTARY_CHARGE * B0)
+    tmax = 10.0 * period
+    boris = Tracing(field=field, electric_field=ef_pot, particles=particles, model="FullOrbit_Boris",
+                    maxtime=tmax, timestep=period / 80.0, times_to_trace=11, progress=False)
+    gc = Tracing(field=field, electric_field=ef_pot, particles=particles, model="GuidingCenterAdaptative",
+                 maxtime=tmax, timestep=period / 20.0, times_to_trace=11, rtol=1e-9, atol=1e-9, progress=False)
+    np.testing.assert_allclose(boris.trajectories[0, -1, 0] / tmax, E0 / B0, rtol=1e-4)
+    np.testing.assert_allclose(gc.trajectories[0, -1, 0] / tmax, E0 / B0, rtol=1e-6)
+
+    # 3D harmonic electrostatic trap + uniform B_z: H = 1/2 m v^2 + q Phi(x) conserved.
+    trap = ElectricField(potential=lambda x, k: 0.5 * k * (x[0] ** 2 + x[1] ** 2 + 2.0 * x[2] ** 2), params=5.0e4)
+    p_trap = Particles(
+        initial_xyz=jnp.array([[0.05, 0.0, 0.04]]),
+        initial_xyz_fullorbit=jnp.array([[0.05, 0.0, 0.04]]),
+        initial_vxvyvz=jnp.array([[0.0, 1.5e4, 1.0e4]]),
+        mass=PROTON_MASS,
+        charge=ELEMENTARY_CHARGE,
+    )
+    for model, rtol_h in (("FullOrbitAdaptative", 1e-8), ("FullOrbit_Boris", 2e-5)):
+        tr = Tracing(field=field, electric_field=trap, particles=p_trap, model=model,
+                     maxtime=4.0 * period, timestep=period / 100.0, times_to_trace=9,
+                     rtol=1e-10, atol=1e-10, progress=False)
+        phi = jax.vmap(trap.potential)(tr.trajectories[0, :, :3])
+        total = tr.energy()[0] + ELEMENTARY_CHARGE * phi
+        assert float(jnp.max(jnp.abs(total / total[0] - 1.0))) < rtol_h
+
+    # Differentiability wrt ElectricField.params.
+    def final_x(e_val):
+        ef = ElectricField(potential=lambda x, p: -p * x[1], params=e_val)
+        return Tracing(field=field, electric_field=ef, particles=particles, model="FullOrbit_Boris",
+                       maxtime=2.0 * period, timestep=period / 40.0, times_to_trace=3, progress=False).trajectories[0, -1, 0]
+
+    g_ad = float(jax.grad(final_x)(E0))
+    g_fd = float((final_x(E0 + 1.0) - final_x(E0 - 1.0)) / 2.0)
+    assert g_ad == pytest.approx(g_fd, rel=1e-5)
+
+    # The adaptive path: jax.grad by default; jax.jacfwd needs adjoint=diffrax.ForwardMode() and gives the same.
+    # The particle gyrates: one launched at exactly v_ExB moves on a straight line, the step control sees no error and
+    # takes steps longer than a gyro-period, and the derivative (a gyration) is then unresolved (11% off at rtol 1e-10).
+    gyrating = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                         initial_vxvyvz=jnp.array([[3.0e3, 0.0, 5.0e3]]), mass=PROTON_MASS, charge=ELEMENTARY_CHARGE)
+
+    def final_x_adaptive(e_val, adjoint=None, tol=1e-10):
+        ef = ElectricField(potential=lambda x, p: -p * x[1], params=e_val)
+        return Tracing(field=field, electric_field=ef, particles=gyrating, model="FullOrbitAdaptative",
+                       maxtime=2.0 * period, timestep=period / 40.0, times_to_trace=3, rtol=tol, atol=tol,
+                       progress=False, adjoint=adjoint).trajectories[0, -1, 0]
+
+    import diffrax
+    g_rev = float(jax.grad(final_x_adaptive)(E0))
+    # Over whole gyro-periods dx/dE = t / B exactly (measured 9e-13 at rtol 1e-10, 1e-14 at 1e-12).
+    assert g_rev == pytest.approx(2.0 * period / B0, rel=1e-11)
+    assert float(jax.grad(lambda e: final_x_adaptive(e, tol=1e-12))(E0)) == pytest.approx(2.0 * period / B0, rel=1e-13)
+    g_fwd = float(jax.jacfwd(lambda e: final_x_adaptive(e, diffrax.ForwardMode()))(E0))
+    assert g_rev == pytest.approx(g_fwd, rel=1e-10)
+    with pytest.raises(TypeError, match="custom_vjp"):
+        jax.jacfwd(final_x_adaptive)(E0)
+
+
+def test_full_orbit_collisions_zero_bath_and_langevin_townsend_mobility():
+    """Zero-density bath has finite zero diffusion/noise-drift (no 0/0 in jacfwd), and ions in a
+    polarization/Maxwell-molecule neutral gas under uniform E_z relax to Townsend mobility q E_z / (m nu_m)."""
+    from essos.background_species import nu_D_ab, nu_s_ab
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import LorentzCollisionsDiffusion, LorentzCollisionsDrift
+    from essos.electric_field import ElectricField
+
+    field = _UniformField((0.0, 0.0, 1.0), magnitude=0.5)
+    ef = ElectricField(field=jnp.array([0.0, 0.0, 2400.0]))
+    absent = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([0.0]), jnp.array([0.05]), cross_sections=["Ar"])
+    m_ar = 39.948 * PROTON_MASS
+    p1 = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                   initial_vxvyvz=jnp.array([[1e3, 0.0, 2e3]]), mass=m_ar, charge=ELEMENTARY_CHARGE)
+    y0 = jnp.array([0.0, 0.0, 0.0, 1e3, 0.0, 2e3])
+    args_zero = (field, p1, absent, ef)
+    diff_val, diff_tan = jax.jvp(lambda y: LorentzCollisionsDiffusion(0.0, y, args_zero), (y0,), (jnp.ones(6),))
+    np.testing.assert_array_equal(diff_val, np.zeros((6, 6)))
+    np.testing.assert_array_equal(diff_tan, np.zeros((6, 6)))
+    drift_zero = LorentzCollisionsDrift(0.0, y0, args_zero)
+    expected_acc = ELEMENTARY_CHARGE / m_ar * (ef.E(y0[:3]) + jnp.cross(y0[3:], field.B(y0[:3])))
+    np.testing.assert_allclose(drift_zero[3:], expected_acc, rtol=1e-13)
+
+    # Langevin / Maxwell-molecule neutral gas: sigma(E) = sigma_0 * (E / 1 eV)^(-1/2) => constant nu_m.
+    from essos.background_species import nu_par_ab
+    e_grid = np.geomspace(0.01, 1e4, 17)
+    gas = BackgroundSpecies(
+        1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([0.05]),
+        cross_sections=[(e_grid, 5.0e-19 * e_grid ** (-0.5))],
+    )
+    nu_m = float(nu_D_ab(m_ar, ELEMENTARY_CHARGE, 0, 1e3, jnp.zeros(3), gas)
+                 + nu_s_ab(m_ar, ELEMENTARY_CHARGE, 0, 1e3, jnp.zeros(3), gas)
+                 - nu_par_ab(m_ar, ELEMENTARY_CHARGE, 0, 1e3, jnp.zeros(3), gas))
+    v_townsend = ELEMENTARY_CHARGE * 2400.0 / (m_ar * nu_m)
+    n_ens = 256
+    xyz = jnp.zeros((n_ens, 3))
+    ens = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=jnp.zeros((n_ens, 3)),
+                    mass=m_ar, charge=ELEMENTARY_CHARGE)
+    tr = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electric_field=ef, particles=ens,
+                 species=gas, model="FullOrbitCollisions", maxtime=6.0 / nu_m, timestep=0.02 / nu_m,
+                 times_to_trace=4, rtol=1e-3, atol=1e-3, progress=False)
+    mean_vz = float(jnp.mean(tr.trajectories[:, -1, 5]))
+    expected_vz = v_townsend * (1.0 - np.exp(-6.0))
+    assert mean_vz == pytest.approx(expected_vz, rel=0.10)
+    # Wannier (1953) ion-transport energy theorem: <1/2 m_a v^2> = 3/2 k_B T_n + 1/2 (m_a + m_n) v_d^2.
+    mean_ke = float(jnp.mean(tr.energy()[:, -1]))
+    wannier_ke = 1.5 * 0.05 * ELEMENTARY_CHARGE + 0.5 * (m_ar + m_ar) * v_townsend**2
+    assert mean_ke == pytest.approx(wannier_ke, rel=0.12)
+
+
+def test_full_orbit_collisions_ions_relax_to_the_gas_temperature():
+    """Ar+ ions injected at 1 eV into Ar gas at T_n = 0.0259 eV thermalize to <1/2 m v^2> = 3/2 T_n."""
+    from essos.background_species import _neutral_nu_mt
+    from essos.constants import ELEMENTARY_CHARGE
+
+    m_ar, t_n, n_ens = 39.948 * PROTON_MASS, 0.0259, 256
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]), cross_sections=["Ar"])
+    nu = float(_neutral_nu_mt(m_ar, 0, 1e3, jnp.zeros(3), gas))
+    xyz = jnp.zeros((n_ens, 3))
+    v0 = np.sqrt(ELEMENTARY_CHARGE / m_ar) * jax.random.normal(jax.random.key(0), (n_ens, 3))
+    ions = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0, mass=m_ar, charge=ELEMENTARY_CHARGE)
+    tr = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), particles=ions, species=gas,
+                 model="FullOrbitCollisions", maxtime=20.0 / nu, timestep=0.02 / nu, times_to_trace=3,
+                 rtol=1e-3, atol=1e-3, progress=False)
+    ke = np.asarray(jnp.mean(tr.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
+    assert ke[0] > 30.0 and ke[-1] == pytest.approx(1.0, abs=0.15)  # sampling 1-sigma 0.05
+
+
+def test_full_orbit_collisions_ar_ion_low_field_mobility():
+    """Ar+ in Ar at 300 K and E/N = 15 Td drifts with the measured reduced mobility K0 = 1.52 cm^2/(V s)
+    (Ellis et al. 1976, At. Data Nucl. Data Tables 17, 177). The drift comes from the mean displacement of
+    512 ions over 300 collision times. Twelve seeds (velocity seed and the collision keys, which Particles fixes
+    at key(42), so changing only the velocity seed repeats the same kicks) give 1.551 +- 0.027, 1.75% one-sigma
+    and +2.1% above Ellis. Four seeds of 2048 ions
+    over 1000 collision times give 1.573 +- 0.008, +3.5%, the same at timestep 0.05/nu: the offset is the
+    Fokker-Planck model of large-angle charge exchange, not the step. The mean energy follows Wannier's
+    3/2 T_n + (m + M) v_d^2 / 2. The drift is differentiable with respect to the field along a fixed random path."""
+    from essos.background_species import _neutral_nu_mt
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+
+    m_ar, t_n, n_gas, n_ens, loschmidt = 39.948 * PROTON_MASS, 0.0259, 2e22, 512, 2.687e25
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([n_gas]), jnp.array([t_n]),
+                            cross_sections=["Ar"])
+    nu, e_z = float(_neutral_nu_mt(m_ar, 0, 300.0, jnp.zeros(3), gas)), 15e-21 * n_gas
+    xyz = jnp.zeros((n_ens, 3))
+    v0 = np.sqrt(t_n * ELEMENTARY_CHARGE / m_ar) * jax.random.normal(jax.random.key(1), (n_ens, 3))
+    ions = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0, mass=m_ar, charge=ELEMENTARY_CHARGE)
+    tr = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electric_field=ElectricField(field=jnp.array([0, 0, e_z])),
+                 particles=ions, species=gas, model="FullOrbitCollisions", maxtime=300.0 / nu, timestep=0.2 / nu,
+                 times_to_trace=11, rtol=1e-3, atol=1e-3, progress=False)
+    z, t = np.asarray(tr.trajectories[:, :, 2]), np.asarray(tr.times)
+    v_d = float(np.mean(z[:, -1] - z[:, 2]) / (t[-1] - t[2]))  # after 60 collision times of transient
+    assert v_d / e_z * n_gas / loschmidt * 1e4 == pytest.approx(1.52, rel=0.07)  # +2.1% + 2.8 sigma; nu 10% off fails
+    wannier = 1.5 * t_n * ELEMENTARY_CHARGE + m_ar * v_d**2
+    assert float(jnp.mean(tr.energy()[:, -1])) == pytest.approx(wannier, rel=0.06)  # sampling 1-sigma 3.6%
+
+    def mean_vz(field_z):
+        efield = ElectricField(field=lambda x, p: jnp.array([0.0, 0.0, p]), params=field_z)
+        few = Particles(initial_xyz=xyz[:8], initial_xyz_fullorbit=xyz[:8], initial_vxvyvz=v0[:8], mass=m_ar,
+                        charge=ELEMENTARY_CHARGE)
+        return jnp.mean(Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electric_field=efield,
+                                particles=few, species=gas, model="FullOrbitCollisions", maxtime=10.0 / nu,
+                                timestep=0.2 / nu, times_to_trace=2).trajectories[:, -1, 5])
+    assert float(jax.grad(mean_vz)(e_z)) == pytest.approx(float(mean_vz(e_z * 1.001) - mean_vz(e_z * 0.999)) / (0.002 * e_z),
+                                                         rel=1e-4)
+
+def test_time_dependent_field_faraday_induction_and_grad():
+    """TimeDependentField satisfies curl(E_inductive) = -dB/dt for BiotSavart coils and accelerates
+    a charged ring orbit according to Faraday's law, with exact jax.grad wrt waveform parameters."""
+    from essos.coils import Coils, Curves
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.fields import BiotSavart, TimeDependentField
+
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(1.0).at[0, 1, 1].set(1.0)
+    base = BiotSavart(Coils(Curves(dofs, n_segments=96, nfp=1, stellsym=False), jnp.array([1.0e5])))
+    td = TimeDependentField([base], lambda t, rate: jnp.array([1.0 + rate * t]), params=250.0, inductive=True)
+    pt = jnp.array([0.3, -0.2, 0.15])
+    jac_e = jax.jacfwd(lambda x: td.E_inductive(x, 0.01))(pt)
+    curl_e = jnp.array([jac_e[2, 1] - jac_e[1, 2], jac_e[0, 2] - jac_e[2, 0], jac_e[1, 0] - jac_e[0, 1]])
+    db_dt = jax.jacfwd(lambda tau: td.B(pt, tau))(0.01)
+    np.testing.assert_allclose(curl_e, -db_dt, rtol=1e-5, atol=1e-9)
+    # The coil's own A fixes the induced field: moving the coil 0.5 m moves it unchanged. A field without A
+    # needs an explicit gauge, since the Poincare gauge depends on the origin.
+    shift = jnp.array([0.5, 0.0, 0.0])
+    moved = BiotSavart(Coils(Curves(dofs.at[0, 0, 0].add(0.5), n_segments=96, nfp=1, stellsym=False), jnp.array([1.0e5])))
+    td_moved = TimeDependentField([moved], lambda t, rate: jnp.array([1.0 + rate * t]), params=250.0)
+    np.testing.assert_allclose(td_moved.E_inductive(pt + shift, 0.01), td.E_inductive(pt, 0.01), rtol=1e-10, atol=1e-14)
+    from essos.fields import ExternalField
+    with pytest.raises(ValueError, match="gauge"):
+        TimeDependentField([ExternalField(lambda xyz: jax.vmap(base.B)(xyz))], lambda t: jnp.array([1.0 + t]))
+
+    particles = Particles(
+        initial_xyz=jnp.array([[0.3, 0.0, 0.0]]),
+        initial_xyz_fullorbit=jnp.array([[0.3, 0.0, 0.0]]),
+        initial_vxvyvz=jnp.zeros((1, 3)),
+        mass=PROTON_MASS,
+        charge=ELEMENTARY_CHARGE,
+    )
+
+    def end_vy(rate):
+        f_td = TimeDependentField([base], lambda t, r: jnp.array([1.0 + r * t]), params=rate, inductive=True)
+        tr = Tracing(field=f_td, particles=particles, model="FullOrbit_Boris",
+                     maxtime=1e-6, timestep=5e-8, times_to_trace=3, progress=False)
+        return tr.trajectories[0, -1, 4]
+
+    # From rest in the locally uniform B_z and E_y = -rate A_y, the proton gyrates about the E x B drift:
+    # v_y = E_y / B_z sin(n theta) after n Boris steps of angle theta = 2 atan(omega dt / 2), with B_z taken
+    # at mid-run since the waveform raises it by rate * t.
+    b_z = float(base.B(particles.initial_xyz[0])[2]) * (1.0 + 250.0 * 0.5e-6)
+    e_y = -250.0 * float(base.A(particles.initial_xyz[0])[1])
+    theta = 2.0 * np.arctan(ELEMENTARY_CHARGE * b_z / PROTON_MASS * 5e-8 / 2.0)
+    assert float(end_vy(250.0)) == pytest.approx(e_y / b_z * np.sin(20 * theta), rel=1e-3)
+    assert float(jax.grad(end_vy)(250.0)) == pytest.approx(float((end_vy(251.0) - end_vy(249.0)) / 2.0), rel=1e-5)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+def test_guiding_center_db_dt_drift_and_parallel_work_in_time_dependent_fields():
+    """A uniform B whose direction turns at rate Omega gives the guiding centre the drift
+    (m v_par / q B) b x db/dt = -m v_par Omega / (q B) y-hat, which the full orbit follows; and a parallel E
+    accelerates the (v, xi) collisional guiding centre as q E t / m."""
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+    from essos.fields import ExternalField, TimeDependentField
+
+    def Uniform(direction, magnitude):
+        vector = magnitude * jnp.asarray(direction, dtype=float)
+        return ExternalField(lambda xyz: jnp.broadcast_to(vector, xyz.shape))
+
+    b0, v_par = 1.0, 1.0e5
+    omega_c = ELEMENTARY_CHARGE * b0 / PROTON_MASS
+    turn = 1e-3 * omega_c
+    rotating = TimeDependentField([Uniform((1, 0, 0), b0), Uniform((0, 0, 1), b0)],
+                                  lambda t: jnp.array([jnp.cos(turn * t), jnp.sin(turn * t)]),
+                                  inductive=False)  # isolates the db/dt drift from the E x B of the induced field
+    tmax = 0.5 * np.pi / turn
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.array([[v_par, 0.0, 0.0]]), initial_vparallel_over_v=jnp.array([1.0]),
+                          mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_par**2)
+    y_drift = -PROTON_MASS * v_par * turn / (ELEMENTARY_CHARGE * b0) * tmax
+    gc = Tracing(field=rotating, particles=particles, model="GuidingCenterAdaptative", maxtime=tmax,
+                 timestep=tmax / 200, times_to_trace=2, rtol=1e-10, atol=1e-12, progress=False)
+    fo = Tracing(field=rotating, particles=particles, model="FullOrbit_Boris", maxtime=tmax,
+                 timestep=2 * np.pi / omega_c / 40, times_to_trace=2, progress=False)
+    assert float(gc.trajectories[0, -1, 1]) == pytest.approx(y_drift, rel=1e-6)
+    assert float(fo.trajectories[0, -1, 1]) == pytest.approx(y_drift, rel=2e-3)
+
+    e_par = 1.0e3
+    static = TimeDependentField([Uniform((1, 0, 0), b0)], lambda t: jnp.array([1.0]), inductive=False)
+    tenuous = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]), jnp.array([1.0]))
+    oblique = Particles(initial_xyz=jnp.zeros((1, 3)), initial_vparallel_over_v=jnp.array([0.6]), mass=PROTON_MASS,
+                        charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_par**2)
+    tr = Tracing(field=static, electric_field=ElectricField(field=jnp.array([e_par, 0.0, 0.0])), particles=oblique,
+                 species=tenuous, model="GuidingCenterCollisions", maxtime=1e-6, timestep=2.5e-9, times_to_trace=2,
+                 progress=False)
+    v_par_end = 0.6 * v_par + ELEMENTARY_CHARGE * e_par / PROTON_MASS * 1e-6
+    v_end = np.hypot(0.8 * v_par, v_par_end)
+    # The fixed-step scheme is first order: the error is 1.5e-3 at timestep 1e-8 and 3.8e-4 at 2.5e-9.
+    np.testing.assert_allclose(tr.trajectories[0, -1, 3:], [v_end, v_par_end / v_end], rtol=5e-4)
+
+
+def test_full_orbit_collisions_hold_electron_energy_and_relax_at_the_exchange_rate():
+    """The split step keeps |v| through Boris gyration and pitch-angle rotation: a collisionless electron at
+    20 steps per gyration keeps its energy to 1e-13, and thermal electrons in Ar gas at 1 eV keep theirs over
+    100 collision times at timestep 0.1/nu (the old explicit step multiplied it by 930 in 20 at 0.04/nu). In a
+    Maxwell-molecule gas, sigma ~ E^-1/2 and constant nu_mt, the temperature relaxes as
+    T_b + (T_0 - T_b) exp(-2 nu_s t), nu_s = m_e M / (m_e + M)^2 nu_mt, with a timestep of 100 collision times."""
+    import warnings
+    from essos.background_species import _neutral_nu_mt, nu_s_ab
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import _warn_unresolved_full_orbit_collisions
+
+    n_ens, t_b = 512, 1.0
+    vt = np.sqrt(t_b * ELEMENTARY_CHARGE / ELECTRON_MASS)
+    v0 = vt * jax.random.normal(jax.random.key(2), (n_ens, 3))
+    xyz = jnp.zeros((n_ens, 3))
+    electrons = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0, mass=ELECTRON_MASS,
+                          charge=-ELEMENTARY_CHARGE)
+    gyration = 2 * np.pi * ELECTRON_MASS / (ELEMENTARY_CHARGE * 0.1)
+    nobody = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([0.0]), jnp.array([t_b]),
+                               cross_sections=["Ar"])
+    free = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=0.1), particles=electrons, species=nobody,
+                   model="FullOrbitCollisions", maxtime=100 * gyration, timestep=gyration / 20, times_to_trace=2)
+    np.testing.assert_allclose(free.energy()[:, -1], free.energy()[:, 0], rtol=1e-13)
+
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([t_b]),
+                            cross_sections=["Ar"])
+    nu = float(_neutral_nu_mt(ELECTRON_MASS, 0, np.sqrt(3) * vt, jnp.zeros(3), gas))
+    held = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), particles=electrons, species=gas,
+                   model="FullOrbitCollisions", maxtime=100 / nu, timestep=0.1 / nu, times_to_trace=2)
+    ke = np.asarray(jnp.mean(held.energy(), axis=0))
+    assert ke[-1] / ke[0] == pytest.approx(1.0, abs=0.015)  # sampling 1-sigma about 0.4%
+
+    e_grid = np.geomspace(1e-3, 1e4, 15)
+    maxwell = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([t_b]),
+                                cross_sections=[(e_grid, 1e-19 * e_grid ** (-0.5))])
+    nu_s = float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, vt, jnp.zeros(3), maxwell))
+    hot = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=np.sqrt(2) * v0, mass=ELECTRON_MASS,
+                    charge=-ELEMENTARY_CHARGE)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # nu_m timestep = 100 resolves the relaxation, not a drift
+        relax = Tracing(field=_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), particles=hot, species=maxwell,
+                        model="FullOrbitCollisions", maxtime=1 / nu_s, timestep=1 / (200 * nu_s), times_to_trace=5)
+    t_e = np.asarray(jnp.mean(relax.energy(), axis=0)) / (1.5 * t_b * ELEMENTARY_CHARGE)
+    excess = (t_e - 1) / (t_e[0] - 1)
+    np.testing.assert_allclose(excess, np.exp(-2 * nu_s * np.asarray(relax.times)), atol=0.06)  # 1-sigma 0.02
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_unresolved_full_orbit_collisions(_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electrons, gas, 0.1 / nu)
+    with pytest.warns(UserWarning, match="nu_m"):
+        _warn_unresolved_full_orbit_collisions(_UniformField((0.0, 0.0, 1.0), magnitude=1e-6), electrons, gas, 1 / nu)
+    with pytest.warns(UserWarning, match="omega_c"):
+        _warn_unresolved_full_orbit_collisions(_UniformField((0.0, 0.0, 1.0), magnitude=0.1), electrons, nobody,
+                                               gyration / 10)
+
+    from essos.dynamics import _warn_relativistic
+    fast = Particles(initial_xyz=xyz[:1], initial_xyz_fullorbit=xyz[:1], initial_vxvyvz=jnp.array([[8.4e7, 0.0, 0.0]]),
+                     mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE)  # 20 keV
+    with pytest.warns(UserWarning, match="non-relativistic"):
+        _warn_relativistic(fast, "FullOrbitCollisions")
+    from essos.dynamics import _warn_electron_table_range
+    with pytest.warns(UserWarning, match="0.01-12 eV"):
+        _warn_electron_table_range(fast, gas, "FullOrbitCollisions")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_relativistic(Particles(initial_xyz=xyz[:1]), "GuidingCenter")  # 3.5 MeV alpha
+
+
+def test_ramped_field_heats_and_compresses_orbits_by_faraday_induction():
+    """B_z ramped from 1 to 2 T over 200 gyro-periods, with the induced E of the Poincare gauge
+    (-(dB/dt / 2) z x r, right for a field symmetric about the axis): an off-axis proton keeps mu, so v_perp^2 doubles, and its guiding centre
+    drifts inwards by E x B keeping the flux r^2 B, so r falls by sqrt(2), in the full orbit and the guiding
+    centre alike. A zero electric field gives the same Boris orbit as none."""
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.electric_field import ElectricField
+    from essos.fields import ExternalField, TimeDependentField
+
+    b0, v_perp, r0 = 1.0, 1.0e5, 0.01
+    omega = ELEMENTARY_CHARGE * b0 / PROTON_MASS
+    tmax = 200 * 2 * np.pi / omega
+    ramp = TimeDependentField([ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, b0]), xyz.shape))],
+                              lambda t: jnp.array([1.0 + t / tmax]), gauge="poincare")  # symmetric about the axis
+    rho = v_perp / omega
+    particles = Particles(initial_xyz=jnp.array([[r0, 0.0, 0.0]]), initial_xyz_fullorbit=jnp.array([[r0 + rho, 0.0, 0.0]]),
+                          initial_vxvyvz=jnp.array([[0.0, -v_perp, 0.0]]), initial_vparallel_over_v=jnp.array([0.0]),
+                          mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=0.5 * PROTON_MASS * v_perp**2)
+    fo = Tracing(field=ramp, particles=particles, model="FullOrbit_Boris", maxtime=tmax, timestep=tmax / 8000,
+                 times_to_trace=2)
+    gc = Tracing(field=ramp, particles=particles, model="GuidingCenterAdaptative", maxtime=tmax, timestep=tmax / 100,
+                 times_to_trace=2, rtol=1e-10, atol=1e-10)
+    x, v = fo.trajectories[0, -1, :3], fo.trajectories[0, -1, 3:]
+    centre = x - PROTON_MASS / (ELEMENTARY_CHARGE * (2 * b0)**2) * jnp.cross(jnp.array([0.0, 0.0, 2 * b0]), v)
+    assert float(jnp.sum(v[:2]**2)) / v_perp**2 == pytest.approx(2.0, rel=2e-3)
+    assert float(jnp.hypot(centre[0], centre[1])) / r0 == pytest.approx(2**-0.5, rel=2e-3)
+    assert float(gc.energy()[0, -1] / gc.energy()[0, 0]) == pytest.approx(2.0, rel=1e-8)
+    assert float(jnp.hypot(*gc.trajectories[0, -1, :2])) / r0 == pytest.approx(2**-0.5, rel=1e-6)
+
+    static = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, b0]), xyz.shape))
+    none, zero = (Tracing(field=static, electric_field=e, particles=particles, model="FullOrbit_Boris",
+                          maxtime=10 * 2 * np.pi / omega, timestep=2 * np.pi / omega / 20, times_to_trace=2)
+                  for e in (None, ElectricField(field=jnp.zeros(3))))
+    np.testing.assert_array_equal(none.trajectories, zero.trajectories)
+
+def test_collisional_guiding_center_keeps_the_gas_maxwellian_and_relaxes_at_the_exchange_rate():
+    """The (v, xi) guiding centre in Ar gas keeps a Maxwellian at T_n (<E> = 3/2 T_n, <xi^2> = 1/3) over 50 collision
+    times with v >= 0 and |xi| <= 1 (the states used to leave both ranges), and in a Maxwell-molecule gas,
+    constant nu_mt, Ar+ relaxes as T_n + (T_0 - T_n) exp(-2 nu_s t) with nu_s = nu_mt / 4."""
+    from essos.background_species import _neutral_nu_mt, nu_s_ab
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.fields import ExternalField
+
+    field = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, 1.0]), xyz.shape))
+    m_ar, t_n, n = 39.948 * PROTON_MASS, 0.0259, 512
+    energy = jax.random.gamma(jax.random.key(3), 1.5, (n,)) * t_n * ELEMENTARY_CHARGE
+    xi0 = jax.random.uniform(jax.random.key(5), (n,), minval=-1, maxval=1)
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]),
+                            cross_sections=["Ar"])
+    nu = float(_neutral_nu_mt(m_ar, 0, np.sqrt(3 * t_n * ELEMENTARY_CHARGE / m_ar), jnp.zeros(3), gas))
+    ions = Particles(initial_xyz=jnp.zeros((n, 3)), initial_vparallel_over_v=xi0, mass=m_ar, charge=ELEMENTARY_CHARGE,
+                     energy=energy)
+    tr = Tracing(field=field, particles=ions, species=gas, model="GuidingCenterCollisions", maxtime=50 / nu,
+                 timestep=0.05 / nu, times_to_trace=11)
+    v, xi = np.asarray(tr.trajectories[:, :, 3]), np.asarray(tr.trajectories[:, :, 4])
+    assert (v >= 0).all() and (np.abs(xi) <= 1).all()
+    assert np.mean(np.asarray(tr.energy())[:, 1:]) / (1.5 * t_n * ELEMENTARY_CHARGE) == pytest.approx(1.0, abs=0.04)
+    assert np.mean(xi[:, 1:]**2) == pytest.approx(1 / 3, abs=0.03)
+    from essos.dynamics import _warn_unresolved_gc_collisions
+    with pytest.warns(UserWarning, match="above 0.03"):
+        _warn_unresolved_gc_collisions(ions, gas, 0.1 / nu)
+    with pytest.raises(ValueError, match="neutral species"):
+        Tracing(field=field, particles=ions, species=gas, model="GuidingCenterCollisionsMuFixed", maxtime=1 / nu,
+                timestep=0.05 / nu)
+
+    e_grid = np.geomspace(1e-4, 1e4, 15)
+    maxwell = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([t_n]),
+                                cross_sections=[(e_grid, 1e-18 * e_grid ** (-0.5))])
+    nu_s = float(nu_s_ab(m_ar, ELEMENTARY_CHARGE, 0, 300.0, jnp.zeros(3), maxwell))
+    hot = Particles(initial_xyz=jnp.zeros((n, 3)), initial_vparallel_over_v=xi0, mass=m_ar, charge=ELEMENTARY_CHARGE,
+                    energy=2 * energy)
+    relax = Tracing(field=field, particles=hot, species=maxwell, model="GuidingCenterCollisions", maxtime=1 / nu_s,
+                    timestep=0.0125 / nu_s, times_to_trace=5)
+    t_i = np.asarray(jnp.mean(relax.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
+    np.testing.assert_allclose((t_i - 1) / (t_i[0] - 1), np.exp(-2 * nu_s * np.asarray(relax.times)), atol=0.08)
 
 
 def test_guiding_centre_in_a_vacuum_toroidal_field_drifts_at_the_analytic_speed():

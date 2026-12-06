@@ -55,17 +55,16 @@ Stratonovich form subtracts the noise-induced drift. The tests check each of
 these against the analytic tensor and that a Maxwellian at the background
 temperature has zero flux.
 
-**Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
-
-$$
-d\mathbf v = \left(\frac{q}{m}\mathbf v\times\mathbf B - \nu_s\mathbf v + \mathbf a_{\rm noise}\right)dt
-+ \frac{1}{m}\left(\sqrt{2D_\parallel}\,P_v + \sqrt{2D_\perp}\,(I - P_v)\right)d\mathbf W,
-$$
-
-with $P_v = \mathbf v\mathbf v/v^2$, $D_\parallel = p^2\nu_\parallel/2$,
-$D_\perp = p^2\nu_D/2$ and $\mathbf a_{\rm noise}$ the noise-induced drift,
-with Diffrax's SPaRK solver. They need diffrax 0.7.1 or later, so Python 3.11
-or later.
+**Full orbits** (`FullOrbitCollisions`) advance each step by Strang splitting,
+placing a Boris push in $(\mathbf E, \mathbf B)$ between two collision
+half-steps. Each collision step rotates the velocity vector at fixed
+speed for pitch-angle scattering at rate $\nu_D - \nu_\parallel$ with mean
+cosine $\exp(-(\nu_D - \nu_\parallel)\Delta t/2)$ (Nanbu 1997) and applies an
+Ornstein-Uhlenbeck step for slowing down $\nu_s$ and speed diffusion
+$\nu_\parallel$, preserving energy to round-off in collisionless gyration and
+holding a Maxwellian at $T_b$ stationary. Neutral species (`charge_array == 0`)
+enter the same three rates through elastic momentum-transfer cross sections
+$\sigma_{\rm mt}(E_{\rm cm})$ interpolated by `solvax.cubic_spline`.
 
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices. Collisions are off outside the last closed flux surface.

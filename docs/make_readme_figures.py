@@ -204,6 +204,72 @@ def wall_tracing() -> None:
 WALL_GAP, WALL_N, WALL_SEED, WALL_ENERGY_EV, WALL_SHOW = 0.03, 64, 0, 3e3, 5
 
 
+def neutral_collisions() -> None:
+    """Neutral-gas Ramsauer-Townsend cross section and collisional drift in a Cartesian electric field."""
+    import jax
+    import numpy as np
+    from essos.background_species import BackgroundSpecies, nu_D_ab, nu_par_ab, nu_s_ab
+    from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
+    from essos.electric_field import ElectricField
+    from essos.fields import TimeDependentField
+
+    m_ar = 39.948 * PROTON_MASS
+    species = BackgroundSpecies(
+        3,
+        jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948, 39.948]),
+        jnp.array([-1.0, 1.0, 0.0]),
+        jnp.array([2e18, 2e18, 4e22]),
+        jnp.array([2.0, 0.5, 0.1]),
+        cross_sections=[None, None, "Ar"],
+    )
+    energies = jnp.geomspace(0.01, 100.0, 180)
+    speeds = jnp.sqrt(2.0 * energies * ONE_EV / ELECTRON_MASS)
+    nu_m = jax.vmap(
+        lambda v: nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 2, v, jnp.zeros(3), species)
+        + nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 2, v, jnp.zeros(3), species)
+        - nu_par_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 2, v, jnp.zeros(3), species)
+    )(speeds)
+    sigma_20 = np.asarray(nu_m / (4e22 * speeds)) * 1e20
+
+    base = BiotSavart(Coils(CreateEquallySpacedCurves(1, 1, 0.05, 0.02, n_segments=32, nfp=1, stellsym=False), [900.0]))
+    field = TimeDependentField([base], lambda t: jnp.array([1.0 + 0.2 * jnp.sin(2.0 * jnp.pi * 2e6 * t)]))
+    efield = ElectricField(potential=lambda x, ez: -ez * x[2], params=4000.0)
+    n_p = 48
+    xyz = jnp.zeros((n_p, 3))
+    v0 = jnp.sqrt(2.0 * 0.1 * ONE_EV / m_ar) * jax.random.normal(jax.random.key(3), (n_p, 3))
+    particles = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, initial_vxvyvz=v0,
+                          mass=m_ar, charge=ELEMENTARY_CHARGE)
+    coll = Tracing(field=field, electric_field=efield, particles=particles, species=species,
+                   model="FullOrbitCollisions", maxtime=4e-7, timestep=4e-9, times_to_trace=41,
+                   rtol=2e-3, atol=2e-3, progress=False)
+    free = Tracing(field=field, electric_field=efield, particles=particles,
+                   model="FullOrbit_Boris", maxtime=4e-7, timestep=2e-9, times_to_trace=41, progress=False)
+
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(7.6, 3.1))
+    ax0.loglog(np.asarray(energies), sigma_20, color="#1f5aa6", lw=1.8)
+    ax0.axvline(0.23, color="0.45", ls="--", lw=0.9, label="0.23 eV minimum")
+    ax0.set_xlabel("Electron energy [eV]", fontsize=9)
+    ax0.set_ylabel(r"$\sigma_{\mathrm{mt}}$ [$10^{-20}$ m$^2$]", fontsize=9)
+    ax0.set_title("e-Ar spline cross section", fontsize=9.5)
+    ax0.legend(frameon=False, fontsize=8)
+    ax0.grid(True, which="both", alpha=0.25)
+
+    t_us = np.asarray(coll.times) * 1e6
+    ax1.plot(t_us, np.asarray(jnp.mean(free.trajectories[:, :, 5], axis=0)) * 1e-3,
+             "--", color="#c0392b", lw=1.5, label="collisionless Boris")
+    ax1.plot(t_us, np.asarray(jnp.mean(coll.trajectories[:, :, 5], axis=0)) * 1e-3,
+             color="#1f5aa6", lw=1.8, label=r"collisional ($\mathrm{e^- + Ar^+ + Ar^0}$)")
+    ax1.set_xlabel(r"Time [$\mu$s]", fontsize=9)
+    ax1.set_ylabel(r"$\langle v_z \rangle$ [km/s]", fontsize=9)
+    ax1.set_title(r"Ar$^+$ mobility saturation in $E_z$", fontsize=9.5)
+    ax1.legend(frameon=False, fontsize=8)
+    ax1.grid(True, alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(HERE / "readme_neutral_collisions.png", dpi=95)
+    plt.close(fig)
+    print("neutral: wrote Ramsauer-Townsend and mobility figure")
+
+
 ALPHAS_TOML = """\
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
@@ -249,7 +315,8 @@ PANELS = {"command_line": command_line,
           "coils": coil_optimization,
           "fieldlines": field_line_tracing,
           "particles": particle_tracing,
-          "wall": wall_tracing}
+          "wall": wall_tracing,
+          "neutral": neutral_collisions}
 
 if __name__ == "__main__":
     import subprocess

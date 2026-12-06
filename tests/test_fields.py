@@ -324,6 +324,23 @@ def test_combined_field_refuses_fields_in_different_coordinates():
         CombinedField(CombinedField(Vmec(WOUT_FILE)), coils)
 
 
+def test_time_dependent_field_takes_a_bare_vmec_and_refuses_what_it_cannot_induce():
+    """A bare Vmec is wrapped like a bare MagneticField; VMEC coordinates carry no vector potential, so Faraday's
+    law needs inductive=False (the message says so), and a BoozerField, which has no B components, is refused."""
+    from essos.boozer import BoozerField
+    from essos.fields import TimeDependentField
+
+    vmec = Vmec(WOUT_FILE)
+    td = TimeDependentField(vmec, lambda t: jnp.array([2.0]), inductive=False)
+    x = jnp.array([0.5, 0.3, 0.2])
+    np.testing.assert_allclose(td.B_contravariant(x), 2 * vmec.B_contravariant(x), rtol=1e-14)
+    with pytest.raises(ValueError, match="inductive=False") as error:
+        TimeDependentField(vmec, lambda t: jnp.array([1.0]))
+    assert "poincare" not in str(error.value)
+    with pytest.raises(TypeError, match="BoozerField"):
+        TimeDependentField(object.__new__(BoozerField), lambda t: jnp.array([1.0]))
+
+
 
 WOUT_QA = str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
               / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")

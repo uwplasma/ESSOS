@@ -190,3 +190,144 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
                              jnp.array([1e20, 1e20]), jnp.array([5., 5.]))
     assert float(coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, jnp.zeros(3), cold)) == pytest.approx(
         23 - np.log(1e7*5**-1.5), rel=1e-12)
+
+
+def test_argon_ramsauer_townsend_minimum_and_neutral_splines():
+    """Electron-Ar momentum transfer (LXCat Hayashi database) drops below 1e-21 m^2 at the ~0.23 eV
+    Ramsauer-Townsend minimum and rises by >200x near 12 eV."""
+    from essos.background_species import d_nu_par_ab, nu_par_ab
+
+    n_ar = 1e24  # ~700 mbar at 6000 K
+    ar_only = BackgroundSpecies(
+        1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([n_ar]), jnp.array([1e-4]), cross_sections=["Ar"]
+    )
+    pt = jnp.zeros(3)
+
+    def sigma_eff(energy_ev):
+        v = np.sqrt(2.0 * energy_ev * ELEMENTARY_CHARGE / ELECTRON_MASS)
+        nu_m = float(nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, pt, ar_only)
+                     + nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, pt, ar_only)
+                     - nu_par_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, pt, ar_only))
+        m_ar = 39.948 * PROTON_MASS
+        return nu_m * (ELECTRON_MASS + m_ar) / (m_ar * n_ar * v)
+
+    s_low, s_rt, s_peak = sigma_eff(0.01), sigma_eff(0.23), sigma_eff(12.0)
+    assert s_rt == pytest.approx(0.0791e-20, rel=2e-2)
+    assert s_rt < 0.03 * s_low and s_rt < 0.005 * s_peak
+
+    # Built-in H, H2, He, scalar hard-sphere, and custom Maxwell-molecule power-law spline (sigma ~ E^-1/2).
+    for gas in ("H", "H2", "He"):
+        sp = BackgroundSpecies(1, jnp.array([4.0]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([0.1]), cross_sections=[gas])
+        assert float(nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 5e5, pt, sp)) > 0.0
+
+    e_grid = np.geomspace(0.01, 1e4, 17)
+    sigma_0 = 4.0e-19
+    maxwell_mol = BackgroundSpecies(
+        1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e23]), jnp.array([0.5]),
+        cross_sections=[(e_grid, sigma_0 * (e_grid / 1.0) ** (-0.5))],
+    )
+    rates = [
+        float(nu_D_ab(40.0 * PROTON_MASS, ELEMENTARY_CHARGE, 0, v, pt, maxwell_mol)
+              + nu_s_ab(40.0 * PROTON_MASS, ELEMENTARY_CHARGE, 0, v, pt, maxwell_mol)
+              - nu_par_ab(40.0 * PROTON_MASS, ELEMENTARY_CHARGE, 0, v, pt, maxwell_mol))
+        for v in (5e2, 2e3, 1e4, 5e4)
+    ]
+    # Polarization / Maxwell-molecule collision rate n * sigma(E) * v_rel is strictly speed-independent.
+    np.testing.assert_allclose(rates, rates[0], rtol=1e-12)
+
+    # Validation of invalid cross-section inputs.
+    with pytest.raises(ValueError, match="Unknown neutral gas"):
+        BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]), cross_sections=["Xe"])
+    with pytest.raises(ValueError, match="length"):
+        BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]), cross_sections=["Ar", "H"])
+    assert float(d_nu_par_ab(40.0 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 2e3, pt, maxwell_mol)) < 0.0
+
+
+def test_neutral_einstein_detailed_balance_and_mixed_plasma_vmap():
+    """Neutral Fokker-Planck moments satisfy Einstein detailed balance nu_par / nu_s = 2 T_n / (m_a v^2),
+    exact autodiff speed derivatives, traced species_b vmap, and leave charged-pair lnLambda untouched."""
+    from essos.background_species import d_nu_par_ab, nu_par_ab
+
+    m_ar = 39.948 * PROTON_MASS
+    mixed = BackgroundSpecies(
+        3,
+        jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948, 39.948]),
+        jnp.array([-1.0, 1.0, 0.0]),
+        jnp.array([1e21, 1e21, 5e23]),
+        jnp.array([1.5, 1.0, 0.4]),
+        cross_sections=[None, None, "Ar"],
+    )
+    charged_only = BackgroundSpecies(
+        2,
+        jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948]),
+        jnp.array([-1.0, 1.0]),
+        jnp.array([1e21, 1e21]),
+        jnp.array([1.5, 1.0]),
+    )
+    pt = jnp.zeros(3)
+    for ma, qa, speeds in ((ELECTRON_MASS, -ELEMENTARY_CHARGE, (2e5, 8e5, 2e6)), (m_ar, ELEMENTARY_CHARGE, (1e3, 4e3, 1.5e4))):
+        for v in speeds:
+            nu_d = float(nu_D_ab(ma, qa, 2, v, pt, mixed))
+            nu_s = float(nu_s_ab(ma, qa, 2, v, pt, mixed))
+            nu_p = float(nu_par_ab(ma, qa, 2, v, pt, mixed))
+            # Einstein detailed balance: D_vv / (m_a v nu_s) = k_B T_n / m_a => nu_par / nu_s = 2 T_n / (m_a v^2).
+            assert nu_p / nu_s == pytest.approx(2.0 * 0.4 * ELEMENTARY_CHARGE / (ma * v**2), rel=1e-13)
+            # Cold pitch-scattering excess (nu_D - nu_par) / nu_s = m_n / m_a (isotropic thermal bath at v -> 0).
+            assert (nu_d - nu_p) / nu_s == pytest.approx(m_ar / ma, rel=1e-12)
+            # Speed derivatives match jax.grad and central differences.
+            assert float(d_nu_D_ab(ma, qa, 2, v, pt, mixed)) == pytest.approx(
+                float(jax.grad(lambda u: nu_D_ab(ma, qa, 2, u, pt, mixed))(v)), rel=1e-10
+            )
+            assert float(d_nu_par_ab(ma, qa, 2, v, pt, mixed)) == pytest.approx(
+                float(jax.grad(lambda u: nu_par_ab(ma, qa, 2, u, pt, mixed))(v)), rel=1e-10
+            )
+        # Traced species_b vmap sums charged + neutral contributions cleanly; charged rates match charged_only.
+        v0 = speeds[1]
+        vmapped = jax.jit(lambda u: jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(
+            ma, qa, mixed.species_indeces, u, pt, mixed
+        ))(v0)
+        assert vmapped.shape == (3,) and bool(jnp.all(vmapped > 0))
+        for b in (0, 1):
+            assert float(vmapped[b]) == pytest.approx(float(nu_D_ab(ma, qa, b, v0, pt, charged_only)), rel=1e-12)
+            # Autodiff wrt speed through charged species in a mixed plasma must stay finite (alpha == 0 branch)
+            assert np.isfinite(float(jax.grad(lambda u: nu_D_ab(ma, qa, b, u, pt, mixed))(v0)))
+    # Alpha particles (Z=2) in He scatter via Z-scaled polarization rather than singly-charged He+-He charge exchange
+    he = BackgroundSpecies(1, jnp.array([4.0026]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["He"])
+    nu_he2 = float(nu_s_ab(4.0026 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    nu_li2 = float(nu_s_ab(7.016 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    nu_li1 = float(nu_s_ab(7.016 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    assert nu_li2 == pytest.approx(2.0 * nu_li1, rel=1e-12) and nu_he2 != pytest.approx(
+        float(nu_s_ab(4.0026 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he)), rel=0.1)
+
+
+def test_ion_neutral_cross_sections_follow_phelps():
+    """Phelps (1991) J. Phys. Chem. Ref. Data 20, 557, Table 7: Ar+-Ar Q_m at lab energies 1, 10, 100 eV;
+    Phelps (1992) J. Phys. Chem. Ref. Data 21, 883, Table 1: H+-Ar Q_m at 0.1 and 1 eV, where the Langevin
+    cross section is 11% and 15% above it."""
+    from essos.background_species import _neutral_nu_mt
+    ar = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1.0]), jnp.array([1e-8]), cross_sections=["Ar"])
+    # Ar+: the table itself, to its spline error; H+: the Langevin cross section, 11% and 15% above Phelps.
+    for ma, energies, reference in ((39.948, (1.0, 10.0, 100.0), (113e-20, 94.2e-20, 75e-20)),
+                                    (1.00728, (0.1, 1.0), (1.11 * 69e-20, 1.15 * 21e-20))):
+        for e_lab, q_m in zip(energies, reference):
+            g = np.sqrt(2 * e_lab * ELEMENTARY_CHARGE / (ma * PROTON_MASS))  # relative speed, Ar at rest
+            sigma = float(_neutral_nu_mt(ma * PROTON_MASS, 0, g, jnp.zeros(3), ar)) / g
+            assert sigma == pytest.approx(q_m, rel=0.02)
+    with pytest.raises(ValueError, match="needs cross_sections"):
+        BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]))
+
+
+@pytest.mark.parametrize("ma", [39.948 * PROTON_MASS, ELECTRON_MASS, 63.5 * PROTON_MASS])
+def test_neutral_operator_has_a_maxwellian_null_space_at_the_gas_temperature(ma):
+    """For Ar+, electrons and Cu+ in Ar, the Fokker-Planck flux -nu_s v f + D grad f of the full-orbit SDE
+    vanishes on a Maxwellian at T_n, so collisions with the gas relax any distribution to T_n."""
+    from essos.dynamics import LorentzCollisionsDiffusion
+    T_n = 0.05
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([2e22]), jnp.array([T_n]), cross_sections=["Ar"])
+    particles = type("P", (), {"mass": ma, "charge": ELEMENTARY_CHARGE})()
+    for speed in np.sqrt(T_n * ELEMENTARY_CHARGE / ma) * np.array([0.3, 1.0, 3.0]):
+        v = jnp.array([0.6, -0.48, 0.64]) * speed
+        sigma = LorentzCollisionsDiffusion(0.0, jnp.concatenate([jnp.zeros(3), v]), (None, particles, gas))[3:, 3:]
+        nu_s = float(nu_s_ab(ma, ELEMENTARY_CHARGE, 0, speed, jnp.zeros(3), gas))
+        flux = -nu_s * v + 0.5 * sigma @ sigma.T @ (ma * v / (T_n * ELEMENTARY_CHARGE))
+        assert float(jnp.linalg.norm(flux)) < 1e-10 * nu_s * speed
