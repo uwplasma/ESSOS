@@ -296,6 +296,30 @@ def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     np.testing.assert_allclose(p_zeta - p_zeta[:, :1], 0.0, atol=1e-7 * np.abs(p_zeta).max())
 
 
+@pytest.mark.parametrize("method", ["adaptive", "adaptive8"])
+def test_embedded_step_reuses_the_last_stage_of_the_previous_step(method):
+    """Both pairs are FSAL: the last stage is rhs(y1), the first stage of the next step. Handing it back as k1 skips one of
+    the 7 (Dopri5) or 14 (Dopri8) evaluations of a step and changes nothing else."""
+    from essos.boozer import _embedded_step
+
+    calls = []
+
+    def rhs(y):
+        calls.append(1)
+        return jnp.array([y[1], -y[0] - 0.1 * y[1] ** 3])
+
+    y, scale = jnp.array([1.0, 0.3]), jnp.full(2, 1e-8)
+    y1, norm, k_last = _embedded_step(rhs, y, 0.05, scale, method)
+    stages = len(calls)
+    calls.clear()
+    first = rhs(y)
+    z1, znorm, z_last = _embedded_step(rhs, y, 0.05, scale, method, first)
+    assert stages == {"adaptive": 7, "adaptive8": 14}[method] and len(calls) == stages  # the given k1 and stages - 1
+    for a, b in zip((z1, znorm, z_last), (y1, norm, k_last)):
+        np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(k_last, rhs(y1), rtol=0, atol=1e-15)
+
+
 @pytest.mark.parametrize("method", ["dopri8", "dopri5"])
 def test_tableau_matches_diffrax_and_preserves_derivatives(method):
     from diffrax import Dopri5, Dopri8, ODETerm
