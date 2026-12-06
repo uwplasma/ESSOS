@@ -680,17 +680,44 @@ def test_step_at_dtmin_is_kept_although_t0_plus_dtmin_minus_t0_exceeds_dtmin():
 
 def test_step_at_dtmin_is_kept_with_the_two_tuple_state_of_diffrax_0_7_0(monkeypatch):
     """The parent controller of diffrax 0.7.0 returns a two-tuple state and rejects the step at dtmin."""
-    from diffrax import PIDController
+    from diffrax import RESULTS, PIDController
     from essos.dynamics import _EventSteps
 
     dtmin = 1e-8
     t0 = next(t for t in np.linspace(1e-6, 1e-4, 4001) if (t + dtmin) - t > dtmin)
     t1 = t0 + dtmin  # t1 - t0 exceeds dtmin by the rounding of t0
     monkeypatch.setattr(PIDController, "adapt_step_size",
-                        lambda self, t0, t1, *a: (jnp.array(False), t0, t1, False, (1.0, 1.0), None))
+                        lambda self, t0, t1, *a: (jnp.array(False), t0, t1, False, (1.0, 1.0), RESULTS.successful))
     controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True)
     keep, t0_next, t1_next, *_ = controller.adapt_step_size(t0, t1, jnp.ones(3), jnp.ones(3), None, None, 5, (1.0, 1.0))
     assert keep and t0_next == t1 and t1_next == pytest.approx(t1 + (t1 - t0))
+
+def test_orbit_that_closes_on_a_singularity_stops_the_batch_early():
+    """dx/dt = x^2 blows up at t = 1/x0 (x = x0 / (1 - x0 t)), the finite-time singularity a guiding center meets at a
+    coil filament. The step size shrinks with the distance to it until time cannot resolve the step. That orbit used
+    to reject steps until max_steps and hold every particle of the batch; now it fails within a few hundred steps and
+    the others of the batch are untouched."""
+    import diffrax
+    from essos.dynamics import _EventSteps
+
+    def solve(x0, singular):
+        rhs = lambda t, y, args: jnp.where(singular, y**2, -y)
+        return diffrax.diffeqsolve(
+            diffrax.ODETerm(rhs), diffrax.Dopri8(), 0.0, 2.0, 1e-3, x0,
+            stepsize_controller=_EventSteps(rtol=1e-8, atol=1e-8, pcoeff=0.4, icoeff=0.3, dcoeff=0),
+            max_steps=100_000, throw=False, saveat=diffrax.SaveAt(t1=True))
+
+    x0 = jnp.linspace(0.5, 1.5, 8)
+    healthy = jax.vmap(solve)(x0, jnp.zeros(8, bool))
+    mixed = jax.vmap(solve)(jnp.append(x0, 1.0), jnp.append(jnp.zeros(8, bool), True))
+    steps = mixed.stats["num_steps"]
+    ok, stalled = mixed.result == diffrax.RESULTS.successful, mixed.result == diffrax.RESULTS.dt_min_reached
+    assert ok[:8].all() and stalled[8]
+    assert int(steps.max()) < 1000
+    assert float(mixed.ts[8][0]) == pytest.approx(1.0, abs=1e-9)  # the blow-up time 1 / x0
+    np.testing.assert_array_equal(mixed.ys[:8], healthy.ys)
+    np.testing.assert_allclose(healthy.ys[:, 0], x0 * np.exp(-2.0), rtol=1e-6)
+
 
 def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature():
     """Without the noise-induced drift sigma_ik d_j sigma_jk / 2 a thermal
