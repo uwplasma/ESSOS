@@ -94,7 +94,7 @@ def _edited_desc(tmp_path, edit):
     """A copy of the DESC file with ``edit(h5py.File)`` applied."""
     import shutil
 
-    import h5py
+    h5py = pytest.importorskip("h5py")  # optional: the essos[m3dc1] extra
     path = tmp_path / "desc.h5"
     shutil.copy(DESC, path)
     with h5py.File(path, "r+") as f:
@@ -121,7 +121,7 @@ def test_desc_rejects_unreadable_files(tmp_path, edit, message):
 def test_desc_family_and_current_profile(tmp_path):
     """The last member of an EquilibriaFamily is read, with a PowerSeriesProfile current in place of the iota:
     I = 0 changes |B| of the QA by under 10% (its iota, set by the current, is not the file's)."""
-    import h5py
+    h5py = pytest.importorskip("h5py")
 
     def current(f):
         _replace(f, "_iota", b"None")
