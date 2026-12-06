@@ -1015,7 +1015,7 @@ class Tracing():
             raise ValueError("particle_batch_size must be a positive integer or None")
         self.particle_batch_size = None if particle_batch_size is None else int(particle_batch_size)
         # Diffrax's meter is an unordered callback, which the vmapped while loop of
-        # the VMEC segment path rejects; that path reports progress by batches only.
+        # the VMEC segment path rejects. The VMEC segment and Boris paths report batch progress.
         self.progress_meter = (TqdmProgressMeter() if self.progress and self.particle_batch_size is None
                                and not self._vmec_default else NoProgressMeter())
         # Diffrax solver to use for the adaptive integrators. If left as None,
@@ -1262,6 +1262,12 @@ class Tracing():
             place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)), PartitionSpec("dev"))
         else:
             place = self.devices[0]
+        report = self.progress and not traced
+        if report:
+            device = self.devices[0]
+            print(f"Tracing {n} particles with {self.model} on {count} {device.device_kind} device(s), "
+                  f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
+                  flush=True)
         solve = _batch_solver(self, place)
 
         def run(y0, keys):
@@ -1270,6 +1276,9 @@ class Tracing():
 
         if batch == n:
             result = run(y0, keys)
+            if report:
+                jax.block_until_ready(result)
+                print(f"{self.model}: traced {n}/{n} particles.", flush=True)
             # Sharded results meet the field's leaves afterwards; leaves committed to one device (a VMEX solve's)
             # cannot be combined with them, so gather on the first device, as for a single device.
             return tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result) if count > 1 else result
@@ -1278,12 +1287,14 @@ class Tracing():
         # on the host, so the result combines with arrays on any device.
         from tqdm.auto import tqdm
         results = []
-        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not self.progress) as bar:
+        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report) as bar:
             for start in range(0, n, batch):
                 index = np.minimum(np.arange(start, start + batch), n - 1)
                 done = min(batch, n - start)
                 result = run(y0[index], None if keys is None else keys[index])
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
+                if report and start == 0:
+                    print(f"{self.model}: first batch finished ({done}/{n} particles).", flush=True)
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 

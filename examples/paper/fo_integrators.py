@@ -25,7 +25,7 @@ nparticles = 1
 mass=PROTON_MASS
 energy=5000*ONE_EV
 cyclotron_frequency = ELEMENTARY_CHARGE*0.3/mass
-print("cyclotron period:", 1/cyclotron_frequency)
+print("cyclotron period:", 1/cyclotron_frequency, flush=True)
 
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
@@ -44,6 +44,7 @@ for method_name, solver_class in adaptive_solvers:
     energies = []
     tracing_times = []
     for trace_tolerance in [1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15]:
+        print(f"Starting {method_name} trace at tolerance {trace_tolerance:.0e}.", flush=True)
         time0 = time()
         tracing = Tracing(field=field, model='FullOrbit', particles=particles,
                           maxtime=tmax, timestep=1e-9,
@@ -52,7 +53,7 @@ for method_name, solver_class in adaptive_solvers:
         block_until_ready(tracing.trajectories)
         tracing_times += [time() - time0]
 
-        print(f"Tracing with adaptive {method_name} and tolerance {trace_tolerance:.0e} took {tracing_times[-1]:.2f} seconds")
+        print(f"Tracing with adaptive {method_name} and tolerance {trace_tolerance:.0e} took {tracing_times[-1]:.2f} seconds", flush=True)
 
         energies += [jnp.mean(jnp.abs(tracing.energy()-particles.energy)/particles.energy)]
     ax.plot(tracing_times, energies, label=f'{method_name} adapt', marker='o', markersize=3, linestyle='-')
@@ -64,13 +65,14 @@ energies = []
 tracing_times = []
 for n_points_in_gyration in [10, 20, 50, 75, 100, 150, 200]:
     dt = 1/(n_points_in_gyration*cyclotron_frequency)
+    print(f"Starting Boris trace with {n_points_in_gyration} steps per gyroperiod.", flush=True)
     time0 = time()
     tracing = Tracing(field=field, model='FullOrbit_Boris', particles=particles,
                       maxtime=tmax, timestep=dt)
     block_until_ready(tracing.trajectories)
     tracing_times += [time() - time0]
 
-    print(f"Tracing with Boris and step {dt:.2e} took {tracing_times[-1]:.2f} seconds")
+    print(f"Tracing with Boris and step {dt:.2e} took {tracing_times[-1]:.2f} seconds", flush=True)
 
     energies += [jnp.mean(jnp.abs(tracing.energy()-particles.energy)/particles.energy)]
 ax.plot(tracing_times, energies, label='Boris', marker='o', markersize=4, linestyle='-')
