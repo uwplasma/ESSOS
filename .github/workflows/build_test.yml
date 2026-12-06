@@ -138,3 +138,40 @@ jobs:
         restore-keys: xla-${{ runner.os }}-py3.10-jax0.6.2-
     - name: Run tests
       run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
+
+  # Nightly and manual runs only, so no pull-request code reaches the GPU machine: the whole suite on Linux x86
+  # (the other full runs are on macOS arm64) and the GPU-marked tests on the office CUDA runner.
+  linux-gpu:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: "Linux x86, Python 3.12", runner: '"ubuntu-latest"', jax: "jax", tests: ""}
+        - {name: "CUDA GPU", runner: '["self-hosted","Linux","uwplasma-gpu"]', jax: "jax[cuda12]", tests: "-m gpu"}
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    name: ${{ matrix.name }}
+    timeout-minutes: 90
+    env:
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    - name: Install ESSOS and test tools
+      run: |
+        uv venv "$RUNNER_TEMP/venv"
+        echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        uv pip install --python "$RUNNER_TEMP/venv/bin/python" ".[booz,efield,multiobjective]" pytest pytest-xdist '${{ matrix.jax }}'
+    - name: Require the GPU backend
+      if: matrix.tests == '-m gpu'
+      run: python -c "import jax; assert jax.default_backend() == 'gpu', jax.devices()"
+    - name: Run tests
+      run: pytest -n 3 ${{ matrix.tests }}
+    - name: Remove the virtual environment
+      if: always()
+      run: rm -rf "$RUNNER_TEMP/venv"
