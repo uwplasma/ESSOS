@@ -3,14 +3,15 @@
 Each panel is the shortest useful form of one workflow, and the README quotes
 these same calls, so the pictures and the snippets cannot drift apart.
 
-    python docs/make_readme_figures.py            # every panel
-    python docs/make_readme_figures.py fieldlines # just one
+    python docs/make_readme_figures.py                        # every panel
+    README_PANEL=fieldlines python docs/make_readme_figures.py   # just one
 
 """
 
 import os
+import subprocess
+import sys
 from pathlib import Path
-
 
 import jax.numpy as jnp
 import matplotlib
@@ -27,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 INPUTS = HERE.parent / "examples" / "input_files"
 COILS_JSON = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 DPI = 110
+PANEL = os.environ.get("README_PANEL")  # one of PANELS, or None for every panel, each in its own process
 
 
 def coil_optimization() -> None:
@@ -251,15 +253,11 @@ PANELS = {"command_line": command_line,
           "particles": particle_tracing,
           "wall": wall_tracing}
 
-if __name__ == "__main__":
-    import subprocess
-    import sys
-
-    if len(sys.argv) > 1:
-        # One panel per process: ESSOS caches jitted field kernels on the Coils
-        # pytree, and two tracings of different models in one process trip the
-        # cache's metadata equality check.
-        PANELS[sys.argv[1]]()
-    else:
-        for name in PANELS:
-            subprocess.run([sys.executable, __file__, name], check=True)
+if PANEL:
+    # One panel per process: ESSOS caches jitted field kernels on the Coils
+    # pytree, and two tracings of different models in one process trip the
+    # cache's metadata equality check.
+    PANELS[PANEL]()
+else:
+    for name in PANELS:
+        subprocess.run([sys.executable, __file__], check=True, env=dict(os.environ, README_PANEL=name))

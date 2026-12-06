@@ -358,10 +358,6 @@ def test_composite_loss_value_and_grad():
     assert jnp.allclose(grad, jnp.concatenate([2 * a * b + jnp.cos(a), a**2])) and jnp.allclose(grad, loss.grad(dofs))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @jax.tree_util.register_dataclass
 @dataclasses.dataclass
 class _Quadrature:
