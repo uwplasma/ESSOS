@@ -1,3 +1,4 @@
+"""Compare adaptive guiding-center integrators by energy error against run time and tolerance and plot them."""
 import os
 import gc
 from time import time

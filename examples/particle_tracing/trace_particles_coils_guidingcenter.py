@@ -1,3 +1,4 @@
+"""Trace guiding-center alphas in the Landreman-Paul QA coil field and plot trajectories, energy error and v_parallel."""
 import os
 from time import time
 import jax

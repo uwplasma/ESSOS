@@ -1,3 +1,4 @@
+"""Optimize coils to reduce guiding-center particle radial drift and plot traced orbits before and after."""
 
 import os
 from time import time

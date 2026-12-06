@@ -313,11 +313,28 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
                                 "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
     coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
     history = again.pop("history")
-    assert history.shape == (again["iterations"] + 1, 5) and set(again) == set(summary)
+    assert history.shape == (again["iterations"] + 1, 9) and set(again) == set(summary)
     assert again["loss_final"] == summary["loss_final"] and again["inputs"] == summary["inputs"]
     assert again["inputs"]["max_curvature_per_m"] == pytest.approx(5 / float(Vmec(str(WOUT)).rmnc[-1, 0]))
     assert len(coils.gamma) == 4 and again["on_axis_B_T"] == summary["on_axis_B_T"]
     assert optimize_coils_for_wout(str(WOUT), **keys)[1]["loss_final"] == again["loss_final"]
+
+
+def test_the_force_arclength_and_net_load_penalties_enter_the_objective_and_the_summary(capsys):
+    """Each optional penalty is a finite, positive term of the objective, the summary reports the loads, and
+    print_coil_summary writes one line per figure of merit."""
+    from essos.objective_functions import optimize_coils_for_wout, print_coil_summary
+
+    _, summary = optimize_coils_for_wout(
+        str(WOUT), coils_per_half_period=1, order=1, segments=12, max_evaluations=2, arclength_weight=1.0,
+        force_weight=1.0, net_force_weight=1.0, net_torque_weight=1.0, max_force_per_m=1e3, max_net_force_N=1e3,
+        max_net_torque_N_m=1e3)
+    terms = summary["loss_terms_final"]
+    assert all(np.isfinite(terms[k]) and terms[k] > 0 for k in ("arclength variation", "force", "net force", "net torque"))
+    assert summary["loss_final"] <= summary["loss_initial"] and summary["inputs"]["max_net_force_N"] == 1e3
+    assert summary["max_forces_per_m"][0] > 0 and summary["net_forces_N"][0] > 0 and summary["net_torques_N_m"][0] > 0
+    print_coil_summary(summary)
+    assert len(capsys.readouterr().out.splitlines()) == 7
 
 
 def test_python_310_reads_toml_with_tomli(monkeypatch):

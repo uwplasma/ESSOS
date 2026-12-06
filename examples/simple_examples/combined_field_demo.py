@@ -1,3 +1,4 @@
+"""Check that CombinedField reproduces the Biot-Savart field of one coil set, and its sum for two fields."""
 import jax.numpy as jnp
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import CombinedField, BiotSavart
