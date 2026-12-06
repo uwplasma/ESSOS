@@ -67,7 +67,9 @@ def test_pytree_grad_and_tracing(field):
     f = InterpolatedField(field, nr=24, nz=24, nphi=48, stellsym=True, **BOX)
     leaves, tree = jax.tree_util.tree_flatten(f)
     point = jnp.array([1.7, 0.1, 0.05])
-    assert jax.jit(lambda g: g.AbsB(point))(jax.tree_util.tree_unflatten(tree, leaves)) == f.AbsB(point)
+    # rtol, not ==: two compilations of the same sum may round differently (1 ulp on GPU with JAX 0.8.2)
+    np.testing.assert_allclose(jax.jit(lambda g: g.AbsB(point))(jax.tree_util.tree_unflatten(tree, leaves)), f.AbsB(point),
+                               rtol=1e-15)
     assert jnp.all(jnp.isfinite(jax.grad(lambda g: g.AbsB(point))(f).table))
     # births committed to one device while the orbits are split over several
     births = jax.device_put(jnp.array([[1.75, 0.0, 0.0], [1.8, 0.0, 0.0]]), jax.devices()[0])
