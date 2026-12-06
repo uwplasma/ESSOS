@@ -207,6 +207,7 @@ WALL_GAP, WALL_N, WALL_SEED, WALL_ENERGY_EV, WALL_SHOW = 0.03, 64, 0, 3e3, 5
 ALPHAS_TOML = """\
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default with a wout; this one is of ARIES-CS size already
 
 [trace]
 s = 0.25          # start surface: normalized toroidal flux, 0 the axis, 1 the boundary

@@ -23,12 +23,12 @@ with the same meaning and default; a list, ``s = [0.3, 0.6]``, gives particle ``
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
 
-``scale_to_aries_cs = true`` in ``[field]`` first scales the equilibrium to ARIES-CS size, as ``vmex --scale`` and
+``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils, and every example states it. The wout is first scaled to ARIES-CS size, as ``vmex --scale`` and
 ``vmex --trace`` do by default, so that the loss fraction is that of a reactor: the volume-rms ``|B|`` of the wout
 (its ``volavgB``) becomes 5.8646 T and its minor radius ``Aminor_p`` 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
-the rotational transform and beta do not change. It needs ``wout`` and no ``coils``, whose size is their own: with
-coils only the case is rejected. With ``[optimize]`` the coils are optimized for the scaled boundary and their
+the rotational transform and beta do not change. Coils have a size of their own: with ``coils`` the default is false, and an explicit ``true`` is rejected.
+``scale_to_aries_cs = false`` keeps the wout as it is. With ``[optimize]`` the coils are optimized for the scaled boundary and their
 currents give its on-axis field; an ``electric_field`` file keeps its units, ``Er`` in V/m of the scaled device. The
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
 like the reactor-scale files of the examples, has factors of 1. This is the definition of VMEX, which fixes the minor
@@ -135,14 +135,14 @@ Reference
 
 ``[field]``
 
-=================  =======  ====  ================================================================================================
-key                default  unit  meaning
-=================  =======  ====  ================================================================================================
-wout               none           VMEC wout file; orbits leaving its boundary are lost
-coils              none           coils saved by Coils.to_json, traced in instead of the wout field
-electric_field     none     V/m   HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils
-scale_to_aries_cs  false          scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; needs wout, no coils
-=================  =======  ====  ================================================================================================
+=================  ======================  ====  =======================================================================================================
+key                default                 unit  meaning
+=================  ======================  ====  =======================================================================================================
+wout               none                          VMEC wout file; orbits leaving its boundary are lost
+coils              none                          coils saved by Coils.to_json, traced in instead of the wout field
+electric_field     none                    V/m   HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils
+scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; true with coils is an error
+=================  ======================  ====  =======================================================================================================
 
 ``[optimize]``
 
