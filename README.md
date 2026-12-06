@@ -163,7 +163,9 @@ perturbations, and multi-objective (Pareto) search; see
 
 `Tracing` integrates guiding centres (`GuidingCenterAdaptative`), full orbits
 (`FullOrbit`, `FullOrbit_Boris`) and field lines (`FieldLineAdaptative`,
-`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field, with Diffrax.
+`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field. Adaptive deterministic models run in a pool of
+slots, each orbit taking its own DOPRI8(7) steps; under `jax.grad`, for collisions and with a chosen `solver`
+they use Diffrax.
 Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).

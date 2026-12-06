@@ -23,7 +23,7 @@ import diffrax
 import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
-from essos import tasks
+from essos import pool, tasks
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -764,6 +764,9 @@ _SDE_MODELS = {
                                             GuidingCenterCollisionsDiffusionMu, diffrax.SPaRK, 5),
     'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
+# Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
+_POOL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FieldLineAdaptative', 'FieldLineArclength',
+                'FieldLineToroidal')
 _ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FullOrbitCollisions',
                     'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal')
 
@@ -804,6 +807,12 @@ def _place_on_devices(x, target):
 
 def _never(t, y, args, **kwargs):
     return False
+
+
+def _margin(criterion, t, y, args):
+    """The value of a stopping criterion as a real number whose sign change is the event: a bool is -1 if True."""
+    v = jnp.asarray(criterion(t, y, args))
+    return jnp.where(v, -1.0, 1.0) if v.dtype == jnp.bool_ else jnp.where(jnp.isfinite(v), v, -1.0)
 
 
 def _vmec_edge(t, y, args, **kwargs):
@@ -872,11 +881,13 @@ class _Static:
 
 
 @lru_cache(maxsize=16)
-def _compiled_solver(static, place):
-    """``jit(vmap(trajectory))`` of every Tracing that has the static part ``static`` and these devices."""
+def _compiled_solver(static, place, pooled):
+    """``jit(vmap(trajectory))`` (``pooled``: the slot pool) of every Tracing with the static part ``static`` and these devices."""
     def solve(y0, keys, arrays):
         tracing = object.__new__(Tracing)
         tracing.__dict__.update(_unwrap(eqx.combine(arrays, static.tree)))
+        if pooled:
+            return tracing._pool_solve(y0, place.mesh if isinstance(place, NamedSharding) else None)
         return vmap(tracing._trajectory_function())(y0, keys)
     if isinstance(place, NamedSharding):
         every = NamedSharding(place.mesh, PartitionSpec())
@@ -894,7 +905,7 @@ def _unwrap(tree):
                               is_leaf=lambda x: isinstance(x, _ParticlesNode))
 
 
-def _batch_solver(tracing, place):
+def _batch_solver(tracing, place, pooled=False):
     """``solve(y0, keys)`` of ``tracing``, compiled once for all Tracings that differ only in array values.
 
     Arrays (fields' coefficients, particles, tolerances held as arrays) are arguments of the compiled function;
@@ -903,7 +914,7 @@ def _batch_solver(tracing, place):
     and a ``Vmec`` mutated in place keeps the compilation made with its earlier values: build a new one instead.
     """
     arrays, static = eqx.partition(_wrap(dict(vars(tracing))), lambda x: isinstance(x, (jax.Array, np.ndarray)))
-    solver = _compiled_solver(_Static(static), place)
+    solver = _compiled_solver(_Static(static), place, pooled)
     if isinstance(place, NamedSharding):  # replicated over the devices that share the particles
         arrays = tree_util.tree_map(lambda x: _place_on_devices(x, NamedSharding(place.mesh, PartitionSpec())), arrays)
     return lambda y0, keys: solver(y0, keys, arrays)
@@ -927,6 +938,11 @@ class Tracing():
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
+
+    The adaptive deterministic models (``GuidingCenterAdaptative``, ``FullOrbitAdaptative`` and the adaptive field
+    lines) are traced by a pool of slots (``essos.pool``): every orbit takes its own steps, so a slow orbit does not hold
+    the batch, with one pool per device. Under a JAX transformation, with a ``solver`` or for the other models the
+    orbits are batched with Diffrax instead, which differentiates; ``particle_batch_size`` applies to those.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
@@ -1252,17 +1268,20 @@ class Tracing():
 
     def _trace_on(self, y0, keys, traced):
         n = len(y0)
-        batch = n if self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
+        pooled = self.model in _POOL_MODELS and self.solver is None and not self._axis_regular and not traced
+        batch = n if pooled or self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
         # Sharding pays off for plain traces. A differentiated trace stays on one device: XLA 0.6 aborts compiling
         # a gradient through a while loop sharded over several CPU devices.
         count = 1 if traced else min(len(self.devices), batch)
-        count = -(-batch // -(-batch // count))  # as many devices as the per-device share needs: 37 on 36 -> 19 x 2
-        batch = -(-batch // count) * count  # padded below so every device traces equally many particles
-        if count > 1:
-            place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)), PartitionSpec("dev"))
+        if not pooled:
+            count = -(-batch // -(-batch // count))  # as many devices as the per-device share needs: 37 on 36 -> 19 x 2
+            batch = -(-batch // count) * count  # padded below so every device traces equally many particles
+        if count > 1:  # the pool shards its particles itself, each device running its own pool
+            place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)),
+                                  PartitionSpec() if pooled else PartitionSpec("dev"))
         else:
             place = self.devices[0]
-        solve = _batch_solver(self, place)
+        solve = _batch_solver(self, place, pooled)
 
         def run(y0, keys):
             with jax.default_device(self.devices[0]):
@@ -1286,6 +1305,16 @@ class Tracing():
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
+
+    def _pool_solve(self, y0, mesh):
+        """The results of ``_trajectory_function`` for all of ``y0``, from the slot pool (essos.pool)."""
+        criteria, treedef = tree_util.tree_flatten(self.condition)
+        rtol, atol = self._adaptive_tolerances()
+        ys, t_end, y_end, hit, failed = pool.trace(
+            lambda t, y: self.ODE_term.vector_field(t, y, self.args), y0, self.times, self.timestep, rtol, atol,
+            lambda t, y: jnp.stack([_margin(c, t, y, self.args) for c in criteria]), self.max_steps, mesh)
+        events = treedef.unflatten([hit[:, i] for i in range(len(criteria))])
+        return ys, events, t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
     def _adaptive_tolerances(self, flag=False):
         """Use a fixed one-radian scale for periodic angles, independent of winding.
