@@ -1964,3 +1964,47 @@ def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_la
         np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
     energies = np.asarray(tracing.energy())
     np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
+
+
+@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (5, 1.37e-17), (10, 1.136e-16),
+                                           (20, 4.330e-16), (50, 8.649e-16), (100, 8.45e-16)])
+def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
+    """Bosch & Hale (1992) values in cm^3/s; 5 and 100 keV to the three digits of Heltemes, Moses & Santarius,
+    UWFDM-1268 (2005), Table 6."""
+    from essos.dynamics import dt_reactivity
+    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=4e-3)
+
+
+def test_volume_births_follow_the_fusion_source():
+    """The radial marginal is n^2 <sigma v>(T) dV/ds with dV/ds from the wout (KS, 1% critical value)."""
+    from netCDF4 import Dataset
+    from essos.dynamics import dt_reactivity, sample_births
+    wout = Path(__file__).parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec, n = Vmec(str(wout)), 400
+    births = np.asarray(sample_births(vmec, n, jax.random.key(0)))
+    with Dataset(wout) as d:
+        vp, ns = d["vp"][1:].data, int(d["ns"][:])
+    s = np.linspace(0, 1, 2001)
+    p = (1 - s**5) ** 2 * np.asarray(dt_reactivity(11.5 * (1 - s))) * np.interp(s, (np.arange(1, ns) - 0.5) / (ns - 1), vp)
+    cdf = np.concatenate([[0], np.cumsum(p[1:] + p[:-1])])
+    model = np.interp(np.sort(births[:, 0]), s, cdf / cdf[-1])
+    assert np.max(np.abs(model - np.arange(1, n + 1) / n)) < 1.63 / np.sqrt(n)
+    assert abs(births[:, 3].mean()) < 3 / np.sqrt(3 * n)  # isotropic pitch
+    np.testing.assert_array_equal(np.asarray(sample_births(vmec, 7, jax.random.key(0))), births[:7])
+    surface = np.asarray(sample_births(vmec, 8, jax.random.key(1), s=0.3))
+    assert np.all(surface[:, 0] == 0.3)
+
+
+def test_births_in_boozer_angles_and_a_failed_rejection():
+    """In a Boozer field the density is (G + iota I) / B^2, here constant; too few candidates is an error."""
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        nfp = 2
+        profiles = staticmethod(lambda s: ((0.4, 2.0, 0.5),))
+        modB = staticmethod(lambda s, theta, phi: 1.0 + 0 * s)
+
+    births = np.asarray(sample_births(Uniform(), 64, jax.random.key(0), s=0.3))
+    assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
+    with pytest.raises(ValueError, match="rejection sampling failed"):
+        sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)

@@ -62,6 +62,8 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
     (TRACE + "positions = [[0.5, 0, 0]]\ns = 0.3\n", "leave out particles and s"),
     (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and s"),
+    (TRACE + 'birth = "line"\n', '[trace] birth: expected "surface" or "volume"'),
+    (TRACE + 'birth = "volume"\ns = 0.3\n', '[trace] s: not used by birth = "volume"'),
     (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
     (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
     (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
@@ -273,6 +275,15 @@ def test_a_list_of_start_surfaces_is_dealt_out_in_turn(tmp_path, monkeypatch):
     run(tomllib.loads(TRACE.replace("[trace]\n", "[trace]\ns = [0.2, 0.6, 0.9]\nparticles = 7\ntime_s = 2e-7\n")
                       + "\n[output]\nfigures = false\n"), ".", "case")
     np.testing.assert_array_equal(np.load("case_trace.npz")["start"][:, 0], [0.2, 0.6, 0.9, 0.2, 0.6, 0.9, 0.2])
+
+
+@pytest.mark.parametrize("coils", [False, True])
+def test_volume_births_in_a_wout_or_a_coil_field(tmp_path, monkeypatch, coils):
+    monkeypatch.chdir(tmp_path)
+    field = FIELD + (f'coils = "{COILS}"\n' if coils else "")
+    summary = run(tomllib.loads(field + '\n[trace]\nbirth = "volume"\nparticles = 3\ntime_s = 1e-7\n\n[output]\nfigures = false\n'),
+                  ".", "case")
+    assert summary["trace"]["launched"] == 3 and np.load("case_trace.npz")["start"].shape[0] == 3
 
 
 def test_births_follow_the_volume_element():

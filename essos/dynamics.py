@@ -117,6 +117,63 @@ class Particles():
         return Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=initial_vparallel_over_v, charge=charge, mass=mass, energy=energy, field=field)
 
 
+# Bosch & Hale, Nucl. Fusion 32, 611 (1992), Table VII, T(d,n)4He: B_G [keV^1/2], m_r c^2 [keV], C1..C7.
+_BOSCH_HALE_DT = (34.3827, 1124656.0, (1.17302e-9, 1.51361e-2, 7.51886e-2, 4.60643e-3, 1.35e-2, -1.0675e-4, 1.366e-5))
+
+
+def dt_reactivity(T_keV):
+    """D-T reactivity ``<sigma v>`` [m^3/s] of Maxwellian ions at ``T_keV``: Bosch & Hale (1992) Eq. (12),
+    within 0.25% of their tabulated values over 0.2-100 keV; 0 for ``T <= 0``."""
+    bg, mrc2, c = _BOSCH_HALE_DT
+    T = jnp.asarray(T_keV, dtype=float)
+    t = jnp.where(T > 0, T, 1.0)
+    theta = t / (1 - t * (c[1] + t * (c[3] + t * c[5])) / (1 + t * (c[2] + t * (c[4] + t * c[6]))))
+    xi = (bg**2 / (4 * theta)) ** (1 / 3)
+    return jnp.where(T > 0, 1e-6 * c[0] * theta * jnp.sqrt(xi / (mrc2 * t**3)) * jnp.exp(-3 * xi), 0.0)
+
+
+def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature_keV=lambda s: 11.5 * (1 - s),
+                  candidates=256, chunk=64):
+    """``(n, 4)`` births ``(s, theta, phi, v_par/v)`` in the flux coordinates of ``field``, with isotropic pitch.
+
+    With ``s=None`` they fill the volume with the D-T alpha source ``n_D n_T <sigma v>(T_i) sqrt(g)``,
+    ``n_D = n_T = density(s)`` and ``T_i = temperature_keV(s)`` (defaults of Bader et al., Nucl. Fusion 61,
+    116060 (2021)); with a number ``s`` they lie on that surface with density ``sqrt(g)``. ``field`` is a
+    :class:`~essos.fields.Vmec` (angles ``theta, phi``) or a :class:`~essos.boozer.BoozerField` (Boozer angles,
+    ``sqrt(g) ~ (G + iota I) / B^2``). Births are drawn by rejection: particle ``i`` uses only
+    ``fold_in(key, i)``, so a birth does not depend on ``n`` or on batching.
+    """
+    if hasattr(field, "sqrtg"):
+        jacobian = lambda x: jnp.abs(field.sqrtg(x))
+    else:
+        def jacobian(x):
+            iota, G, I = field.profiles(x[0])[0]
+            return jnp.abs(G + iota * I) / field.modB(x[0], x[1], x[2]) ** 2
+
+    def weight(x):
+        if s is not None:
+            return jacobian(x)
+        return density(x[0]) ** 2 * dt_reactivity(temperature_keV(x[0])) * jacobian(x)
+
+    # Envelope from a grid over one period, with margin; a candidate above it raises below.
+    g = jnp.linspace(0, 1, 33)
+    S, T, P = jnp.meshgrid(g if s is None else jnp.asarray([float(s)]), 2 * jnp.pi * g[:-1],
+                           2 * jnp.pi / field.nfp * g[:-1], indexing="ij")
+    bound = 1.5 * jnp.max(jax.lax.map(weight, jnp.stack([S.ravel(), T.ravel(), P.ravel()], 1), batch_size=1024))
+
+    def one(i):
+        u = random.uniform(random.fold_in(key, i), (5, candidates))
+        x = jnp.stack([u[0] if s is None else jnp.full(candidates, float(s)), 2 * jnp.pi * u[1], 2 * jnp.pi * u[2]], 1)
+        ratio = vmap(weight)(x) / bound
+        j = jnp.argmax(u[3] < ratio)
+        return jnp.append(x[j], 2 * u[4, j] - 1), jnp.any(u[3] < ratio), jnp.max(ratio)
+
+    births, accepted, ratio = lax.map(jit(one), jnp.arange(n), batch_size=chunk)
+    if not bool(jnp.all(accepted)) or float(jnp.max(ratio)) > 1:
+        raise ValueError("birth rejection sampling failed: raise candidates, or the source exceeds its envelope")
+    return births
+
+
 
 
 def _mu_collision_noise(vpar, mu, points, field, particles, species):
