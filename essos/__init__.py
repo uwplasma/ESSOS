@@ -10,6 +10,7 @@ from essos import tasks as _tasks
 _, _, _local, _per_node, _ = _tasks.layout()
 if _per_node > 1:
     _tasks.share_node(_local, _per_node)
+_tasks.start()
 if "xla_force_host_platform_device_count" not in _os.environ.get("XLA_FLAGS", ""):
     import jax as _jax
     try:
