@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT full-orbit proton tracing in the Landreman-Paul QA coils, in time and energy error."""
 import os
 from time import time
 import jax.numpy as jnp
