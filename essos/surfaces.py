@@ -148,8 +148,8 @@ def SquaredFlux(surface, field, definition='local'):
     """Squared normal field on ``surface``, as SIMSOPT's ``SquaredFlux``.
 
     ``'quadratic flux'``: (1/2) int (B.n)^2 dS, in T^2 m^2.
-    ``'local'``: (1/2) int (B.n)^2 / |B|^2 dS, in m^2.
-    ``'normalized'``: (1/2) int (B.n)^2 dS / int |B|^2 dS, dimensionless.
+    ``'local'``: (1/2) int (B.n)^2 / ``|B|^2`` dS, in m^2.
+    ``'normalized'``: (1/2) int (B.n)^2 dS / int ``|B|^2`` dS, dimensionless.
     The integrals are over the whole torus in the units of ``area``.
     On a half-period grid the field is assumed stellarator symmetric.
     Breaking after v0.23.0: through v0.23.0 'quadratic flux' and 'local' omitted

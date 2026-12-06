@@ -172,7 +172,7 @@ SCHEMA = {
         "directory": Key("path", ".", "", "folder of the outputs, created if missing"),
         "prefix": Key("text", Derived("name of the case file"), "", "start of every output file name"),
         "figures": Key("flag", True, "", "PNG figures of the coils, optimization, orbits, losses, energy or Poincare"),
-        "vtk": Key("flag", False, "", "VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines"),
+        "vtk": Key("flag", False, "", "VTK files for ParaView: coils, boundary with ``|B|``, ``B.n/|B|``, orbits, lines"),
         "vtk_particles": Key("count", 100, "", "orbits or field lines written to VTK, evenly picked"),
     },
 }

@@ -1,30 +1,28 @@
 Getting started
-=====
+===============
 
 .. _installation:
 
 Installation
 ------------
 
-To use ESSOS, there is no need to install it.
-You can simply clone the repository and install it using the following command:
+Clone the repository, which also holds the examples and their input files, and install it:
 
 .. code-block:: console
 
     $ git clone https://github.com/uwplasma/ESSOS.git
     $ cd ESSOS
     $ pip install .
+    $ python -m essos.doctor
 
 Run an example
 --------------
 
-To run the one of the examples, use the following command:
-
 .. code-block:: console
 
-    python examples/trace_fieldlines_coils.py
-
-More examples are in the `examples` folder.
+    $ cd examples/input_files
+    $ essos trace_alphas_vmec.toml
+    $ python ../fieldline_tracing/trace_fieldlines_coils.py
 
 CPU, GPU and multi-device defaults
 ----------------------------------

@@ -208,12 +208,12 @@ s               none            radial grid of list-valued densities and tempera
 
 ``[output]``
 
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================
 key            default                unit  meaning
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================
 directory      "."                          folder of the outputs, created if missing
 prefix         name of the case file        start of every output file name
 figures        true                         PNG figures of the coils, optimization, orbits, losses, energy or Poincare
-vtk            false                        VTK files for ParaView: coils, boundary with |B| and B.n/|B|, orbits or lines
+vtk            false                        VTK files for ParaView: coils, boundary with ``|B|``, ``B.n/|B|``, orbits, lines
 vtk_particles  100                          orbits or field lines written to VTK, evenly picked
-=============  =====================  ====  =============================================================================
+=============  =====================  ====  ================================================================================

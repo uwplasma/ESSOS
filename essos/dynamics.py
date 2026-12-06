@@ -379,7 +379,7 @@ def GuidingCenter(t,
 def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """Collisionless guiding center with state (x, y, z, v_par, mu), mu in J/T and constant.
 
-    Conserves m v_par^2 / 2 + mu |B| + q Phi, so the kinetic energy changes in an electric potential Phi.
+    Conserves m v_par^2 / 2 + mu ``|B|`` + q Phi, so the kinetic energy changes in an electric potential Phi.
     """
     field, particles, electric_field = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
@@ -855,7 +855,7 @@ class Tracing():
     without an electric field (``electric_field=None`` or ``Electric_field_zero()``) each state is
     (x, y, z, v_par) at the fixed kinetic energy ``particles.energy``. With any other electric-field object, also
     one whose field is zero, each state is (x, y, z, v_par, mu), with mu in J/T, constant, so that
-    m v_par^2 / 2 + mu |B| + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
+    m v_par^2 / 2 + mu ``|B|`` + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
     in m; v_par is in m/s.
 
     Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
@@ -1652,9 +1652,7 @@ class Tracing():
         Plot Poincare sections from Cartesian trajectories.
         Args:
             shifts (list, optional): Apply a linear shift to dependent data. Default is [pi/2].
-            orientation (str, optional): 
-                'toroidal' - find time values when toroidal angle = shift [0, 2pi].
-                'z' - find time values where z coordinate = shift. Default is 'toroidal'.
+            orientation (str, optional): 'toroidal' (default, toroidal angle = shift) or 'z' (z = shift).
             length (float, optional): A way to shorten data. 1 - plot full length, 0.1 - plot 1/10 of data length. Default is 1.
             ax (matplotlib.axes._subplots.AxesSubplot, optional): Matplotlib axis to plot on. Default is None.
             show (bool, optional): Whether to display the plot. Default is True.

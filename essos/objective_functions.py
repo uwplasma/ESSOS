@@ -478,7 +478,7 @@ def coil_net_force_torque(coils, block_size=None):
 
 @jit
 def loss_arclength_variation(coils):
-    """Sum over coils of the variance of |gamma'| along the coil (m^2), SIMSOPT's ``ArclengthVariation`` with
+    """Sum over coils of the variance of ``|gamma'|`` along the coil (m^2), SIMSOPT's ``ArclengthVariation`` with
     ``nintervals="full"``: zero for a uniform parametrization, which keeps the quadrature points evenly spread."""
     return jnp.sum(jnp.var(jnp.linalg.norm(coils.gamma_dash, axis=-1), axis=1))
 
@@ -581,7 +581,7 @@ def _wout_axis(vmec, n=16):
 
 
 def currents_for_wout(coils, vmec):
-    """``coils`` with their currents scaled so that the toroidal mean of |B| on the wout axis is the equilibrium's.
+    """``coils`` with their currents scaled so that the toroidal mean of ``|B|`` on the wout axis is the equilibrium's.
     The normal field on the boundary does not depend on this scale, the forces do (quadratically)."""
     from essos.coils import Coils
     axis = _wout_axis(vmec)
@@ -591,8 +591,8 @@ def currents_for_wout(coils, vmec):
 
 
 def coil_summary(coils, vmec, conductor_radius):
-    """Figures of merit of ``coils`` for the boundary of ``vmec``: mean and max |B.n|/|B| on a 48 x 48 nfp grid of
-    the boundary, the on-axis |B|, and per base coil the length, maximum curvature, current, maximum force per unit
+    """Figures of merit of ``coils`` for the boundary of ``vmec``: mean and max ``|B.n|/|B|`` on a 48 x 48 nfp grid of
+    the boundary, the on-axis ``|B|``, and per base coil the length, maximum curvature, current, maximum force per unit
     length (circular conductor of radius ``conductor_radius``), net force and net torque, then the exact minimum
     coil-coil distance, the minimum coil-boundary distance and the linking number. SI units throughout."""
     from essos.surfaces import SurfaceRZFourier
@@ -635,13 +635,13 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                             length_weight=1.0, curvature_weight=1.0, coil_distance_weight=1.0,
                             surface_distance_weight=1.0, arclength_weight=0.0, force_weight=0.0,
                             net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=200):
-    """Coils that minimize the mean |B.n|/|B| on the boundary of a VMEC equilibrium: ``(coils, summary)``.
+    """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
 
     ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
     ``segments`` points start as circles of ``major_radius_m`` and ``minor_radius_m`` and are repeated by the field
     periods and stellarator symmetry; their currents are those of :func:`currents_for_wout`. Length above
     ``max_length_m``, curvature above ``max_curvature_per_m``, coil-coil distance below ``min_coil_distance_m``,
-    coil-boundary distance below ``min_surface_distance_m``, the variance of the arclength element |gamma'| along
+    coil-boundary distance below ``min_surface_distance_m``, the variance of the arclength element ``|gamma'|`` along
     each coil, the force per unit length above ``max_force_per_m`` (with the self force of a circular conductor of
     radius ``conductor_radius_m``) and the net force and torque on a coil above ``max_net_force_N`` and
     ``max_net_torque_N_m`` are penalized, each dimensionless and zero once met and weighted by its

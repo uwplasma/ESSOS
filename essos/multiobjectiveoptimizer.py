@@ -303,8 +303,8 @@ class MultiObjectiveOptimizer:
         logy: Apply log10 transform to y-axis values.
         z_thresh: If provided, filter out points where y > mean + z_thresh * std
         include_params: If provided, filter the parameters to include only those specified.
-        save: str (exact path) or True (auto-save in ./output/) or None (no save).
-                For True/str, a separate file per objective is saved.
+        save: str (exact path) or True (auto-save in ./output/) or None (no save);
+        for True or str, a separate file per objective is saved.
         """
         _require_plotly()
         import plotly.graph_objects as go

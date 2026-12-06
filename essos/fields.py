@@ -181,8 +181,8 @@ class BiotSavart(MagneticField):
         The separate methods each rebuild B and its Jacobian (``kappa`` even
         recomputes ``curl_b``). Here a single forward-mode Jacobian yields B
         and dB/dX together, and in Cartesian coordinates (sqrtg = 1)
-        grad|B| = (dB/dX)^T b, curl b = curl B/|B| + B x grad|B|/|B|^2 and
-        kappa = -B x curl b / |B| follow algebraically.
+        ``grad|B|`` = (dB/dX)^T b, curl b = curl ``B/|B|`` + B x ``grad|B|/|B|^2`` and
+        kappa = -B x curl b / ``|B|`` follow algebraically.
         """
         return _cartesian_gc_quantities(self, points)
 
@@ -416,17 +416,17 @@ class Vmec():
 
     A DESC output (``.h5``) or a GVEC state (``*_State_*.dat``) is read without
     DESC or GVEC (:mod:`essos.equilibria`) and sampled on ``ns`` VMEC surfaces;
-    with ``ns = 201`` |B| matches DESC's own to 1e-7 to 1e-6 of its peak, set by
+    with ``ns = 201`` ``|B|`` matches DESC's own to 1e-7 to 1e-6 of its peak, set by
     the radial spline near the axis and the edge (2e-8 between them in the
     precise QA and QH). Stellarator-symmetric equilibria only.
 
     The guiding-centre quantities come from one representation, the R, Z
     series and the B^contra (bsup) tables: B_cov = g_ij B^j with g_ij = e_i.e_j
-    and |B| = sqrt(B_cov.B^contra), so that |B|^2 = B_cov.B^contra holds to
-    rounding and W = m v_par^2/2 + mu |B| is conserved by the equations of
+    and ``|B|`` = sqrt(B_cov.B^contra), so that ``|B|^2`` = B_cov.B^contra holds to
+    rounding and W = m v_par^2/2 + mu ``|B|`` is conserved by the equations of
     motion. The wout's bmnc and bsub tables are not used for that: VMEC2000
     low-pass filters B_u, B_v to the geometry spectrum before writing them
-    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. How far |B|
+    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. How far ``|B|``
     is from bmnc depends on the equilibrium: 4e-5 in the QA reactor file,
     2e-4 at the edge of ARIES-CS, 7e-4 at the edge of the 5% beta QH file.
     sqrt(g) is still the gmnc table, which differs from the determinant of
@@ -435,7 +435,7 @@ class Vmec():
 
     ``mode_tolerance`` drops a Fourier mode when, in every table of its set,
     its largest amplitude over the radial grid is below that fraction of the
-    table's largest: R and Z for the geometry modes, and |B|, sqrt(g) and the
+    table's largest: R and Z for the geometry modes, and ``|B|``, sqrt(g) and the
     B components for the Nyquist modes. Evaluation cost scales with the
     number of modes kept.
     """
@@ -574,7 +574,7 @@ class Vmec():
                 setattr(self, name, getattr(self, name)[..., keep])
 
     def scaled(self, b_scale=1.0, r_scale=1.0):
-        """The similar equilibrium with every length times ``r_scale`` and |B| times ``b_scale`` (flux ``b_scale r_scale^2``),
+        """The similar equilibrium with every length times ``r_scale`` and ``|B|`` times ``b_scale`` (flux ``b_scale r_scale^2``),
         as VMEX ``scale_wout`` defines it: normalized flux, iota, beta and shapes do not change."""
         tables = {name: getattr(self, name) for name in (*VMEC_SCALING, *VMEC_WOUT_PARTNERS.values())
                   if name in VMEC_SCALING or getattr(self, name) is not None}
@@ -608,7 +608,7 @@ class Vmec():
         """Each Nyquist table's Fourier sum at ``points`` and its (s, theta, phi) gradient.
 
         One set of angles, cosines, sines and radial weights serves every
-        table and the gradients are analytic, so |B|, sqrt(g), the B components
+        table and the gradients are analytic, so ``|B|``, sqrt(g), the B components
         and their derivatives cost one evaluation between them when traced
         together, and curl b and the curvature need no automatic differentiation.
         """
@@ -725,7 +725,7 @@ class Vmec():
         J.grad s = 0 or a regular poloidal current on the axis to the level of those tables: sqrt(g) (curl B)^s is
         4.5e-2 at s = 0.5 in the QA reactor file (1.6e-6 from the tables), and sqrt(g) (curl B)^theta grows as about
         s^-0.6 towards the axis (14.9 at s = 1e-6). The guiding-centre equations see it only through
-        B_cov.B* = |B|^2 + (m v_par / q) B_cov.curl b, whose second term is below 5e-5 of |B|^2 (QA) and 6e-3
+        B_cov.B* = ``|B|^2`` + (m v_par / q) B_cov.curl b, whose second term is below 5e-5 of ``|B|^2`` (QA) and 6e-3
         (ARIES-CS) for 3.5 MeV alphas, as with the tables.
         """
         grad_B_cov=self.grad_B_covariant(points)
