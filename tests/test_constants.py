@@ -40,7 +40,7 @@ def test_constants_are_codata_2022():
     if scipy_constants.physical_constants["proton mass"][0] != 1.67262192595e-27:
         pytest.skip("this SciPy carries an older CODATA")
     for name, value in (("proton mass", c.PROTON_MASS), ("neutron mass", c.NEUTRON_MASS), ("electron mass", c.ELECTRON_MASS),
-                        ("alpha particle mass", c.ALPHA_PARTICLE_MASS), ("elementary charge", c.ELEMENTARY_CHARGE),
+                        ("atomic mass constant", c.ATOMIC_MASS_UNIT), ("alpha particle mass", c.ALPHA_PARTICLE_MASS), ("elementary charge", c.ELEMENTARY_CHARGE),
                         ("vacuum electric permittivity", c.EPSILON_0), ("reduced Planck constant", c.HBAR),
                         ("speed of light in vacuum", c.SPEED_OF_LIGHT)):
         assert value == pytest.approx(scipy_constants.physical_constants[name][0], rel=1e-15), name

@@ -1,3 +1,4 @@
+"""Optimize coils to match a near-axis field on axis while also optimizing the axis and iota, then trace field lines."""
 import os
 from time import time
 import jax.numpy as jnp
@@ -10,6 +11,7 @@ from jax import vmap, jit
 #  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_linkingnumber
 
 
 """ Creating starting coils and surface """
@@ -117,6 +119,8 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 opt_field_nearaxis = L_total.dofs_to_pytree(res.x)["field_nearaxis"]
 

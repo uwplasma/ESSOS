@@ -31,7 +31,7 @@ DPI = 110
 
 def coil_optimization() -> None:
     """Fit coils to a VMEC boundary: normal field, length and curvature."""
-    from scipy.optimize import least_squares
+    from scipy.optimize import minimize
 
     from essos.losses import custom_loss
     from essos.surfaces import BdotN_over_B, SurfaceRZFourier
@@ -47,11 +47,11 @@ def coil_optimization() -> None:
     L = (custom_loss(lambda field, surface: jnp.sum(jnp.abs(BdotN_over_B(surface, field))),
                      "field", surface=surface)
          + custom_loss(lambda field: jnp.mean(jnp.maximum(0, field.coils.length - 32.0)), "field")
-         + custom_loss(lambda field: jnp.mean(jnp.maximum(0, field.coils.curvature - 0.1)), "field"))
+         + custom_loss(lambda field: jnp.mean(jnp.maximum(0, field.coils.curvature - 0.4)), "field"))
     L.dependencies = {"field": init_field}
 
     before = float(L(L.starting_dofs))
-    res = least_squares(L, L.starting_dofs, L.grad, ftol=1e-5, gtol=1e-5, xtol=1e-14, max_nfev=400)
+    res = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 400})
     after = float(L(res.x))
     opt_coils = L.dofs_to_pytree(res.x)["field"].coils
 
@@ -204,7 +204,48 @@ def wall_tracing() -> None:
 WALL_GAP, WALL_N, WALL_SEED, WALL_ENERGY_EV, WALL_SHOW = 0.03, 64, 0, 3e3, 5
 
 
-PANELS = {"coils": coil_optimization,
+ALPHAS_TOML = """\
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[trace]
+s = 0.25          # start surface: normalized toroidal flux, 0 the axis, 1 the boundary
+particles = 64
+time_s = 1e-3
+"""
+
+
+def command_line() -> None:
+    """The two README case files, run with ``essos case.toml``; their figures are kept as small WebP images."""
+    import shutil
+    import tempfile
+
+    from PIL import Image
+
+    from essos.__main__ import main
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        shutil.copy(INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc", tmp)
+        shutil.copy(INPUTS / "optimize_coils_2_distances.toml", tmp)
+        (tmp / "alphas.toml").write_text(ALPHAS_TOML)
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        try:
+            for case in ("alphas.toml", "optimize_coils_2_distances.toml"):
+                assert main([case]) == 0
+        finally:
+            os.chdir(cwd)
+        for source, target in (("alphas_orbits.png", "readme_cli_alphas.webp"),
+                               ("optimize_coils_coils.png", "readme_cli_coils.webp")):
+            image = Image.open(tmp / source).convert("RGB")
+            image.thumbnail((900, 900))
+            image.save(HERE / target, quality=80, method=6)
+    print("command_line: wrote the case-file figures")
+
+
+PANELS = {"command_line": command_line,
+          "coils": coil_optimization,
           "fieldlines": field_line_tracing,
           "particles": particle_tracing,
           "wall": wall_tracing}

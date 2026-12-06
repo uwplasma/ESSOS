@@ -2,6 +2,7 @@
 # them against scipy.constants, which carries CODATA 2022 from SciPy 1.15.
 PROTON_MASS = 1.67262192595e-27  # kg
 NEUTRON_MASS = 1.67492750056e-27  # kg
+ATOMIC_MASS_UNIT = 1.66053906892e-27  # kg
 ELEMENTARY_CHARGE = 1.602176634e-19  # C, exact
 ONE_EV = 1.602176634e-19  # J, exact
 ALPHA_PARTICLE_MASS = 6.6446573450e-27  # kg

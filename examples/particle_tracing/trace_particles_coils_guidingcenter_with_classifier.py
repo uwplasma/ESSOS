@@ -1,3 +1,4 @@
+"""Trace guiding-center alphas in scaled QH coils, lost at a VMEC boundary classifier, and print the loss fraction."""
 import os
 import jax
 print(jax.devices())
