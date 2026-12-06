@@ -11,6 +11,7 @@ from jax import vmap, jit
 from scipy.optimize import least_squares
 from essos.losses import custom_loss
 from essos.fields import BiotSavart
+from essos.objective_functions import coil_separation, loss_linkingnumber
 
 # Particle optimization parameters
 # Optimization parameters
@@ -19,7 +20,7 @@ MAXTIME_TRACING = 2e-5  # orbits stay inside the coils (r < 1.6 m); by 1e-4 s al
 NUMBER_COILS_PER_HALF_FIELD_PERIOD = 3
 NUMBER_OF_FIELD_PERIODS = 2
 MODEL = 'GuidingCenterAdaptative' 
-TIMESTEP=1.e-14
+TIMESTEP=1.e-8  # only the first trial step (s) of the adaptive solver, which sets its own steps from TRACE_TOLERANCE
 TRACE_TOLERANCE=1e-8
 NUM_STEPS=1000
 
@@ -113,6 +114,8 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 """ Plotting results """
 phi_array_plot = jnp.linspace(0, 2*jnp.pi, NPARTICLES_PLOT)
