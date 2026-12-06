@@ -292,6 +292,12 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
+![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
+
+On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
+on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
+[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+
 ## Performance and platforms
 
 The defaults are meant to be the fast choice on each device; change them only
