@@ -35,19 +35,17 @@ _ELECTRON_SIGMA_1E20 = {
     "He": np.array([5.07, 5.12, 5.23, 5.5, 5.88, 6.21, 6.49, 6.72, 6.85, 6.99, 6.62, 5.35, 4.15, 1.95, 0.5,
                     0.168, 0.0548, 0.014, 0.0045, 0.000712, 9.58e-05]),
 }
-# Parent ions, at centre-of-mass energy. Any other ion scatters on the polarization (Langevin) cross section,
-# a low-energy model: for H+-Ar it is 11% and 15% above Phelps (1992) J. Phys. Chem. Ref. Data 21, 883,
-# Table 1 at 0.1 and 1 eV, and 5.6 times above it at 100 eV.
-# - Ar+-Ar: Phelps (1991) J. Phys. Chem. Ref. Data 20, 557, Table 7 Q_m at lab energy 2 E_cm, extended as
-#   E^-1/2 below and E^-0.28 above the table.
-# - H+-H, H2+-H2, He+-He: estimates built on resonant charge-exchange cross sections (Krstic & Schultz 1999,
-#   J. Phys. B 32, 3485; Cramer & Simons 1957, J. Chem. Phys. 26, 1272), not checked against tabulated Q_m.
+# Parent ions, at centre-of-mass energy. Only monatomic gases with a verified momentum-transfer tabulation
+# (Ar+-Ar: Phelps 1991, J. Phys. Chem. Ref. Data 20, 557, Table 7 Q_m at lab energy 2 E_cm, extended as
+# E^-1/2 below and E^-0.28 above the table) use a parent-ion table. All other ion-neutral pairs (including
+# ions in H, H2 and He, non-parent ions such as D+ in H2 or H+ in Ar, and multiply charged ions) scatter on
+# the polarization (Langevin) momentum-transfer cross section (Dalgarno, McDowell & Williams 1958, Phil.
+# Trans. R. Soc. Lond. A 250, 411, eq. 25) from the CRC static dipole polarizabilities below: a low-energy
+# model (for H+-Ar, 11% and 15% above Phelps 1992, J. Phys. Chem. Ref. Data 21, 883, Table 1 at 0.1 and 1 eV,
+# and 5.6 times above it at 100 eV). Pass an explicit (energy_eV, sigma_m2) table for other resonant pairs.
 _ION_SIGMA_1E20 = {
     "Ar": np.array([1110, 351, 203, 144, 129, 123, 115, 110, 107, 103, 97.5, 91.2, 87.9, 81.5, 73.1,
                     66.4, 58.7, 52, 45.3, 34.1, 24]),
-    "H": 42.0 * _ENERGY_KNOTS_EV ** (-0.09) + 8.0 * _ENERGY_KNOTS_EV ** (-0.45),
-    "H2": 36.0 * _ENERGY_KNOTS_EV ** (-0.09) + 10.0 * _ENERGY_KNOTS_EV ** (-0.48),
-    "He": 31.0 * _ENERGY_KNOTS_EV ** (-0.09) + 6.5 * _ENERGY_KNOTS_EV ** (-0.45),
 }
 # Static dipole polarizabilities [a_0^3], CRC Handbook of Chemistry and Physics, "Atomic and molecular
 # polarizabilities".
@@ -56,14 +54,15 @@ _A0 = 5.29177210903e-11
 
 
 def _neutral_tables(number_species, charge_z, cross_sections):
-    """Batched log-sigma cubic splines of shape ``(n_knots, number_species)`` for electrons and ions, and
-    the polarizability [m^3] of each named gas (0 otherwise)."""
+    """Batched log-sigma cubic splines of shape ``(n_knots, number_species)`` for electrons and ions,
+    the polarizability [m^3] of each named gas (0 otherwise), and whether a parent-ion table exists."""
     specs = [None] * number_species if cross_sections is None else list(cross_sections)
     if len(specs) != number_species:
         raise ValueError(f"cross_sections must have length {number_species}, got {len(specs)}")
     log_sigma_e = np.zeros((_ENERGY_KNOTS_EV.size, number_species))
     log_sigma_i = np.zeros((_ENERGY_KNOTS_EV.size, number_species))
     alpha = np.zeros(number_species)
+    has_parent_ion = np.zeros(number_species, dtype=bool)
     for b in range(number_species):
         if charge_z[b] != 0.0:
             continue
@@ -74,8 +73,12 @@ def _neutral_tables(number_species, charge_z, cross_sections):
             if spec not in _ELECTRON_SIGMA_1E20:
                 raise ValueError(f"Unknown neutral gas {spec!r}; choose from {sorted(_ELECTRON_SIGMA_1E20)} or pass (E_eV, sigma_m2)")
             se = _ELECTRON_SIGMA_1E20[spec] * 1e-20
-            si = _ION_SIGMA_1E20[spec] * 1e-20
             alpha[b] = _POLARIZABILITY_A0[spec] * _A0**3
+            if spec in _ION_SIGMA_1E20:
+                si = _ION_SIGMA_1E20[spec] * 1e-20
+                has_parent_ion[b] = True
+            else:
+                si = np.ones_like(_ENERGY_KNOTS_EV)
         elif np.ndim(spec) == 0:
             val = float(spec)
             if not (np.isfinite(val) and val >= 0.0):
@@ -93,4 +96,5 @@ def _neutral_tables(number_species, charge_z, cross_sections):
         cubic_spline(_LOG_E_KNOTS, jnp.asarray(log_sigma_e), bc="not-a-knot"),
         cubic_spline(_LOG_E_KNOTS, jnp.asarray(log_sigma_i), bc="not-a-knot"),
         jnp.asarray(alpha),
+        jnp.asarray(has_parent_ion),
     )

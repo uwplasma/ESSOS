@@ -1106,3 +1106,17 @@ def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
         dofs, resampled = fit_dofs_from_coils(_sampled_circle(), 2, N, assume_uniform=uniform)
         np.testing.assert_allclose(dofs, expected, atol=1e-14 * RADIUS)
         np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)
+
+
+def test_time_dependent_field_validates_vector_potential_on_direct_and_nested_calls():
+    from essos.fields import ExternalField, TimeDependentField
+
+    ext = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, 1.0]), xyz.shape))
+    td_no_ind = TimeDependentField([ext], lambda t: jnp.array([1.0 + 2.0 * t]), inductive=False)
+    assert td_no_ind.gauge is None
+    with pytest.raises(ValueError, match="gauge"):
+        td_no_ind.A(jnp.array([0.5, 0.0, 0.0]), 0.0)
+    with pytest.raises(ValueError, match="gauge"):
+        TimeDependentField([td_no_ind], lambda t: jnp.array([1.0 + t]))
+    td_poincare = TimeDependentField([ext], lambda t: jnp.array([1.0 + 2.0 * t]), gauge="poincare")
+    np.testing.assert_allclose(td_poincare.A(jnp.array([0.5, 0.0, 0.0]), 0.0), [0.0, 0.25, 0.0], atol=1e-14)

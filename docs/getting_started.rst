@@ -162,9 +162,10 @@ Neutral collisions, electric potentials and time-modulated fields
 -----------------------------------------------------------------
 
 ``BackgroundSpecies`` accepts neutral gases wherever ``charge_array == 0`` via
-``cross_sections`` (``"Ar"``, a constant cross section in ``m^2``, or
-``(energy_eV, sigma_m2)`` tables splined with SOLVAX; the ``"H"``, ``"H2"`` and
-``"He"`` tables are unverified estimates).
+``cross_sections`` (``"Ar"``, ``"H"``, ``"H2"`` or ``"He"`` for electron tables
+and CRC static-polarizability Langevin ion scattering, with the Phelps 1991
+``Ar+-Ar`` table used for ``Ar+`` in ``"Ar"``; a constant cross section in
+``m^2``; or ``(energy_eV, sigma_m2)`` tables splined with SOLVAX).
 ``essos.electric_field.ElectricField`` builds differentiable Cartesian or
 coordinate electric fields from either ``potential`` or ``field`` (traces
 differentiate in reverse mode, ``jax.grad``; ``jax.jacfwd`` needs
@@ -173,8 +174,8 @@ differentiate in reverse mode, ``jax.grad``; ``jax.jacfwd`` needs
 the induced field ``-sum_k dw_k/dt A_k(x)`` by default. Only the field's own
 vector potential (``BiotSavart.A``, from the source currents) fixes the induced
 field; a field without one needs ``gauge="poincare"``, which is right only for
-a field symmetric about the origin, or ``inductive=False``. ``gauge`` is only checked at construction
-and is not carried through pytree flattening. The guiding-centre models use
+a field symmetric about the origin, or ``inductive=False`` (in which case
+calling ``.A()`` without ``gauge="poincare"`` raises ``ValueError``). The guiding-centre models use
 the drift ordering and omit the polarisation drift, and every model is
 non-relativistic (``Tracing`` warns when gamma - 1 exceeds 2%, 10 keV for
 electrons). ``GuidingCenterCollisionsMu*`` models reject neutral species.

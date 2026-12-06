@@ -291,13 +291,29 @@ def test_neutral_einstein_detailed_balance_and_mixed_plasma_vmap():
             assert float(vmapped[b]) == pytest.approx(float(nu_D_ab(ma, qa, b, v0, pt, charged_only)), rel=1e-12)
             # Autodiff wrt speed through charged species in a mixed plasma must stay finite (alpha == 0 branch)
             assert np.isfinite(float(jax.grad(lambda u: nu_D_ab(ma, qa, b, u, pt, mixed))(v0)))
-    # Alpha particles (Z=2) in He scatter via Z-scaled polarization rather than singly-charged He+-He charge exchange
+    # Multiply charged ions in Ar scatter via Z-scaled polarization rather than singly-charged Ar+-Ar charge exchange;
+    # and in He, H and H2 (including D+ in H2, mass 2.014 u vs 2.016 u), ions use CRC polarizability Langevin.
+    ar_cold = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["Ar"])
+    nu_ar2 = float(nu_s_ab(39.948 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
+    nu_ar1 = float(nu_s_ab(39.948 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
+    assert nu_ar2 != pytest.approx(nu_ar1, rel=0.1) and nu_ar2 != pytest.approx(2.0 * nu_ar1, rel=0.1)
     he = BackgroundSpecies(1, jnp.array([4.0026]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["He"])
-    nu_he2 = float(nu_s_ab(4.0026 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
     nu_li2 = float(nu_s_ab(7.016 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
     nu_li1 = float(nu_s_ab(7.016 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he))
-    assert nu_li2 == pytest.approx(2.0 * nu_li1, rel=1e-12) and nu_he2 != pytest.approx(
-        float(nu_s_ab(4.0026 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he)), rel=0.1)
+    assert nu_li2 == pytest.approx(2.0 * nu_li1, rel=1e-12)
+    h2 = BackgroundSpecies(1, jnp.array([2.01588]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-8]), cross_sections=["H2"])
+    m_d, m_h2 = 2.014102 * PROTON_MASS, 2.01588 * PROTON_MASS
+    mu_dh2 = m_d * m_h2 / (m_d + m_h2)
+    e_cm = 0.5 * mu_dh2 * 1e4**2 / ELEMENTARY_CHARGE
+    alpha_h2 = 5.31 * (5.29177210903e-11) ** 3
+    sigma_lang = 1.105 * np.pi * np.sqrt(2 * alpha_h2 * ELEMENTARY_CHARGE / (4 * np.pi * EPSILON_0 * e_cm))
+    from essos.background_species import _neutral_nu_mt
+    assert float(_neutral_nu_mt(m_d, 0, 1e4, pt, h2, ea=ELEMENTARY_CHARGE)) == pytest.approx(1e22 * sigma_lang * 1e4, rel=1e-6)
+    # Zero-speed and neutral-projectile autodiff stays finite across charged and neutral species.
+    for b in range(3):
+        for qa in (ELEMENTARY_CHARGE, 0.0):
+            assert np.isfinite(float(nu_D_ab(m_ar, qa, b, 0.0, pt, mixed)))
+            assert np.isfinite(float(jax.grad(lambda u: nu_D_ab(m_ar, qa, b, u, pt, mixed))(0.0)))
 
 
 def test_ion_neutral_cross_sections_follow_phelps():

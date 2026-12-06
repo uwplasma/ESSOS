@@ -1035,10 +1035,16 @@ _POINCARE_S, _POINCARE_W = np.polynomial.legendre.leggauss(16)
 _POINCARE_S, _POINCARE_W = 0.5 * (_POINCARE_S + 1), 0.5 * _POINCARE_W
 
 
+def _has_vector_potential(field):
+    if isinstance(field, TimeDependentField):
+        return field.gauge is not None or all(_has_vector_potential(f) for f in field.fields)
+    return hasattr(field, "A")
+
+
 def _vector_potential(field, points):
     """The field's vector potential, or the Poincare gauge int_0^1 s B(s x) ds x x of a Cartesian field
     (16-point Gauss-Legendre), whose curl is B where B is divergence free along the segment from the origin."""
-    if hasattr(field, "A"):
+    if _has_vector_potential(field):
         return field.A(points)
     return sum(w * s * jnp.cross(field.B(s * points), points) for s, w in zip(_POINCARE_S, _POINCARE_W))
 
@@ -1076,12 +1082,13 @@ class TimeDependentField(MagneticField):
         self.params = params
         self.inductive = bool(inductive)
         self.coordinates = _coordinates(fields[0])
+        self.gauge = gauge
         if gauge not in (None, "poincare") or (gauge is not None and self.coordinates != "cartesian"):
             raise ValueError("gauge must be None or 'poincare' (Cartesian fields only)")
         if self.inductive and self.coordinates != "cartesian":
             raise ValueError("Faraday's law needs a vector potential, which fields in VMEC coordinates do not "
                              "provide: pass inductive=False")
-        if self.inductive and gauge is None and not all(hasattr(f, "A") for f in fields):
+        if self.inductive and gauge is None and not all(_has_vector_potential(f) for f in fields):
             raise ValueError("Faraday's law needs a vector potential: pass fields with A (BiotSavart), "
                              "gauge='poincare' for a field symmetric about the origin, or inductive=False")
 
@@ -1118,6 +1125,8 @@ class TimeDependentField(MagneticField):
 
     @jit
     def A(self, points, t=0.0):
+        if self.coordinates != "cartesian" or (self.gauge is None and not all(_has_vector_potential(f) for f in self.fields)):
+            raise ValueError("Vector potential needs fields with A (BiotSavart) or gauge='poincare' (Cartesian fields only)")
         ws = self.weights(t)
         return sum(ws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
 
@@ -1176,13 +1185,13 @@ class TimeDependentField(MagneticField):
         return self.fields[0].to_xyz(points)
 
     def _tree_flatten(self):
-        return (self.fields, self.params), (self.waveforms, self.inductive, self.coordinates)
+        return (self.fields, self.params), (self.waveforms, self.inductive, self.coordinates, self.gauge)
 
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
         obj = object.__new__(cls)
         obj.fields, obj.params = children
-        obj.waveforms, obj.inductive, obj.coordinates = aux_data
+        obj.waveforms, obj.inductive, obj.coordinates, obj.gauge = aux_data
         return obj
 
 

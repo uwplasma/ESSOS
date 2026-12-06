@@ -2333,6 +2333,22 @@ def test_collisional_guiding_center_keeps_the_gas_maxwellian_and_relaxes_at_the_
     t_i = np.asarray(jnp.mean(relax.energy(), axis=0)) / (1.5 * t_n * ELEMENTARY_CHARGE)
     np.testing.assert_allclose((t_i - 1) / (t_i[0] - 1), np.exp(-2 * nu_s * np.asarray(relax.times)), atol=0.08)
 
+    # Zero-density background species and v = 0 / |xi| = 1 states stay finite under StratonovichMilstein.
+    from essos.dynamics import GuidingCenterCollisionsDiffusion, GuidingCenterCollisionsDrift
+    from essos.electric_field import Electric_field_zero
+
+    absent = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([0.0]), jnp.array([1.0]))
+    tr_zero = Tracing(field=field, particles=ions, species=absent, model="GuidingCenterCollisions",
+                      maxtime=1 / nu, timestep=0.05 / nu, times_to_trace=3, progress=False)
+    assert jnp.isfinite(tr_zero.trajectories).all()
+    args_gc = (field, Particles(initial_xyz=jnp.zeros((1, 3)), initial_vparallel_over_v=jnp.zeros(1),
+                                mass=m_ar, charge=ELEMENTARY_CHARGE, energy=t_n * ELEMENTARY_CHARGE),
+               Electric_field_zero(), gas, 1.0)
+    for y_edge in (jnp.array([0.0, 0.0, 0.0, 0.0, 0.5]), jnp.array([0.0, 0.0, 0.0, 300.0, 1.0])):
+        assert jnp.isfinite(GuidingCenterCollisionsDrift(0.0, y_edge, args_gc)).all()
+        assert jnp.isfinite(GuidingCenterCollisionsDiffusion(0.0, y_edge, args_gc)).all()
+        assert jnp.isfinite(jax.jacfwd(lambda y: GuidingCenterCollisionsDiffusion(0.0, y, args_gc))(y_edge)).all()
+
 
 def test_guiding_centre_in_a_vacuum_toroidal_field_drifts_at_the_analytic_speed():
     """In B = B0 R0 / R along phi, a guiding centre keeps R, v_par and mu and drifts along z at

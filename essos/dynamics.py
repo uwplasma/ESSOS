@@ -209,25 +209,41 @@ def _mu_collision_noise(vpar, mu, points, field, particles, species, t=0.0):
     D is diagonalised with a rotation angle rather than normalised eigenvectors,
     which are 0/0 where D is already diagonal (xi = 0 and |xi| = 1)."""
     m, q, B = particles.mass, particles.charge, _AbsB(field, points, t)
-    v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
-    xi = vpar/v
+    v2 = vpar**2 + 2.*mu*B/m
+    v_pos = v2 > 0
+    v = jnp.where(v_pos, jnp.sqrt(jnp.where(v_pos, v2, 1.0)), 0.0)
+    v_safe = jnp.where(v_pos, v, 1.0)
+    xi = jnp.where(v_pos, vpar / v_safe, 0.0)
+    s2 = jnp.maximum(1. - xi**2, 0.)
     indeces_species = species.species_indeces
-    nu_D = jnp.sum(jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v, points, species), axis=0)
-    nu_par = jnp.sum(jax.vmap(nu_par_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v, points, species), axis=0)
+    nu_D = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v_safe, points, species), axis=0),
+        0.0,
+    )
+    nu_par = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_par_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v_safe, points, species), axis=0),
+        0.0,
+    )
     def factor(_):
         # Velocity-space diffusion of (vpar/v, mu/(m v^2/2B)), divided by v^2
-        Yvv = (nu_par*xi**2+nu_D*(1.-xi**2))/2.
-        Yvmu = xi*(1.-xi**2)*(nu_par-nu_D)
-        Ymumu = 2.*(1.-xi**2)*(nu_par*(1.-xi**2)+nu_D*xi**2)
-        root = jnp.sqrt((Yvv-Ymumu)**2+4.*Yvmu**2)
+        Yvv = (nu_par*xi**2+nu_D*s2)/2.
+        Yvmu = xi*s2*(nu_par-nu_D)
+        Ymumu = 2.*s2*(nu_par*s2+nu_D*xi**2)
+        disc = (Yvv-Ymumu)**2+4.*Yvmu**2
+        root = jnp.where(disc > 0, jnp.sqrt(jnp.where(disc > 0, disc, 1.)), 0.)
         lambda_p = 0.5*(Yvv+Ymumu+root)
-        lambda_m = (1.-xi**2)*nu_par*nu_D/lambda_p  # det(Y)/lambda_p, free of cancellation
-        theta = 0.5*jnp.arctan2(2.*Yvmu, Yvv-Ymumu)
+        safe_lp = jnp.where(lambda_p > 0, lambda_p, 1.)
+        lambda_m = jnp.where(lambda_p > 0, s2*nu_par*nu_D/safe_lp, 0.)  # det(Y)/lambda_p, free of cancellation
+        dx_rot = jnp.where((Yvmu == 0) & (Yvv == Ymumu), 1., Yvv - Ymumu)
+        theta = 0.5*jnp.arctan2(2.*Yvmu, dx_rot)
         rotation = jnp.array([[jnp.cos(theta), -jnp.sin(theta)], [jnp.sin(theta), jnp.cos(theta)]])
         scale = jnp.array([v, 0.5*m*v**2/B])
-        # sqrt(lambda_m) ~ sqrt(mu) has an infinite slope at |xi| = 1; keep its jvp finite for Milstein
+        # Guard both square roots at 0 so Milstein jacfwd stays finite at |xi| = 1 and zero bath.
+        root_p = jnp.where(lambda_p > 0, jnp.sqrt(2.*safe_lp), 0.)
         root_m = jnp.where(lambda_m > 0, jnp.sqrt(2.*jnp.where(lambda_m > 0, lambda_m, 1.)), 0.)
-        return scale[:, None]*rotation*jnp.array([jnp.sqrt(2.*lambda_p), root_m])[None, :]
+        return scale[:, None]*rotation*jnp.array([root_p, root_m])[None, :]
 
     # An absent bath has identically zero noise and velocity derivatives.
     # Avoid differentiating a degenerate zero eigensystem in Milstein/Stratonovich.
@@ -390,17 +406,25 @@ def GuidingCenterCollisionsDiffusion(t,
     B_contra = _B_contravariant(field, points, t)
     AbsB = _AbsB(field, points, t)
     I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(B_contra,jnp.reshape(B_contra,(3,1))))/AbsB**2
-    v, _, xi, _ = _speed_pitch(v, xi)
-    p=m*v
+    u, _, xi, _ = _speed_pitch(v, xi)
+    v_pos = u > 0
+    u_safe = jnp.where(v_pos, u, 1.0)
     indeces_species=species.species_indeces
-    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    Diffusion_par=p**2/2.*nu_par
-    Diffusion_perp=p**2/2.*nu_D 
-    Diffusion_x=0.0#((Diffusion_par-Diffusion_perp)*(1.-xi**2)/2.+Diffusion_perp)/(m*omega_mod)**2
-    dxdt = jnp.sqrt(2.*Diffusion_x)*I_bb_tensor
-    dvdt=jnp.sqrt(2.*Diffusion_par)/m   #equation format was in p=m*v so we divide by m)
-    dxidt=jnp.sqrt(jnp.maximum(1.-xi**2, 1e-30)*2.*Diffusion_perp/p**2)
+    nu_D = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0),
+        0.0,
+    )
+    nu_par = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0),
+        0.0,
+    )
+    d_v = jnp.where(v_pos, u_safe**2 * nu_par, 0.0)
+    d_xi = jnp.where(v_pos, jnp.maximum(1.0 - xi**2, 0.0) * nu_D, 0.0)
+    dxdt = jnp.zeros((3, 3), dtype=initial_condition.dtype)
+    dvdt = jnp.where(d_v > 0, jnp.sqrt(jnp.where(d_v > 0, d_v, 1.0)), 0.0)
+    dxidt = jnp.where(d_xi > 0, jnp.sqrt(jnp.where(d_xi > 0, d_xi, 1.0)), 0.0)
     #Off diagonals between position an dvelocity are zero at zeroth order
     Dxv=jnp.zeros((2,3))
     Dvx=jnp.zeros((3,2))
@@ -415,31 +439,43 @@ def GuidingCenterCollisionsDrift(t,
     q = particles.charge
     m = particles.mass
     u, sign, xi, slope = _speed_pitch(v, xi)  # rates at u = |v|; v keeps its sign in the odd drift terms
+    v_pos = u > 0
+    u_safe = jnp.where(v_pos, u, 1.0)
+    v_safe = sign * u_safe
 
     vpar=xi*v
 
     points = jnp.array([x, y, z])
     B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
     mu = (m*v**2/2 - m*vpar**2/2)/AbsB
-    p=m*v
+    p_safe = m * v_safe
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
+    E_vec = _eval_E(electric_field, field, points, t)
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*E_vec+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
     indeces_species=species.species_indeces
-    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
-    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
-    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
-    dnu_par=sign*jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u, points,species),axis=0)
-    Diffusion_par=p**2/2.*nu_par
-    Diffusion_perp=p**2/2.*nu_D 
-    d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
+    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    dnu_par=sign*jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    Diffusion_par=p_safe**2/2.*nu_par
+    d_Diffusion_par_dp=p_safe*nu_par+p_safe**2/2.*dnu_par/m
     dxdt =  tag_gc*(Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg)
 
     # Work done by E and by d|B|/dt at fixed mu, d(m v^2/2)/dt = q E.dx/dt + mu d|B|/dt, which changes v and xi = v_par/v.
     dAbsB_dt = jax.jacfwd(lambda tau: field.AbsB(points, tau))(t) if isinstance(field, TimeDependentField) else 0.0
-    power = (q*jnp.dot(_eval_E(electric_field, field, points, t), dxdt) + tag_gc*mu*dAbsB_dt)/(m*v)
-    dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m+power  #equation format was in p=m*v so we divide by m)
-    dxidt = slope*(-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5-xi*power/v)
+    power = jnp.where(
+        v_pos,
+        (q*jnp.dot(E_vec, dxdt) + tag_gc*mu*dAbsB_dt)/(m*v_safe),
+        tag_gc*q*xi*jnp.dot(E_vec, B_contra/AbsB)/m,
+    )
+    coll_dvdt = jnp.where(v_pos, (-nu_s*p_safe+2.*Diffusion_par/p_safe+d_Diffusion_par_dp*0.5)/m, 0.0)
+    dvdt = coll_dvdt + power
+    dxidt = jnp.where(
+        v_pos,
+        slope*(-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/(m*v_safe)*tag_gc-0.5*xi*nu_D-xi*power/v_safe),
+        0.0,
+    )
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
