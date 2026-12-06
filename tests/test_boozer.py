@@ -279,7 +279,7 @@ def test_from_arrays_rejects_misaligned_tables(position):
         BoozerField.from_arrays(*args, dpsi_ds=PSI0, nfp=1)
 
 
-@pytest.mark.parametrize("method", ["rk4", "dopri8", "dopri5", "adaptive", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("dopri8", marks=pytest.mark.slow), "dopri5", "adaptive", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     """Axisymmetry: E and P_zeta = m v_par G / B - q iota psi0 s are invariants (White 2014)."""
     field = tokamak()
@@ -490,7 +490,7 @@ def stix_rate(species, n_e=1e20, T_e=1.0e4 * ELEMENTARY_CHARGE):
     return chandrasekhar / (2 * x / (3 * np.sqrt(np.pi))) / tau
 
 
-@pytest.mark.parametrize("method", ["dopri8", "adaptive8"])
+@pytest.mark.parametrize("method", ["dopri8", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_orbits_slow_down_at_the_drag_rate(method):
     """Drift plus collisions in one trace: the mean speed of confined alphas decays at the drag rate."""
     species = electron_background()
@@ -545,6 +545,7 @@ def test_marker_ids_are_validated(ids):
                      progress=False)
 
 
+@pytest.mark.slow
 def test_paired_runs_share_their_collisional_noise():
     """With kicks on a fixed collision clock, a perturbed field (the wave switched on) changes the adaptive orbit
     steps but not the noise: the variance of the paired difference in deposited energy is at least 10 times below
@@ -631,7 +632,7 @@ def test_adaptive_and_fixed_steps_follow_one_brownian_path():
     assert np.var(a[:, 4] - b[:, 4]) * 100 <= np.var(c[:, 4] - b[:, 4])
 
 
-@pytest.mark.parametrize("method", ["rk4", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_trace_has_finite_difference_tangents(method):
     """Under jit and vmap, the forward tangent of the end parallel velocity with respect to the birth pitch matches a central
     difference with the same noise."""
@@ -785,6 +786,7 @@ def test_sine_spectrum_derivatives_cutoff_and_axis():
             BoozerField.from_booz(*args, **flux, bmns=invalid)
 
 
+@pytest.mark.slow
 def test_sine_orbits_match_rotated_cosine_field():
     s, shift = np.linspace(0.005, 0.995, 50), 0.7
     bmnc = np.stack([np.full_like(s, B0), -B0*EPS*np.sqrt(s)*np.cos(shift)])
