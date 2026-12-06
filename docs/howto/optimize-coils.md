@@ -3,7 +3,7 @@
 ## From a case file
 
 An `[optimize]` table optimizes coils for the boundary of the `wout` in
-`[field]`. Without keys it uses sizes and penalty thresholds scaled by the
+`[field]`, scaled to ARIES-CS size first unless `scale_to_aries_cs = false`. Without keys it uses sizes and penalty thresholds scaled by the
 major radius `R` of the boundary (coils of minor radius `R / 2`, curvature
 below `5 / R`, coil-coil distance above `R / 10`, coil-boundary distance above
 `3 R / 10`); set them explicitly for compact or very elongated configurations:

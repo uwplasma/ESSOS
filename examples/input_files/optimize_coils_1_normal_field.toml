@@ -2,6 +2,7 @@
 # reactor-scale QA boundary and the coil length only; the other penalties are turned off.
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
 
 [optimize]
 coils_per_half_period = 3

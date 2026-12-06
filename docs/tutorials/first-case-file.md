@@ -38,6 +38,9 @@ trace = np.load("alphas_trace.npz")
 print(trace["trajectories"].shape, trace["lost_times"])   # lost_times is -1 for a confined orbit
 ```
 
+`scale_to_aries_cs = true` is the default for a wout without coils: the
+equilibrium is first scaled to ARIES-CS size, which changes nothing for this
+reactor-scale file (the factors are 1, written to the summary).
 Change `s`, `particles` or `time_s` and run again; `essos --help` lists every
 other key.
 

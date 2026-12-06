@@ -2,6 +2,7 @@
 # model = "guiding_center" the same file traces their guiding centres, for comparison.
 [field]
 coils = "ESSOS_biot_savart_LandremanPaulQA.json"
+scale_to_aries_cs = false   # coils have a size of their own
 
 [trace]
 model = "full_orbit"
