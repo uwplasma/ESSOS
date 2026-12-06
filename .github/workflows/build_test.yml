@@ -140,14 +140,14 @@ jobs:
       run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
 
   # Nightly and manual runs only, so no pull-request code reaches the GPU machine: the whole suite on Linux x86
-  # (the other full runs are on macOS arm64) and the GPU-marked tests on the office CUDA runner.
+  # (the other full runs are on macOS arm64) on an office CPU runner, and the GPU-marked tests on its CUDA runner.
   linux-gpu:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         include:
-        - {name: "Linux x86, Python 3.12", runner: '"ubuntu-latest"', jax: "jax", tests: ""}
+        - {name: "Linux x86, Python 3.12", runner: '["self-hosted","Linux","uwplasma-cpu"]', jax: "jax", tests: ""}
         - {name: "CUDA GPU", runner: '["self-hosted","Linux","uwplasma-gpu"]', jax: "jax[cuda12]", tests: "-m gpu"}
     runs-on: ${{ fromJSON(matrix.runner) }}
     name: ${{ matrix.name }}

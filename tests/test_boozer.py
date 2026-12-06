@@ -1319,4 +1319,4 @@ def test_aries_cs_alpha_losses_match_vmex():
     result = trace_boozer(field, *births.T, speed=speed, mass=M, charge=Q, tmax=1e-2, progress=False)
     sigma = np.hypot(np.sqrt(0.136 * 0.864 / n), 0.011)
     assert abs(result.lost.mean() - 0.136) < 3 * sigma
-    assert 0 < result.energy_loss_fraction() <= result.lost.mean()
+    assert 0 < result.energy_loss_fraction() <= result.lost.mean() + 1e-9  # collisionless: energy ratio 1 to roundoff
