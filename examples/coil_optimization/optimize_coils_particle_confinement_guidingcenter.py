@@ -4,12 +4,12 @@ from time import time
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.dynamics import Particles, Tracing
-from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.coils import Coils, create_equally_spaced_curves
 from jax import vmap, jit
 #  In this exmple, `scipy.optimize.least_squares` is used, but any other optimizer, e.g. from 
 #  `scipy.optimize.minimize`, can be used as well and may even be preferable.
 from scipy.optimize import least_squares
-from essos.losses import custom_loss
+from essos.losses import CustomLoss
 from essos.fields import BiotSavart
 
 # Particle optimization parameters
@@ -18,7 +18,7 @@ NPARTICLES = 10
 MAXTIME_TRACING = 1e-4
 NUMBER_COILS_PER_HALF_FIELD_PERIOD = 3
 NUMBER_OF_FIELD_PERIODS = 2
-MODEL = 'GuidingCenterAdaptative' 
+MODEL = 'GuidingCenterAdaptive' 
 TIMESTEP=1.e-14
 TRACE_TOLERANCE=1e-8
 NUM_STEPS=1000
@@ -40,7 +40,7 @@ COIL_CURRENT = 1.84e7  # Amperes (optimization does not depend on current magnit
 MAXIMUM_FUNCTION_EVALUATIONS =200
 
 # Initialize coils
-init_curves = CreateEquallySpacedCurves(n_curves=N_COILS,
+init_curves = create_equally_spaced_curves(n_curves=N_COILS,
                                    order=FOURIER_ORDER,
                                    R=LARGE_R, r=SMALL_R,
                                    n_segments=N_SEGMENTS,
@@ -57,10 +57,10 @@ CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 0.4
 BAXIS_WEIGHT = 1.; BAXIS_TARGET = 5.7
 RADIAL_DRIFT_WEIGHT = 1.
 
-def loss_particle_radial_drift(field, particles, timestep=1.e-8, maxtime=1e-4, num_steps=300, trace_tolerance=1e-5, model='GuidingCenterAdaptative',boundary=None):
+def loss_particle_radial_drift(field, particles, timestep=1.e-8, tmax=1e-4, n_save=300, rtol=1e-5, model='GuidingCenterAdaptive',boundary=None):
     particles.to_full_orbit(field)
-    tracing = Tracing(field=field, model=model, particles=particles, maxtime=maxtime,
-                      timestep=timestep,times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance,boundary=boundary)
+    tracing = Tracing(field=field, model=model, particles=particles, tmax=tmax,
+                      timestep=timestep,n_save=n_save, rtol=rtol,boundary=boundary)
     xyz = tracing.trajectories[:,:, :3]
     R_axis=field.r_axis
     Z_axis=field.z_axis
@@ -68,14 +68,14 @@ def loss_particle_radial_drift(field, particles, timestep=1.e-8, maxtime=1e-4, n
     r_cross=jnp.sqrt(jnp.square(jnp.sqrt(jnp.square(xyz[:,:,0])+jnp.square(xyz[:,:,1]))-R_axis+1.e-12)+jnp.square(xyz[:,:,2]-Z_axis+1.e-12))
     return jnp.average(r_cross[:,-1])  # Average radial end position of all particles at the end of the tracing, ideally this should be zero for perfect confinement
 
-def normB_axis(field, npoints=15):
+def norm_b_axis(field, npoints=15):
     R_axis=field.r_axis
     phi_array = jnp.linspace(0, 2 * jnp.pi, npoints)
     B_axis = vmap(lambda phi: field.AbsB(jnp.array([R_axis * jnp.cos(phi), R_axis * jnp.sin(phi), 0])))(phi_array)
     return B_axis
 
-def loss_normB_axis_average(field,npoints=15, target_B=BAXIS_TARGET):
-    B_axis = normB_axis(field, npoints)
+def loss_norm_b_axis_average(field,npoints=15, target_B=BAXIS_TARGET):
+    B_axis = norm_b_axis(field, npoints)
     return jnp.abs(jnp.average(B_axis)-target_B)
 
 def loss_length(field,length_target=LENGTH_TARGET):
@@ -93,10 +93,10 @@ particles = Particles(initial_xyz=initial_xyz)
 
 
 """ Defining custom losses """
-L_radial_drift= custom_loss(loss_particle_radial_drift, "field", particles=particles, timestep=TIMESTEP, maxtime=MAXTIME_TRACING, num_steps=NUM_STEPS, trace_tolerance=TRACE_TOLERANCE, model=MODEL) 
-L_B_axis= custom_loss(loss_normB_axis_average, "field")
-L_length = custom_loss(loss_length, "field")
-L_curvature = custom_loss(loss_curvature, "field")
+L_radial_drift= CustomLoss(loss_particle_radial_drift, "field", particles=particles, timestep=TIMESTEP, tmax=MAXTIME_TRACING, n_save=NUM_STEPS, rtol=TRACE_TOLERANCE, model=MODEL)
+L_B_axis= CustomLoss(loss_norm_b_axis_average, "field")
+L_length = CustomLoss(loss_length, "field")
+L_curvature = CustomLoss(loss_curvature, "field")
 """ Defining total loss + setting dependencies """
 L_total = RADIAL_DRIFT_WEIGHT*L_radial_drift + L_B_axis + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature
 
@@ -119,8 +119,8 @@ phi_array_plot = jnp.linspace(0, 2*jnp.pi, NPARTICLES_PLOT)
 initial_xyz_plot=jnp.array([LARGE_R*jnp.cos(phi_array_plot), LARGE_R*jnp.sin(phi_array_plot), 0*phi_array_plot]).T
 particles_plot = Particles(initial_xyz=initial_xyz_plot)
 particles_plot.to_full_orbit(opt_field)
-tracing_initial = Tracing(field=init_field, particles=particles_plot, maxtime=MAXTIME_TRACING_PLOT, model=MODEL, times_to_trace=NUM_STEPS, timestep=TIMESTEP, atol=TRACE_TOLERANCE, rtol=TRACE_TOLERANCE)
-tracing_optimized = Tracing(field=opt_field, particles=particles_plot, maxtime=MAXTIME_TRACING_PLOT, model=MODEL, times_to_trace=NUM_STEPS, timestep=TIMESTEP, atol=TRACE_TOLERANCE, rtol=TRACE_TOLERANCE)
+tracing_initial = Tracing(field=init_field, particles=particles_plot, tmax=MAXTIME_TRACING_PLOT, model=MODEL, n_save=NUM_STEPS, timestep=TIMESTEP, atol=TRACE_TOLERANCE, rtol=TRACE_TOLERANCE)
+tracing_optimized = Tracing(field=opt_field, particles=particles_plot, tmax=MAXTIME_TRACING_PLOT, model=MODEL, n_save=NUM_STEPS, timestep=TIMESTEP, atol=TRACE_TOLERANCE, rtol=TRACE_TOLERANCE)
 
 # Plot trajectories, before and after optimization
 fig = plt.figure(figsize=(9, 8))

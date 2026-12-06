@@ -7,11 +7,11 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELECTRON_MASS,PROTON_MASS
 from essos.dynamics import (
-    FieldLine,
-    FieldLineArclength,
-    FieldLineToroidal,
-    GuidingCenter,
-    Lorentz,
+    field_line,
+    field_line_arclength,
+    field_line_toroidal,
+    guiding_center,
+    lorentz,
     Particles,
     Tracing,
     LevelsetStoppingCriterion,
@@ -118,13 +118,13 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
 
-    derivative = FieldLineArclength(0.0, jnp.zeros(3), ScaledField())
+    derivative = field_line_arclength(0.0, jnp.zeros(3), ScaledField())
     assert jnp.allclose(derivative, jnp.array([0.6, 0.8, 0.0]))
 
     tracing = Tracing(
-        field=ScaledField(), model="FieldLineArclength",
-        initial_conditions=jnp.zeros((1, 3)), maxtime=2.0,
-        timestep=0.1, times_to_trace=11)
+        field=ScaledField(), model="FieldLineArcLength",
+        initial_conditions=jnp.zeros((1, 3)), tmax=2.0,
+        timestep=0.1, n_save=11)
     assert jnp.allclose(
         tracing.trajectories[0, -1], jnp.array([1.2, 1.6, 0.0]))
 
@@ -137,8 +137,8 @@ def test_tracing_is_differentiable_in_its_initial_conditions():
             return jnp.array([3.0, 4.0, 0.0])
 
     def end_x(x0):
-        tracing = Tracing(field=ScaledField(), model="FieldLineArclength", initial_conditions=x0,
-                          maxtime=2.0, timestep=0.1, times_to_trace=11)
+        tracing = Tracing(field=ScaledField(), model="FieldLineArcLength", initial_conditions=x0,
+                          tmax=2.0, timestep=0.1, n_save=11)
         return tracing.trajectories[0, -1, 0]
 
     assert jnp.allclose(jax.grad(end_x)(jnp.zeros((1, 3))), jnp.array([[1.0, 0.0, 0.0]]))
@@ -152,13 +152,13 @@ def test_toroidal_fieldline_uses_third_coordinate_as_parameter():
         def toroidal_angle_batch(self, points):
             return points[:, 2]
 
-    derivative = FieldLineToroidal(0.0, jnp.zeros(3), FluxField())
+    derivative = field_line_toroidal(0.0, jnp.zeros(3), FluxField())
     assert jnp.allclose(derivative, jnp.array([0.0, 0.5, 1.0]))
 
     tracing = Tracing(
         field=FluxField(), model="FieldLineToroidal",
-        initial_conditions=jnp.zeros((1, 3)), maxtime=2.0,
-        timestep=0.1, times_to_trace=11)
+        initial_conditions=jnp.zeros((1, 3)), tmax=2.0,
+        timestep=0.1, n_save=11)
     assert jnp.allclose(tracing.trajectories[0, -1], jnp.array([0.0, 1.0, 2.0]))
     assert jnp.allclose(tracing.toroidal_angles[0], tracing.trajectories[0, :, 2])
 
@@ -172,7 +172,7 @@ def test_periodic_fieldline_accuracy_is_independent_of_angle_origin(atol):
     offsets = 2*jnp.pi*jnp.array([0., 10000.])
     seeds = jnp.tile(jnp.array([.5, .2, .3]), (2, 1)).at[:, 1:].add(offsets[:, None])
     tracing = Tracing(field=PeriodicField(), model="FieldLineToroidal", initial_conditions=seeds,
-                      maxtime=20*jnp.pi, timestep=.1, times_to_trace=65,
+                      tmax=20*jnp.pi, timestep=.1, n_save=65,
                       rtol=1e-7, atol=atol, progress=False)
     theta = tracing.trajectories[:, :, 1] - offsets[:, None]
     # Exact first integral: theta + epsilon*sin(theta) - phi is constant.
@@ -189,7 +189,7 @@ def _tolerance_controller(model, axis_regular, flag=False, atol=1e-8, size=4):
     tracing.initial_conditions = jnp.ones((1, size))
     tracing.rtol, tracing.atol = 1e-7, atol
     tracing.timestep, tracing.solver = .1, None
-    tracing.ODE_term = diffrax.ODETerm(lambda t, y, args: jnp.ones_like(y))
+    tracing.ode_term = diffrax.ODETerm(lambda t, y, args: jnp.ones_like(y))
     return tracing, tracing._terms(None, flag=flag)
 
 
@@ -198,7 +198,7 @@ def _tolerance_controller(model, axis_regular, flag=False, atol=1e-8, size=4):
 @pytest.mark.parametrize("atol", [1e-8, 0])
 @pytest.mark.parametrize("size", [4, 5])
 def test_vmec_controller_error_budget_is_independent_of_phi_and_theta_winding(flag, angle_name, atol, size):
-    tracing, (terms, solver, controller) = _tolerance_controller("GuidingCenterAdaptative", True, flag, atol, size)
+    tracing, (terms, solver, controller) = _tolerance_controller("GuidingCenterAdaptive", True, flag, atol, size)
     angle = 2 if angle_name == "phi" else size
     y = jnp.array([.5, .3, .2, .7] + ([.9] if size == 5 else []) + [.4] + ([0.] if flag else []))
     error = jnp.zeros_like(y).at[angle].set(1e-5)
@@ -220,7 +220,7 @@ def test_vmec_controller_error_budget_is_independent_of_phi_and_theta_winding(fl
 def test_angular_tolerance_change_preserves_cartesian_and_fixed_step_paths(monkeypatch):
     import diffrax
 
-    tracing, (_, _, controller) = _tolerance_controller("FullOrbitAdaptative", False)
+    tracing, (_, _, controller) = _tolerance_controller("FullOrbitAdaptive", False)
     assert controller.rtol is tracing.rtol and controller.atol is tracing.atol
     tracing.model, tracing._axis_regular = "GuidingCenter", True
     def unexpected(*args):
@@ -238,16 +238,16 @@ def test_trace_field_lines_selects_clear_physical_parameterizations(capsys):
             return points[:, 2]
 
     arclength = trace_field_lines(
-        MockField(), jnp.zeros((1, 3)), length=2.0, samples=11,
-        tolerance=1.0e-8, progress=False, label="Cartesian test")
+        MockField(), jnp.zeros((1, 3)), length=2.0, n_save=11,
+        rtol=1.0e-8, progress=False, label="Cartesian test")
     toroidal = trace_field_lines(
-        FluxField(), jnp.zeros((1, 3)), toroidal_turns=0.5, samples=11,
-        tolerance=1.0e-8, progress=False, label=None)
+        FluxField(), jnp.zeros((1, 3)), toroidal_turns=0.5, n_save=11,
+        rtol=1.0e-8, progress=False, label=None)
 
-    assert arclength.model == "FieldLineArclength"
+    assert arclength.model == "FieldLineArcLength"
     assert toroidal.model == "FieldLineToroidal"
-    assert float(arclength.maxtime) == pytest.approx(2.0)
-    assert float(toroidal.maxtime) == pytest.approx(float(jnp.pi))
+    assert float(arclength.tmax) == pytest.approx(2.0)
+    assert float(toroidal.tmax) == pytest.approx(float(jnp.pi))
     assert "Tracing Cartesian test" in capsys.readouterr().out
 
 
@@ -261,7 +261,7 @@ def test_trace_field_lines_reports_stops_and_uses_batched_coordinates(capsys):
             return 0.2 - xyz[0]
 
     result = trace_field_lines(
-        BatchedField(), jnp.zeros((1, 3)), length=1.0, samples=11,
+        BatchedField(), jnp.zeros((1, 3)), length=1.0, n_save=11,
         stopping_criteria=LevelsetStoppingCriterion(PlaneClassifier()),
         progress=False, label="bounded test")
     assert result.boundary_hits.tolist() == [True]
@@ -275,11 +275,11 @@ def test_trace_field_lines_requires_one_extent(kwargs):
 
 
 @pytest.mark.parametrize("kwargs, message", (
-    ({"length": 1.0, "samples": 1}, "samples"),
+    ({"length": 1.0, "n_save": 1}, "n_save"),
     ({"length": 0.0}, "length"),
     ({"toroidal_turns": 0.0}, "toroidal_turns"),
 ))
-def test_trace_field_lines_validates_positive_extent_and_samples(kwargs, message):
+def test_trace_field_lines_validates_positive_extent_and_n_save(kwargs, message):
     with pytest.raises(ValueError, match=message):
         trace_field_lines(MockField(), jnp.zeros((1, 3)), progress=False, **kwargs)
 
@@ -319,19 +319,19 @@ def test_particles_initialization(particles):
 def test_guiding_center(field, particles,electric_field):
     initial_conditions = jnp.array([1.0, 0.0, 0.0, 1])
     t = 0.0
-    result = GuidingCenter(t, initial_conditions, (field, particles,electric_field))
+    result = guiding_center(t, initial_conditions, (field, particles,electric_field))
     assert result.shape == (4,)
 
 def test_lorentz(field, particles):
     initial_condition = jnp.array([1.0, 0.0, 0.0, 0.1, 0.1, 0.1])
     t = 0.0
-    result = Lorentz(t, initial_condition, (field, particles))
+    result = lorentz(t, initial_condition, (field, particles))
     assert result.shape == (6,)
 
 def test_field_line(field):
     initial_condition = jnp.array([1.0, 0.0, 0.0])
     t = 0.0
-    result = FieldLine(t, initial_condition, field)
+    result = field_line(t, initial_condition, field)
     assert result.shape == (3,)
 
 
@@ -362,15 +362,15 @@ def test_axis_regular_vector_field_maps_back_to_the_flux_field():
 def test_vmec_axis_events_cover_every_guiding_center_stepper():
     assert _VMEC_GUIDING_CENTER_MODELS == {
         "GuidingCenter",
-        "GuidingCenterAdaptative",
+        "GuidingCenterAdaptive",
         "GuidingCenterCollisions",
         "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
-        "GuidingCenterCollisionsMuAdaptative",
+        "GuidingCenterCollisionsMuAdaptive",
     }
     assert "FullOrbit" not in _VMEC_GUIDING_CENTER_MODELS
-    assert "FullOrbitAdaptative" not in _VMEC_GUIDING_CENTER_MODELS
-    assert "FullOrbit_Boris" not in _VMEC_GUIDING_CENTER_MODELS
+    assert "FullOrbitAdaptive" not in _VMEC_GUIDING_CENTER_MODELS
+    assert "FullOrbitBoris" not in _VMEC_GUIDING_CENTER_MODELS
 
 
 def test_levelset_stopping_criterion_stops_and_fills_field_line():
@@ -380,9 +380,9 @@ def test_levelset_stopping_criterion_stops_and_fills_field_line():
 
     criterion = LevelsetStoppingCriterion(PlaneClassifier(), maximum_distance=0.2)
     tracing = Tracing(
-        field=MockField(), model="FieldLineAdaptative",
+        field=MockField(), model="FieldLineAdaptive",
         initial_conditions=jnp.array([[1.0, 0.0, 0.0]]),
-        maxtime=1.0, timestep=0.01, times_to_trace=21,
+        tmax=1.0, timestep=0.01, n_save=21,
         stopping_criteria=criterion,
     )
 
@@ -442,9 +442,6 @@ def test_levelset_stopping_criterion_validates_inputs():
         LevelsetStoppingCriterion(MockField(), maximum_distance=-0.1)
     with pytest.raises(TypeError, match="evaluate_xyz"):
         LevelsetStoppingCriterion(object())
-    with pytest.raises(ValueError, match="condition or stopping_criteria"):
-        Tracing(field=MockField(), model="FieldLine", initial_conditions=jnp.ones((1, 3)),
-                condition=lambda *args: False, stopping_criteria=lambda *args: False)
     with pytest.raises(ValueError, match="callable criteria"):
         Tracing(field=MockField(), model="FieldLine", initial_conditions=jnp.ones((1, 3)),
                 stopping_criteria=[])
@@ -466,10 +463,10 @@ def test_surface_classifier_signed_distance_for_circular_torus():
 
 def test_vmec_fieldline_uses_the_lcfs_event():
     tracing = Tracing(
-        field=MockVmec(), model="FieldLineArclength",
+        field=MockVmec(), model="FieldLineArcLength",
         initial_conditions=jnp.array([[0.5, 0.0, 0.0]]),
-        maxtime=0.01, timestep=0.001, times_to_trace=3)
-    assert callable(tracing.condition)
+        tmax=0.01, timestep=0.001, n_save=3)
+    assert callable(tracing.event)
 
 
 WOUT_QA = str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
@@ -499,7 +496,7 @@ def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature()
     particles = Particles(initial_xyz=xyz, initial_xyz_fullorbit=xyz, mass=PROTON_MASS, charge=ELEMENTARY_CHARGE,
                           initial_vxvyvz=vth * jax.random.normal(jax.random.key(0), (n, 3)))
     trace = Tracing(field=_UniformField((0., 0., 1.), magnitude=1e-6), particles=particles, species=species,
-                    model="FullOrbitCollisions", maxtime=2 / nu, timestep=1e-2 / nu, times_to_trace=6,
+                    model="FullOrbitCollisions", tmax=2 / nu, timestep=1e-2 / nu, n_save=6,
                     rtol=1e-4, atol=1e-4)
     energy = 0.5 * PROTON_MASS * jnp.sum(trace.trajectories[:, :, 3:]**2, axis=-1) / (1.5 * temperature)
     error = np.sqrt(2 / 3 / n)
@@ -510,8 +507,8 @@ def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
     """The orbit born at s = 1e-7 used to stop at once, at s <= axis_threshold = 1e-6."""
     monkeypatch.delenv("ESSOS_PROGRESS")  # default progress must not break the vmapped segment loop
     particles = _near_axis_particles()
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterAdaptative",
-                      particles=particles, maxtime=2e-5, timestep=1e-9, times_to_trace=200,
+    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterAdaptive",
+                      particles=particles, tmax=2e-5, timestep=1e-9, n_save=200,
                       atol=1e-9, rtol=1e-9)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any() and not tracing.boundary_hits.any()
@@ -522,17 +519,16 @@ def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
     assert jnp.abs(tracing.energy() / particles.energy - 1).max() < 1e-5
 
 
-def test_vmec_guiding_center_condition_sees_flux_coordinates():
-    def below(t, y, args, **kwargs):
-        return y[0] < 5e-3
+def test_vmec_guiding_center_stopping_criteria_see_flux_coordinates():
+    def above(t, y, args, **kwargs):
+        return y[0] - 5e-3
 
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterAdaptative",
-                      particles=_near_axis_particles(), maxtime=2e-5, timestep=1e-9, times_to_trace=200,
-                      atol=1e-9, rtol=1e-9, condition=below)
+    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterAdaptive",
+                      particles=_near_axis_particles(), tmax=2e-5, timestep=1e-9, n_save=200,
+                      atol=1e-9, rtol=1e-9, stopping_criteria=above)
     s = tracing.trajectories[:, :, 0]
-    stopped = ~jnp.isfinite(s[:, -1])
-    assert stopped.all()
-    assert (jnp.where(jnp.isfinite(s), s, 1.0).min(axis=1) > 4e-3).all()
+    assert jnp.isfinite(s).all() and tracing.boundary_hits.any()
+    assert (s[:, -1] == s[:, -2]).all()  # every orbit is held once it is outside s > 5e-3
 
 
 @pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
@@ -541,7 +537,7 @@ def test_vmec_collisional_guiding_centers_cross_the_magnetic_axis(model):
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e20, 1e20]),
                                 T_array=jnp.array([1e4, 1e4]))
     tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=_near_axis_particles(),
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=100, species=species)
+                      tmax=2e-5, timestep=1e-8, n_save=100, species=species)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any()
     assert jnp.isfinite(tracing.trajectories).all()
@@ -554,7 +550,7 @@ def test_tracing_initialization(field, particles,electric_field):
     y = jnp.zeros(particles.nparticles)
     z = jnp.zeros(particles.nparticles)
     initial_conditions =jnp.array([x, y, z]).T
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenter', particles=particles, times_to_trace=200)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenter', particles=particles, n_save=200)
     assert tracing.field == field
     assert tracing.model == 'GuidingCenter'
     assert tracing.initial_conditions.shape == (particles.nparticles, 4)
@@ -565,7 +561,7 @@ def test_tracing_trace(field, particles,electric_field):
     y = jnp.zeros(particles.nparticles)
     z = jnp.zeros(particles.nparticles)
     initial_conditions =jnp.array([x, y, z]).T
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenter', particles=particles, times_to_trace=200)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenter', particles=particles, n_save=200)
     trajectories = tracing.trace()
     assert trajectories.shape == (particles.nparticles, 200, 4)
 
@@ -574,7 +570,7 @@ def test_tracing_trace_adaptative(field, particles,electric_field):
     y = jnp.zeros(particles.nparticles)
     z = jnp.zeros(particles.nparticles)
     initial_conditions =jnp.array([x, y, z]).T
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterAdaptative', particles=particles, times_to_trace=200)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterAdaptive', particles=particles, n_save=200)
     trajectories = tracing.trace()
     assert trajectories.shape == (particles.nparticles, 200, 4)
 
@@ -593,7 +589,7 @@ def test_tracing_trace_collisions_fixed(field, particles,electric_field):
     n_array=jnp.array([n0,n0])
     T_array=jnp.array([T0,T0])
     species = BackgroundSpecies(number_species=number_species, mass_array=mass_array, charge_array=charge_array, n_array=n_array, T_array=T_array)
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuFixed', particles=particles, times_to_trace=200,maxtime=1.e-6,species=species)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuFixed', particles=particles, n_save=200,tmax=1.e-6,species=species)
     trajectories = tracing.trace()
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
@@ -613,7 +609,7 @@ def test_tracing_trace_collisions_ito(field, particles,electric_field):
     n_array=jnp.array([n0,n0])
     T_array=jnp.array([T0,T0])
     species = BackgroundSpecies(number_species=number_species, mass_array=mass_array, charge_array=charge_array, n_array=n_array, T_array=T_array)
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuIto', particles=particles, times_to_trace=200,maxtime=1.e-6,species=species)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuIto', particles=particles, n_save=200,tmax=1.e-6,species=species)
     trajectories = tracing.trace()
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
@@ -633,7 +629,7 @@ def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     n_array=jnp.array([n0,n0])
     T_array=jnp.array([T0,T0])
     species = BackgroundSpecies(number_species=number_species, mass_array=mass_array, charge_array=charge_array, n_array=n_array, T_array=T_array)
-    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuAdaptative', particles=particles, times_to_trace=200,maxtime=1.e-6,species=species)
+    tracing = Tracing(initial_conditions=initial_conditions, field=field,electric_field=electric_field, model='GuidingCenterCollisionsMuAdaptive', particles=particles, n_save=200,tmax=1.e-6,species=species)
     trajectories = tracing.trace()
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
@@ -651,7 +647,7 @@ def test_tracing_max_steps_is_configurable_and_bounded():
     from essos.dynamics import Tracing
 
     default = inspect.signature(Tracing).parameters["max_steps"].default
-    assert default is None  # derived from maxtime and timestep
+    assert default is None  # derived from tmax and timestep
 
     source = inspect.getsource(Tracing)
     assert "max_steps=10000000000" not in source
@@ -695,8 +691,8 @@ def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypat
     def below_ceiling(t, y, args, **kwargs):
         return ceiling - y[2]
     trace = Tracing(field=field, particles=particles, species=species,
-                    model="FullOrbitCollisions", maxtime=1e-5, timestep=1e-7,
-                    times_to_trace=3, rtol=1e-6, atol=1e-7,
+                    model="FullOrbitCollisions", tmax=1e-5, timestep=1e-7,
+                    n_save=3, rtol=1e-6, atol=1e-7,
                     stopping_criteria=below_ceiling if stop else None)
     assert trace.trajectories.shape == (1, 3, 6)
     assert jnp.all(jnp.isfinite(trace.trajectories))
@@ -710,8 +706,8 @@ def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypat
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
 def test_tracing_pytree_round_trip_and_jit():
-    """Unflatten re-ran __init__ with times as times_to_trace, passed both
-    condition and stopping_criteria, and dropped species and boundary."""
+    """Unflatten re-ran __init__ with times as n_save and dropped
+    species, boundary and stopping_criteria."""
     field = _UniformField((0., 0., 1.), magnitude=1e-3)
     particles = Particles([[1., 0., 0.]], [.5], field=field)
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
@@ -719,11 +715,11 @@ def test_tracing_pytree_round_trip_and_jit():
     def below_ceiling(t, y, args, **kwargs):
         return 1.0 - y[2]
     trace = Tracing(field=field, particles=particles, species=species, model="FullOrbitCollisions",
-                    maxtime=1e-6, timestep=1e-7, times_to_trace=3, stopping_criteria=below_ceiling)
+                    tmax=1e-6, timestep=1e-7, n_save=3, stopping_criteria=below_ceiling)
     leaves, treedef = jax.tree_util.tree_flatten(trace)
     rebuilt = jax.tree_util.tree_unflatten(treedef, leaves)
-    assert rebuilt.species is species and rebuilt.times_to_trace == 3
-    assert rebuilt.stopping_criteria == trace.stopping_criteria and rebuilt.condition is trace.condition
+    assert rebuilt.species is species and rebuilt.n_save == 3
+    assert rebuilt.stopping_criteria == trace.stopping_criteria and rebuilt.event is trace.event
     np.testing.assert_array_equal(rebuilt.times, trace.times)
     np.testing.assert_array_equal(rebuilt.trajectories, trace.trajectories)
     np.testing.assert_allclose(jax.jit(lambda tr: tr.energy())(trace), trace.energy(), rtol=1e-12)
@@ -749,14 +745,14 @@ class _MuField:
 
 def _mu_collision_setup(v, xi):
     from essos.constants import SPEED_OF_LIGHT
-    from essos.dynamics import Electric_field_zero
+    from essos.dynamics import ElectricFieldZero
     m = PROTON_MASS
     particles = type("P", (), {"mass": m, "charge": 1.602176634e-19})()
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e20]), jnp.array([1e3]))
     scale = jnp.array([SPEED_OF_LIGHT, SPEED_OF_LIGHT**2 * m])
     z = jnp.array([xi * v, m * v**2 * (1 - xi**2) / 4.0])
     state = jnp.concatenate([jnp.array([1., 0., 0.]), z / scale])
-    return state, scale, (_MuField(), particles, Electric_field_zero(), species, 1.0)
+    return state, scale, (_MuField(), particles, ElectricFieldZero(), species, 1.0)
 
 
 def _enable_x64():
@@ -769,15 +765,15 @@ def _enable_x64():
 
 @pytest.mark.parametrize("xi", [0., .3, 1., -1.])
 def test_zero_density_mu_collisions_have_zero_noise_and_collisionless_drift(xi):
-    from essos.dynamics import (GuidingCenterCollisionsDiffusionMu,
-                                GuidingCenterCollisionsDriftMuIto,
-                                GuidingCenterCollisionsDriftMuStratonovich)
+    from essos.dynamics import (guiding_center_collisions_diffusion_mu,
+                                guiding_center_collisions_drift_mu_ito,
+                                guiding_center_collisions_drift_mu_stratonovich)
     with _enable_x64()():
         state, scale, args = _mu_collision_setup(1e5, xi)
         absent = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]),
                                    jnp.array([0.]), jnp.array([1e3]))
         args = (*args[:3], absent, args[4])
-        noise = lambda y: GuidingCenterCollisionsDiffusionMu(0., y, args)
+        noise = lambda y: guiding_center_collisions_diffusion_mu(0., y, args)
         sigma, tangent = jax.jvp(noise, (state,), (jnp.ones(5),))
         np.testing.assert_array_equal(sigma, np.zeros((5, 5)))
         np.testing.assert_array_equal(tangent, np.zeros((5, 5)))
@@ -786,7 +782,7 @@ def test_zero_density_mu_collisions_have_zero_noise_and_collisionless_drift(xi):
         np.testing.assert_array_equal(sigma, np.zeros((2, 5, 5)))
         np.testing.assert_array_equal(tangent, np.zeros((2, 5, 5)))
         expected = np.array([0., 0., state[3]*scale[0], 0., 0.])
-        for drift in (GuidingCenterCollisionsDriftMuIto, GuidingCenterCollisionsDriftMuStratonovich):
+        for drift in (guiding_center_collisions_drift_mu_ito, guiding_center_collisions_drift_mu_stratonovich):
             np.testing.assert_allclose(drift(0., state, args), expected, rtol=1e-14, atol=1e-14)
             np.testing.assert_allclose(jax.vmap(lambda y: drift(0., y, args))(batch),
                                        np.stack([expected, expected]), rtol=1e-14, atol=1e-14)
@@ -797,11 +793,11 @@ def test_mu_collision_noise_is_finite_and_matches_the_diffusion_tensor(v, xi):
     """The eigenvectors were 0/0 at xi = 0, and jnp.select returned zero noise
     when rounding put |xi| just above 1."""
     enable_x64 = _enable_x64()
-    from essos.dynamics import GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuStratonovich
+    from essos.dynamics import guiding_center_collisions_diffusion_mu, guiding_center_collisions_drift_mu_stratonovich
     from essos.background_species import nu_D_ab, nu_par_ab
     with enable_x64():
         state, scale, args = _mu_collision_setup(v, xi)
-        sigma = GuidingCenterCollisionsDiffusionMu(0., state, args)[3:, 3:] * scale[:, None]
+        sigma = guiding_center_collisions_diffusion_mu(0., state, args)[3:, 3:] * scale[:, None]
         m, species = args[1].mass, args[3]
         speed = jnp.sqrt((state[3] * scale[0])**2 + 4 * state[4] * scale[1] / m)
         nus = [f(m, args[1].charge, 0, speed, state[:3], species) for f in (nu_par_ab, nu_D_ab)]
@@ -811,9 +807,9 @@ def test_mu_collision_noise_is_finite_and_matches_the_diffusion_tensor(v, xi):
         J = jnp.array([[0., 0., 1.], [m * vvec[0] / 2.0, 0., 0.]])  # d(vpar, mu)/dv
         D = J @ Dv @ J.T
         np.testing.assert_allclose(sigma @ sigma.T / 2, D, rtol=1e-9, atol=1e-12 * float(jnp.abs(D).max()))
-        assert jnp.all(jnp.isfinite(GuidingCenterCollisionsDriftMuStratonovich(0., state, args)))
+        assert jnp.all(jnp.isfinite(guiding_center_collisions_drift_mu_stratonovich(0., state, args)))
         # Milstein differentiates the noise; sqrt(mu) must not give an infinite slope at |xi| = 1
-        assert jnp.all(jnp.isfinite(jax.jvp(lambda y: GuidingCenterCollisionsDiffusionMu(0., y, args), (state,), (jnp.ones(5),))[1]))
+        assert jnp.all(jnp.isfinite(jax.jvp(lambda y: guiding_center_collisions_diffusion_mu(0., y, args), (state,), (jnp.ones(5),))[1]))
 
 
 @pytest.mark.parametrize("v,xi", [(1e5, 0.3), (1e6, 0.3), (1e5, 1e-3), (1e6, 0.9)])
@@ -821,23 +817,23 @@ def test_mu_collision_stratonovich_correction_matches_noise_derivative(v, xi):
     """Stratonovich minus Ito drift is -1/2 sigma_jk d_j sigma_ik; the hand-coded
     derivatives disagreed with the noise at generic xi."""
     enable_x64 = _enable_x64()
-    from essos.dynamics import (GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
-                                GuidingCenterCollisionsDriftMuStratonovich)
+    from essos.dynamics import (guiding_center_collisions_diffusion_mu, guiding_center_collisions_drift_mu_ito,
+                                guiding_center_collisions_drift_mu_stratonovich)
     with enable_x64():
         state, scale, args = _mu_collision_setup(v, xi)
         z = state[3:] * scale
 
         def sigma(z):
-            return GuidingCenterCollisionsDiffusionMu(0., jnp.concatenate([state[:3], z / scale]), args)[3:, 3:] * scale[:, None]
+            return guiding_center_collisions_diffusion_mu(0., jnp.concatenate([state[:3], z / scale]), args)[3:, 3:] * scale[:, None]
         steps = 1e-4 * jnp.array([v, args[1].mass * v**2 / 4.0])
         dsigma = jnp.stack([(sigma(z + e) - sigma(z - e)) / (2 * e.sum()) for e in jnp.diag(steps)], axis=-1)
         expected = -0.5 * jnp.einsum('jk,ikj->i', sigma(z), dsigma)
-        drift = (GuidingCenterCollisionsDriftMuStratonovich(0., state, args)
-                 - GuidingCenterCollisionsDriftMuIto(0., state, args))[3:] * scale
+        drift = (guiding_center_collisions_drift_mu_stratonovich(0., state, args)
+                 - guiding_center_collisions_drift_mu_ito(0., state, args))[3:] * scale
         np.testing.assert_allclose(drift, expected, rtol=1e-5, atol=1e-8 * float(jnp.abs(expected).max()))
 
 
-def _legacy_positive_charge_start(field, xyz, vpar, total_speed, mass, charge, phase):
+def _reference_positive_charge_start(field, xyz, vpar, total_speed, mass, charge, phase):
     """The pre-fix construction, correct for a positive charge and B not along z."""
     b = field.B_contravariant(xyz) / jnp.linalg.norm(field.B_contravariant(xyz))
     p2 = jnp.array([0.0, 0.0, 1.0])
@@ -871,11 +867,11 @@ def test_gc_to_fullorbit_recovers_the_guiding_center(charge_sign, direction, pha
     np.testing.assert_allclose(velocities @ b, vpar, rtol=1e-12)
     np.testing.assert_allclose(jnp.linalg.norm(velocities, axis=1), total_speed, rtol=1e-12)
     if charge_sign > 0 and abs(b[2]) < 0.9:
-        legacy = jnp.stack([
-            _legacy_positive_charge_start(field, x, v, total_speed, mass, charge, phase)
+        reference = jnp.stack([
+            _reference_positive_charge_start(field, x, v, total_speed, mass, charge, phase)
             for x, v in zip(centers, vpar)
         ])
-        np.testing.assert_allclose(positions, legacy, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(positions, reference, rtol=0, atol=1e-13)
 
 
 def test_particles_honours_the_full_orbit_phase_argument():
@@ -945,7 +941,7 @@ class _UniformCartesianField:
         return jnp.linalg.norm(self.vector)
 
 
-def _boris(maxtime, timestep, times_to_trace=None, stopping_criteria=None):
+def _boris(tmax, timestep, n_save=None, stopping_criteria=None):
     from essos.dynamics import Particles, Tracing
 
     field = _UniformCartesianField((0.0, 0.0, 1.0), magnitude=1.0)
@@ -957,8 +953,8 @@ def _boris(maxtime, timestep, times_to_trace=None, stopping_criteria=None):
         initial_vxvyvz=jnp.asarray([[v_perp, 0.0, v_par]]),
     )
     tracing = Tracing(
-        field=field, particles=particles, model="FullOrbit_Boris", maxtime=maxtime,
-        timestep=timestep, times_to_trace=times_to_trace, stopping_criteria=stopping_criteria,
+        field=field, particles=particles, model="FullOrbitBoris", tmax=tmax,
+        timestep=timestep, n_save=n_save, stopping_criteria=stopping_criteria,
     )
     period = 2 * np.pi * mass / (charge * 1.0)
     return tracing, v_par, v_perp, period
@@ -966,7 +962,7 @@ def _boris(maxtime, timestep, times_to_trace=None, stopping_criteria=None):
 
 def test_boris_integrates_the_whole_requested_time_span():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
-    tracing, v_par, v_perp, _ = _boris(maxtime=200 * period, timestep=period / 50, times_to_trace=11)
+    tracing, v_par, v_perp, _ = _boris(tmax=200 * period, timestep=period / 50, n_save=11)
     trajectory = tracing.trajectories[0]
     assert trajectory.shape[0] == 11
     np.testing.assert_allclose(trajectory[-1, 2], v_par * 200 * period, rtol=1e-10)
@@ -985,7 +981,7 @@ def test_boris_honours_stopping_criteria_with_an_event_mask():
     def below_ceiling(t, y, args, **kwargs):
         return ceiling - y[2]
 
-    tracing, *_ = _boris(maxtime=100 * period, timestep=period / 40, times_to_trace=21,
+    tracing, *_ = _boris(tmax=100 * period, timestep=period / 40, n_save=21,
                          stopping_criteria=below_ceiling)
     trajectory = tracing.trajectories[0]
     assert bool(tracing.boundary_hits[0])
@@ -993,19 +989,19 @@ def test_boris_honours_stopping_criteria_with_an_event_mask():
     np.testing.assert_allclose(trajectory[-1], trajectory[-2], rtol=0, atol=0)
 
 
-def _edge_tracing(model, s0, times_to_trace, **kwargs):
+def _edge_tracing(model, s0, n_save, **kwargs):
     from pathlib import Path
     wout = Path(__file__).resolve().parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
     n = 16
     particles = Particles(initial_xyz=jnp.stack([jnp.full(n, s0), jnp.linspace(0, 6, n), jnp.zeros(n)], axis=1),
                           initial_vparallel_over_v=jnp.linspace(-0.9, 0.9, n))
-    return Tracing(field=Vmec(str(wout), ntheta=8, nphi=8), model=model, particles=particles, maxtime=1e-5,
-                   timestep=1e-8, times_to_trace=times_to_trace, **kwargs)
+    return Tracing(field=Vmec(str(wout), ntheta=8, nphi=8), model=model, particles=particles, tmax=1e-5,
+                   timestep=1e-8, n_save=n_save, **kwargs)
 
 
 def test_vmec_losses_are_counted_at_the_lcfs():
     """Orbits born at s = 0.993 used to count as lost at t = 0 (r_max = 0.99)."""
-    tracing = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9)
+    tracing = _edge_tracing("GuidingCenterAdaptive", 0.993, 50, atol=1e-9, rtol=1e-9)
     assert 0 < tracing.boundary_hits.sum() < 16
     assert tracing.total_particles_lost == tracing.boundary_hits.sum()
     assert jnp.all((tracing.lost_times > 0) == tracing.boundary_hits)
@@ -1028,10 +1024,10 @@ def test_vmec_lost_energies_come_from_the_last_finite_state():
 
 def test_particle_batches_report_completed_particles_and_match_one_batch(capsys, monkeypatch):
     """Batches of 6 (the last one padded) give the orbits, events and losses of one batch."""
-    whole = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9)
+    whole = _edge_tracing("GuidingCenterAdaptive", 0.993, 50, atol=1e-9, rtol=1e-9)
     capsys.readouterr()
     monkeypatch.delenv("ESSOS_PROGRESS")
-    batched = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9,
+    batched = _edge_tracing("GuidingCenterAdaptive", 0.993, 50, atol=1e-9, rtol=1e-9,
                             particle_batch_size=6)
     progress = capsys.readouterr().err
     assert "Tracing particles" in progress and "16/16" in progress
@@ -1048,38 +1044,38 @@ def test_particle_batches_report_completed_particles_and_match_one_batch(capsys,
 @pytest.mark.parametrize("batch_size", [0, -2, 1.5, True])
 def test_particle_batch_size_is_validated(batch_size):
     with pytest.raises(ValueError, match="particle_batch_size"):
-        Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.array([[1.0, 0.0, 0.0]]),
-                maxtime=1.0, timestep=0.01, particle_batch_size=batch_size)
+        Tracing(field=MockField(), model="FieldLineAdaptive", initial_conditions=jnp.array([[1.0, 0.0, 0.0]]),
+                tmax=1.0, timestep=0.01, particle_batch_size=batch_size)
 
 
 def test_particle_batches_are_bypassed_under_jit():
     def final(y0, batch):
-        return Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
-                       timestep=0.01, times_to_trace=3, particle_batch_size=batch).trajectories
+        return Tracing(field=MockField(), model="FieldLineAdaptive", initial_conditions=y0, tmax=1.0,
+                       timestep=0.01, n_save=3, particle_batch_size=batch).trajectories
     y0 = jnp.array([[1.0, 0.0, 0.0], [1.1, 0.0, 0.1], [0.9, 0.1, 0.0]])
     np.testing.assert_allclose(jax.jit(final, static_argnums=1)(y0, 2), final(y0, None), rtol=1e-12)
     np.testing.assert_allclose(final(y0, 2), final(y0, None), rtol=1e-12)
 
 
 def test_custom_loss_grad_through_adaptive_guiding_center_matches_finite_difference():
-    # custom_loss jits its value and gradient, so Tracing.trace sees tracer
+    # CustomLoss jits its value and gradient, so Tracing.trace sees tracer
     # initial conditions and must not pull them back to the host.
-    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.coils import Coils, create_equally_spaced_curves
     from essos.fields import BiotSavart
-    from essos.losses import custom_loss
+    from essos.losses import CustomLoss
 
-    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.4, n_segments=24, nfp=2, stellsym=True)
+    curves = create_equally_spaced_curves(n_curves=2, order=1, R=1.0, r=0.4, n_segments=24, nfp=2, stellsym=True)
     coils = Coils(curves=curves, currents=jnp.array([1e6, 1e6]))
     R0 = jnp.linspace(0.95, 1.05, 2)
     particles = Particles(initial_xyz=jnp.array([R0, 0 * R0, 0 * R0]).T)
 
     def final_position(field, particles):
-        tracing = Tracing(field=field, model="GuidingCenterAdaptative", particles=particles,
-                          maxtime=1e-7, times_to_trace=4, atol=1e-10, rtol=1e-10)
+        tracing = Tracing(field=field, model="GuidingCenterAdaptive", particles=particles,
+                          tmax=1e-7, n_save=4, atol=1e-10, rtol=1e-10)
         xyz = tracing.trajectories[:, -1, :3]
         return jnp.sum(jnp.sqrt(xyz[:, 0]**2 + xyz[:, 1]**2)) + jnp.sum(xyz[:, 2])
 
-    loss = custom_loss(final_position, "field", particles=particles)
+    loss = CustomLoss(final_position, "field", particles=particles)
     loss.dependencies = {"field": BiotSavart(coils)}
     dofs = loss.starting_dofs
 
@@ -1102,23 +1098,23 @@ def test_vmec_guiding_centers_seeded_on_the_axis_leave_it():
     particles = Particles(initial_xyz=jnp.array([[0.0, 0.0, 0.3], [0.0, 1.0, 1.0]]),
                           initial_vparallel_over_v=jnp.array([0.9, -0.5]), mass=PROTON_MASS,
                           charge=ELEMENTARY_CHARGE, energy=5e3 * ELEMENTARY_CHARGE)
-    tracing = Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles,
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=5)
+    tracing = Tracing(field=vmec, model="GuidingCenterAdaptive", particles=particles,
+                      tmax=2e-5, timestep=1e-8, n_save=5)
     s = tracing.trajectories[:, :, 0]
     assert jnp.all(jnp.isfinite(s)) and jnp.all(s[:, -1] > 1e-8)
 
 
-def _exterior_tracing(xyz, vpar_over_v, maxtime, model="GuidingCenterAdaptative", wall_gap=0.05, **kwargs):
+def _exterior_tracing(xyz, vpar_over_v, tmax, model="GuidingCenterAdaptive", wall_gap=0.05, **kwargs):
     """Alphas in the bundled reactor-scale QA; outside, its coils scaled to it (|B| agrees to 0.2% on the LCFS)."""
     from essos.coils import Coils, Curves
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     qa = Coils.from_json(str(Path(WOUT_QA).parent / "ESSOS_biot_savart_LandremanPaulQA.json"))
     coils = Coils(Curves(qa.dofs_curves * 10.127, qa.curves.n_segments, qa.nfp, qa.stellsym),
                   qa.dofs_currents_raw * -19.62 * 10.127)
-    options = dict(timestep=1e-9, atol=1e-8, rtol=1e-8) if model == "GuidingCenterAdaptative" else dict(timestep=2e-8)
+    options = dict(timestep=1e-9, atol=1e-8, rtol=1e-8) if model == "GuidingCenterAdaptive" else dict(timestep=2e-8)
     options.update(dict(exterior_field=coils, wall=lambda x: vmec.boundary_distance(x) + wall_gap), **kwargs)
     particles = Particles(initial_xyz=jnp.asarray(xyz), initial_vparallel_over_v=jnp.asarray(vpar_over_v))
-    return Tracing(field=vmec, model=model, particles=particles, maxtime=maxtime, times_to_trace=40, **options)
+    return Tracing(field=vmec, model=model, particles=particles, tmax=tmax, n_save=40, **options)
 
 
 # Four orbits that cross the LCFS and strike a wall 5 cm outside it within 3 us.
@@ -1138,7 +1134,7 @@ def test_wall_given_as_a_gap_or_a_surface():
 
 
 def test_vmec_lcfs_crossings_are_exact():
-    tracing = _edge_tracing("GuidingCenterAdaptative", 0.975, 50, atol=1e-9, rtol=1e-9)
+    tracing = _edge_tracing("GuidingCenterAdaptive", 0.975, 50, atol=1e-9, rtol=1e-9)
     crossed = jnp.isfinite(tracing.lcfs_times)
     assert crossed.any() and jnp.all(crossed == tracing.boundary_hits)
     assert jnp.all(tracing.status[crossed] == 1) and jnp.all(tracing.status[~crossed] == 0)
@@ -1151,7 +1147,7 @@ def test_vmec_lcfs_crossings_are_exact():
 
 
 def test_vmec_orbits_continue_outside_and_strike_the_wall_exactly():
-    tracing = _exterior_tracing(*STRIKING, maxtime=3e-6)
+    tracing = _exterior_tracing(*STRIKING, tmax=3e-6)
     struck = tracing.wall_hits
     assert struck.all()
     assert jnp.abs(jax.vmap(tracing.field.boundary_distance)(jnp.asarray(tracing.wall_positions)) + 0.05).max() < 1e-10
@@ -1166,7 +1162,7 @@ def test_vmec_orbits_continue_outside_and_strike_the_wall_exactly():
 
 def test_vmec_orbits_that_come_back_inside_return_to_flux_coordinates():
     xyz, vpar = [[0.9037, 1.2536, 3.6827]], [0.9639]
-    tracing = _exterior_tracing(xyz, vpar, maxtime=5e-6)
+    tracing = _exterior_tracing(xyz, vpar, tmax=5e-6)
     assert tracing.returns[0] == 1 and tracing.status[0] == 0
     region = np.asarray(tracing.region[0])
     changes = np.flatnonzero(np.diff(region))
@@ -1174,7 +1170,7 @@ def test_vmec_orbits_that_come_back_inside_return_to_flux_coordinates():
     # Inside again, the flux-coordinate trajectory resumes with its energy.
     later = region[changes[1] + 1:] == 0
     assert jnp.abs(tracing.energy()[0][changes[1] + 1:][later] / tracing.particles.energy - 1).max() < 1e-5
-    capped = _exterior_tracing(xyz, vpar, maxtime=5e-6, max_returns=0)
+    capped = _exterior_tracing(xyz, vpar, tmax=5e-6, max_returns=0)
     assert capped.status[0] == 5 and capped.returns[0] == 0
 
 
@@ -1183,7 +1179,7 @@ def test_vmec_collisional_orbits_continue_outside(model):
     species = BackgroundSpecies(number_species=2, mass_array=jnp.array([ELECTRON_MASS / PROTON_MASS, 1.0]),
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e19, 1e19]),
                                 T_array=jnp.array([300.0, 300.0]))
-    tracing = _exterior_tracing(*STRIKING, maxtime=3e-6, model=model, species=species)
+    tracing = _exterior_tracing(*STRIKING, tmax=3e-6, model=model, species=species)
     struck = tracing.wall_hits
     assert struck.any() and not tracing.failed.any()
     assert jnp.all(tracing.wall_times[struck] > tracing.lcfs_times[struck])
@@ -1196,7 +1192,7 @@ def test_vmec_non_finite_steps_are_reported():
         R2 = xyz[:, 0]**2 + xyz[:, 1]**2
         return jnp.where(xyz[:, 2:] > 0.0, jnp.nan, 60.0 * jnp.stack([-xyz[:, 1] / R2, xyz[:, 0] / R2, 0 * R2], 1))
 
-    tracing = _exterior_tracing(*STRIKING, maxtime=3e-6, exterior_field=toroidal, wall=None)
+    tracing = _exterior_tracing(*STRIKING, tmax=3e-6, exterior_field=toroidal, wall=None)
     failed = tracing.failed
     assert failed.any() and jnp.all(tracing.status[failed] == 4)
     assert jnp.all(tracing.failure_times[failed] >= tracing.lcfs_times[failed])
@@ -1207,7 +1203,7 @@ def test_vmec_non_finite_steps_are_reported():
 
 
 def test_vmec_wall_already_crossed_at_the_exit_point_is_a_hit_at_the_exit_time():
-    tracing = _exterior_tracing(*STRIKING, maxtime=3e-6, wall_gap=-1e-3)
+    tracing = _exterior_tracing(*STRIKING, tmax=3e-6, wall_gap=-1e-3)
     assert tracing.wall_hits.all() and jnp.allclose(tracing.wall_times, tracing.lcfs_times, rtol=1e-12)
 
 
@@ -1226,14 +1222,14 @@ def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and
     def objective(s, params, adjoint=None):
         xyz = jnp.stack([s, jnp.array([2.2941, 0.6628, 1.0]), jnp.array([5.0876, 3.5216, 1.0])], 1)
         particles = Particles(initial_xyz=xyz, initial_vparallel_over_v=jnp.array([-0.9872, 0.5453, 0.3]))
-        tracing = Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=3e-6, timestep=1e-9,
-                          times_to_trace=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(_toroidal_source, params),
+        tracing = Tracing(field=vmec, model="GuidingCenterAdaptive", particles=particles, tmax=3e-6, timestep=1e-9,
+                          n_save=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(_toroidal_source, params),
                           wall=0.05, max_returns=2, adjoint=adjoint)
         return 1e6 * (finite(tracing.wall_times) + finite(tracing.lcfs_times)) + finite(tracing.wall_positions[:, 2])
 
     s, params = jnp.array([0.9732, 0.9821, 0.5]), jnp.array([60.0, 0.5])
     ds, dparams = jnp.array([1.0, -0.5, 0.3]) * 1e-4, jnp.array([1.0, 0.05])
-    tracing = Tracing(field=vmec, model="GuidingCenterAdaptative", maxtime=3e-6, timestep=1e-9, times_to_trace=4, atol=1e-8,
+    tracing = Tracing(field=vmec, model="GuidingCenterAdaptive", tmax=3e-6, timestep=1e-9, n_save=4, atol=1e-8,
                       rtol=1e-8, exterior_field=ExternalField(_toroidal_source, params), wall=0.05, max_returns=2,
                       particles=Particles(initial_xyz=jnp.array([[0.9732, 2.2941, 5.0876], [0.9821, 0.6628, 3.5216], [0.5, 1.0, 1.0]]),
                                           initial_vparallel_over_v=jnp.array([-0.9872, 0.5453, 0.3])))
@@ -1258,7 +1254,7 @@ def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_or
     def exit_time(eps, adjoint=None):
         particles = Particles(initial_xyz=jnp.array([[0.9786 + 1e-3 * eps, 2.3925, 5.5137]]), initial_vparallel_over_v=jnp.array([0.1781]),
                               mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=1e6 * ONE_EV)
-        return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=3.3e-6, timestep=1e-9, times_to_trace=2,
+        return Tracing(field=vmec, model="GuidingCenterAdaptive", particles=particles, tmax=3.3e-6, timestep=1e-9, n_save=2,
                        atol=1e-8, rtol=1e-8, adjoint=adjoint).lcfs_times[0]
 
     forward = jax.jvp(lambda eps: exit_time(eps, diffrax.ForwardMode()), (0.0,), (1.0,))[1]
@@ -1277,8 +1273,8 @@ def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_mod
 
     def objective(params, adjoint=None):
         particles = Particles(initial_xyz=jnp.asarray(STRIKING[0]), initial_vparallel_over_v=jnp.asarray(STRIKING[1]))
-        tracing = Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=3e-6, timestep=1e-9,
-                          times_to_trace=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(above, params), wall=0.05,
+        tracing = Tracing(field=vmec, model="GuidingCenterAdaptive", particles=particles, tmax=3e-6, timestep=1e-9,
+                          n_save=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(above, params), wall=0.05,
                           adjoint=adjoint)
         assert tracing.failed.any() and not tracing.failed.all()
         return 1e6 * jnp.sum(jnp.where(jnp.isfinite(tracing.wall_times), tracing.wall_times, 0.0))
@@ -1307,8 +1303,8 @@ def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_rever
                                  **{**arrays, 'rmnc': arrays['rmnc'] * rows, 'zmns': arrays['zmns'] * rows})
         particles = Particles(initial_xyz=jnp.array([[0.9732, 2.2941, 5.0876], [0.5, 1.0, 1.0]]),
                               initial_vparallel_over_v=jnp.array([-0.9872, 0.3]))
-        tracing = Tracing(field=field, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-6, timestep=1e-9,
-                          times_to_trace=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(_toroidal_source, jnp.array([60.0, 0.5])),
+        tracing = Tracing(field=field, model="GuidingCenterAdaptive", particles=particles, tmax=1e-6, timestep=1e-9,
+                          n_save=4, atol=1e-8, rtol=1e-8, exterior_field=ExternalField(_toroidal_source, jnp.array([60.0, 0.5])),
                           wall=wall, max_returns=1)
         return jnp.sum(jnp.where(jnp.isfinite(tracing.trajectories_xyz), tracing.trajectories_xyz, 0.0))
 
@@ -1328,8 +1324,8 @@ def test_vmec_lcfs_crossing_time_gradient_stays_finite_near_a_grazing_orbit():
         xyz = jnp.stack([s, jnp.full_like(s, 0.3), jnp.full_like(s, 0.2)], 1)
         particles = Particles(initial_xyz=xyz, initial_vparallel_over_v=pitch, mass=PROTON_MASS, charge=ELEMENTARY_CHARGE,
                               energy=1e6 * ELEMENTARY_CHARGE)
-        return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-4, timestep=1e-9,
-                       times_to_trace=3, atol=1e-10, rtol=1e-10).lcfs_times
+        return Tracing(field=vmec, model="GuidingCenterAdaptive", particles=particles, tmax=1e-4, timestep=1e-9,
+                       n_save=3, atol=1e-10, rtol=1e-10).lcfs_times
 
     objective = lambda s: jnp.sum(jnp.where(jnp.isfinite(t := crossing_times(s)), t, 0.0))
     s = jnp.full(8, 0.9)
@@ -1349,26 +1345,26 @@ def test_exterior_arguments_are_validated():
 
 
 def test_guiding_center_mu_matches_guiding_center():
-    from essos.dynamics import GuidingCenterMu
-    from essos.electric_field import Electric_field_zero
+    from essos.dynamics import guiding_center_mu
+    from essos.electric_field import ElectricFieldZero
 
     field, particles = MockField(), Particles(jnp.array([[1.0, 0.0, 0.0]]))
     y = jnp.array([1.0, 0.2, 0.1, 3e6])
     mu = (particles.energy - 0.5 * particles.mass * y[3]**2) / field.AbsB(y[:3])
-    args = (field, particles, Electric_field_zero())
-    assert jnp.allclose(GuidingCenterMu(0.0, jnp.append(y, mu), args)[:4], GuidingCenter(0.0, y, args))
-    assert GuidingCenterMu(0.0, jnp.append(y, mu), args)[4] == 0.0
+    args = (field, particles, ElectricFieldZero())
+    assert jnp.allclose(guiding_center_mu(0.0, jnp.append(y, mu), args)[:4], guiding_center(0.0, y, args))
+    assert guiding_center_mu(0.0, jnp.append(y, mu), args)[4] == 0.0
 
 
 def test_full_orbit_collision_noise_is_parallel_plus_perpendicular():
     """Velocity noise amplitude sqrt(2 D_par) v v^T/v^2 + sqrt(2 D_perp) (I - v v^T/v^2)."""
-    from essos.dynamics import LorentzCollisionsDiffusion
+    from essos.dynamics import lorentz_collisions_diffusion
     from essos.background_species import nu_D_ab, nu_par_ab
     field = _UniformField((0., 0., 1.), magnitude=1.)
     particles = Particles([[1., 0., 0.]], [.5], field=field)
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e20]), jnp.array([1e3]))
     v = jnp.array([3e6, -1e6, 2e6])
-    block = LorentzCollisionsDiffusion(0., jnp.concatenate([jnp.ones(3), v]), (field, particles, species))[3:, 3:]
+    block = lorentz_collisions_diffusion(0., jnp.concatenate([jnp.ones(3), v]), (field, particles, species))[3:, 3:]
     m, q, speed = particles.mass, particles.charge, jnp.linalg.norm(v)
     nu_D = nu_D_ab(m, q, 0, speed, jnp.ones(3), species)
     nu_par = nu_par_ab(m, q, 0, speed, jnp.ones(3), species)
@@ -1380,20 +1376,20 @@ def test_collisional_guiding_center_v_perp_uses_speed_and_pitch():
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = _near_axis_particles()
     trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterCollisions", particles=particles,
-                    maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
+                    tmax=1e-9, timestep=1e-10, n_save=2, species=species)
     np.testing.assert_allclose(trace.v_perp()[:, 0], particles.initial_vperpendicular, rtol=1e-10)
 
 
 def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
-    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.coils import Coils, create_equally_spaced_curves
     from essos.constants import SPEED_OF_LIGHT
     from essos.fields import BiotSavart
-    coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
+    coils = Coils(create_equally_spaced_curves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = Particles([[1.05, 0., 0.]], [.5])
     monkeypatch.setattr(Tracing, "trace", lambda self: jnp.zeros((1, 2, 5)))  # only the setup is tested
     trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles,
-                    maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
+                    tmax=1e-9, timestep=1e-10, n_save=2, species=species)
     B = BiotSavart(coils).AbsB(particles.initial_xyz[0])
     mu = particles.initial_vperpendicular[0]**2 / (2 * B * SPEED_OF_LIGHT**2)
     np.testing.assert_allclose(trace.initial_conditions[0, 4], mu, rtol=1e-6)
@@ -1411,19 +1407,19 @@ def qa_coil_alphas():
 
 
 @pytest.mark.parametrize("model, options, bound", [
-    ("GuidingCenterAdaptative", {}, 1e-6),  # default tolerance
+    ("GuidingCenterAdaptive", {}, 1e-6),  # default tolerance
     ("GuidingCenter", {}, 1e-6),  # default timestep
 ])
 def test_default_tracing_conserves_energy(qa_coil_alphas, model, options, bound):
     field, particles = qa_coil_alphas
-    tracing = Tracing(field=field, model=model, particles=particles, maxtime=1e-4, times_to_trace=20, **options)
+    tracing = Tracing(field=field, model=model, particles=particles, tmax=1e-4, n_save=20, **options)
     assert float(jnp.max(jnp.abs(tracing.energy() / particles.energy - 1))) < bound
 
 
 def test_truncated_tracing_warns(qa_coil_alphas):
     field, particles = qa_coil_alphas
     with pytest.warns(RuntimeWarning, match="did not finish"):
-        Tracing(field=field, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5, max_steps=20)
+        Tracing(field=field, model="GuidingCenterAdaptive", particles=particles, tmax=1e-5, max_steps=20)
 
 
 @pytest.mark.parametrize("method, steps, order", [
@@ -1447,7 +1443,7 @@ def test_full_orbit_magnetic_moment_is_an_adiabatic_invariant(qa_coil_alphas):
     field, particles = qa_coil_alphas
     cold = Particles(initial_xyz=particles.initial_xyz, initial_vparallel_over_v=particles.initial_vparallel_over_v,
                      energy=40 * 1.602176634e-19, field=field)
-    tracing = Tracing(field=field, model="FullOrbitAdaptative", particles=cold, maxtime=2e-5, times_to_trace=400)
+    tracing = Tracing(field=field, model="FullOrbitAdaptive", particles=cold, tmax=2e-5, n_save=400)
     y = tracing.trajectories
     B = jax.vmap(jax.vmap(field.AbsB))(y[:, :, :3])
     vpar = jnp.sum(y[:, :, 3:6] * jax.vmap(jax.vmap(field.B))(y[:, :, :3]), -1) / B
@@ -1461,7 +1457,7 @@ def test_full_orbit_magnetic_moment_is_an_adiabatic_invariant(qa_coil_alphas):
 def test_default_timestep_is_a_transit_fraction_and_survives_grad(qa_coil_alphas):
     field, particles = qa_coil_alphas
     speed = float(particles.total_speed.max())
-    kwargs = dict(model="GuidingCenter", maxtime=1e-7, times_to_trace=2)
+    kwargs = dict(model="GuidingCenter", tmax=1e-7, n_save=2)
     assert Tracing(field=field, particles=particles, **kwargs).timestep == pytest.approx(float(field.r_axis) / speed / 400)
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     near_axis = _near_axis_particles()
@@ -1478,12 +1474,12 @@ def test_default_timestep_is_a_transit_fraction_and_survives_grad(qa_coil_alphas
     with pytest.raises(ValueError, match="explicit timestep"):
         jax.grad(lambda energy: end(particles.initial_xyz, energy))(particles.energy)
 
-    seen = []  # an adaptive trace of a traced energy starts from maxtime/100 and keeps a generous step budget
+    seen = []  # an adaptive trace of a traced energy starts from tmax/100 and keeps a generous step budget
 
     def adaptive_end(energy):
         launched = Particles(initial_xyz=particles.initial_xyz, energy=energy,
                              initial_vparallel_over_v=particles.initial_vparallel_over_v)
-        tracing = Tracing(field=field, particles=launched, **{**kwargs, "model": "GuidingCenterAdaptative"})
+        tracing = Tracing(field=field, particles=launched, **{**kwargs, "model": "GuidingCenterAdaptive"})
         seen.append((tracing.timestep, tracing.max_steps))
         return tracing.trajectories[0, -1, 0]
 
@@ -1511,16 +1507,16 @@ def test_loss_fraction_of_analytic_gyro_orbits():
 
 
 def test_tracings_with_the_same_shapes_share_one_compiled_solve():
-    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.coils import Coils, create_equally_spaced_curves
     from essos.fields import BiotSavart
     from essos.constants import ONE_EV
     from essos.dynamics import _compiled_solver
 
     def trace(currents, shift):
-        coils = Coils(curves=CreateEquallySpacedCurves(n_curves=2, order=2, R=1.0, r=0.4, nfp=2, stellsym=True), currents=currents)
+        coils = Coils(curves=create_equally_spaced_curves(n_curves=2, order=2, R=1.0, r=0.4, nfp=2, stellsym=True), currents=currents)
         particles = Particles(initial_xyz=jnp.array([[1.1 + shift, 0., 0.], [1.2 + shift, 0., 0.]]), energy=1e3 * ONE_EV)
-        return Tracing(field=BiotSavart(coils), model='GuidingCenter', particles=particles, maxtime=1e-6, timestep=1e-8,
-                       times_to_trace=10, progress=False).trajectories
+        return Tracing(field=BiotSavart(coils), model='GuidingCenter', particles=particles, tmax=1e-6, timestep=1e-8,
+                       n_save=10, progress=False).trajectories
 
     _compiled_solver.cache_clear()
     first, second = trace([1e6, 2e6], 0.), trace([2e6, 1e6], 0.01)
@@ -1543,8 +1539,8 @@ def test_vmec_tracings_share_one_compiled_solve():
         lambda event, duration, **kw: compiles.append(event) if event.endswith('backend_compile_duration') else None)
 
     def trace(field):
-        return Tracing(field=field, model="GuidingCenterAdaptative", particles=_near_axis_particles(), maxtime=1e-7,
-                       timestep=1e-9, times_to_trace=5, progress=False).trajectories
+        return Tracing(field=field, model="GuidingCenterAdaptive", particles=_near_axis_particles(), tmax=1e-7,
+                       timestep=1e-9, n_save=5, progress=False).trajectories
 
     _compiled_solver.cache_clear()
     first = trace(vmec)
@@ -1568,7 +1564,7 @@ def test_implicit_solver_guiding_center_trace():
     field = BiotSavart(coils)
     particles = Particles(initial_xyz=jnp.array([[1.23, 0, 0]]), mass=PROTON_MASS, energy=5000 * ONE_EV,
                           initial_vparallel_over_v=[0.8], field=field)
-    tracing = Tracing(field=field, model='GuidingCenterAdaptative', particles=particles, maxtime=1e-7,
-                      timestep=5e-8, times_to_trace=2, atol=1e-4, rtol=1e-4, solver=diffrax.Kvaerno5())
+    tracing = Tracing(field=field, model='GuidingCenterAdaptive', particles=particles, tmax=1e-7,
+                      timestep=5e-8, n_save=2, atol=1e-4, rtol=1e-4, solver=diffrax.Kvaerno5())
     assert tracing.trajectories.shape == (1, 2, 4)
     assert jnp.isfinite(tracing.trajectories).all()
