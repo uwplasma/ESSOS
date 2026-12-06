@@ -1,3 +1,4 @@
+"""Trace guiding-center protons from inside a VMEX free-boundary equilibrium across the LCFS to a wall; plot strikes."""
 import os
 number_of_processors_to_use = 4 # Parallelization, this should divide nparticles
 import dataclasses

@@ -43,7 +43,7 @@ print("ok")
 
 
 def test_tracing_on_several_devices_accepts_field_arrays_committed_to_one_device():
-    env = os.environ | {"ESSOS_CPU_DEVICES": "2"}
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}  # two CPU devices even on a GPU machine
     env.pop("XLA_FLAGS", None)
     out = subprocess.run([sys.executable, "-c", TRACE_COMMITTED], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
