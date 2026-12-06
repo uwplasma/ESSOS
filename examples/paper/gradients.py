@@ -1,3 +1,4 @@
+"""Check the automatic-differentiation gradient of a B.n coil loss on a VMEC surface against finite differences."""
 import os
 import jax.numpy as jnp
 from jax import block_until_ready

@@ -1,3 +1,4 @@
+"""Perturb stellarator coils with systematic and statistical Gaussian errors and plot them against the originals."""
 
 import os
 number_of_processors_to_use = 8 # Parallelization, this should divide nparticles

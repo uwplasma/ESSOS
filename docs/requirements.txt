@@ -1,9 +1,3 @@
-jax
-jaxlib
-diffrax
-scipy
-netcdf4
-matplotlib
-sphinx
-sphinx-autoapi
-piccolo_theme
+sphinx>=7
+furo
+myst-parser
