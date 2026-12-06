@@ -400,6 +400,11 @@ def _radial_interp(s, grid, table, xm, half_grid=False, nodes=None):
 
 VMEC_WOUT_ARRAYS = ('bmnc', 'xm', 'xn', 'rmnc', 'zmns', 'bsubsmns', 'bsubumnc', 'bsubvmnc',
                     'bsupumnc', 'bsupvmnc', 'gmnc', 'xm_nyq', 'xn_nyq', 'Aminor_p')
+# ARIES-CS reference of VMEC's volavgB [T] and Aminor_p [m]: the normalization of the reactor-scale wouts, as in VMEX.
+ARIES_CS = (5.8646, 1.7044)
+# Powers of (B scale, R scale) of the wout tables under the ideal-MHD similarity transform; partners scale alike.
+VMEC_SCALING = {'bmnc': (1, 0), 'rmnc': (0, 1), 'zmns': (0, 1), 'gmnc': (0, 3), 'bsubsmns': (1, 1), 'bsubumnc': (1, 1),
+                'bsubvmnc': (1, 1), 'bsupumnc': (1, -1), 'bsupvmnc': (1, -1), 'Aminor_p': (0, 1)}
 VMEC_WOUT_PARTNERS = {'rmnc': 'rmns', 'zmns': 'zmnc', 'bmnc': 'bmns', 'gmnc': 'gmns',
                       'bsubsmns': 'bsubsmnc', 'bsubumnc': 'bsubumns', 'bsubvmnc': 'bsubvmns',
                       'bsupumnc': 'bsupumns', 'bsupvmnc': 'bsupvmns'}
@@ -565,6 +570,27 @@ class Vmec():
             keep = np.any([a > tolerance * a.max() for a in amplitude], axis=0)
             for name in tables + numbers:
                 setattr(self, name, getattr(self, name)[..., keep])
+
+    def scaled(self, b_scale=1.0, r_scale=1.0):
+        """The similar equilibrium with every length times ``r_scale`` and |B| times ``b_scale`` (flux ``b_scale r_scale^2``),
+        as VMEX ``scale_wout`` defines it: normalized flux, iota, beta and shapes do not change."""
+        tables = {name: getattr(self, name) for name in (*VMEC_SCALING, *VMEC_WOUT_PARTNERS.values())
+                  if name in VMEC_SCALING or getattr(self, name) is not None}
+        for name, table in tables.items():
+            p, q = VMEC_SCALING[name if name in VMEC_SCALING else next(k for k, v in VMEC_WOUT_PARTNERS.items() if v == name)]
+            tables[name] = table * b_scale**p * r_scale**q
+        surface = self._surface
+        return Vmec.from_arrays(self.nfp, self.ns, xm=self.xm, xn=self.xn, xm_nyq=self.xm_nyq, xn_nyq=self.xn_nyq,
+                                ntheta=surface.ntheta, nphi=surface.nphi, close=surface.close,
+                                range_torus=self.range_torus, **tables)
+
+    def scaled_to_aries_cs(self):
+        """:meth:`scaled` to ARIES-CS size, as ``vmex --scale`` does by default: the wout's ``volavgB`` becomes
+        ``ARIES_CS[0]`` = 5.8646 T and ``Aminor_p`` becomes ``ARIES_CS[1]`` = 1.7044 m. Needs a Vmec read from a wout file."""
+        if self.nc is None:
+            raise ValueError("scaled_to_aries_cs needs a Vmec read from a wout file, which holds volavgB")
+        volavgB = abs(float(self.nc.variables['volavgB'][()]))
+        return self.scaled(ARIES_CS[0] / volavgB, ARIES_CS[1] / float(self.Aminor_p))
 
     @property
     def surface(self):

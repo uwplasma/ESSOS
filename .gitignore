@@ -171,6 +171,7 @@ essos/version.py
 *.json
 *.png
 *.csv
+*.npz
 *.vtu
 *.vts
 *.xml

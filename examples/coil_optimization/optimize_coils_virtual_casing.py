@@ -17,7 +17,7 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier
 from essos.losses import custom_loss
-from essos.objective_functions import loss_coil_separation, loss_coil_surface_distance
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_coil_surface_distance, loss_linkingnumber
 
 input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
 vmec_file = os.path.join(input_filepath, "wout_QH_simple_finite_scaled.nc")  # QH, beta = 5%, B = 5.7 T
@@ -88,6 +88,8 @@ print(f"\nOptimization took {time() - t_start:.2f} seconds")
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
 report("Optimized coils", opt_field)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (target {MIN_COIL_DISTANCE} m)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 fig = plt.figure(figsize=(8, 4))
 ax1 = fig.add_subplot(121, projection="3d")
