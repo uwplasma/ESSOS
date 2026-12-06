@@ -1,7 +1,6 @@
 import os
 import jax
 jax.config.update("jax_enable_x64", True)
-from jax import vmap
 from essos.coils import Curves
 import jax.numpy as jnp
 import numpy as np
@@ -9,8 +8,7 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
-from essos.surfaces import SurfaceRZFourier, BdotN_over_B, SurfaceClassifier
-from essos.plot import fix_matplotlib_3d
+from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B"):
     """Evaluate a single-point field method on an array of points.
@@ -151,8 +149,10 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
         dB = jnp.cross(gd.T, dif, axisa=0, axisb=0, axisc=0) / jnp.linalg.norm(dif, axis=0)**3
         return B + (jnp.einsum("i,bai->b", i, dB) if cpu else jnp.sum(dB * i, axis=(1, 2))), None
 
-    B = jnp.zeros(3, jnp.result_type(x, gamma, currents))
-    B = step(B, [a[0] for a in xs])[0] if len(xs[0]) == 1 else lax.scan(jax.checkpoint(step), B, xs)[0]
+    # The carry starts from the first chunk, not from zeros: inside a user's shard_map a zero carry is
+    # unvarying over the mesh axes while the chunk sum varies, and scan rejects the type change.
+    B = step(0.0, [a[0] for a in xs])[0]
+    B = lax.scan(jax.checkpoint(step), B, [a[1:] for a in xs])[0] if len(xs[0]) > 1 else B
     return 1e-7 * B / gamma.shape[1]
 
 
@@ -181,8 +181,8 @@ class BiotSavart(MagneticField):
         The separate methods each rebuild B and its Jacobian (``kappa`` even
         recomputes ``curl_b``). Here a single forward-mode Jacobian yields B
         and dB/dX together, and in Cartesian coordinates (sqrtg = 1)
-        grad|B| = (dB/dX)^T b, curl b = curl B/|B| + B x grad|B|/|B|^2 and
-        kappa = -B x curl b / |B| follow algebraically.
+        ``grad|B|`` = (dB/dX)^T b, curl b = curl ``B/|B|`` + B x ``grad|B|/|B|^2`` and
+        kappa = -B x curl b / ``|B|`` follow algebraically.
         """
         return _cartesian_gc_quantities(self, points)
 
@@ -400,6 +400,11 @@ def _radial_interp(s, grid, table, xm, half_grid=False, nodes=None):
 
 VMEC_WOUT_ARRAYS = ('bmnc', 'xm', 'xn', 'rmnc', 'zmns', 'bsubsmns', 'bsubumnc', 'bsubvmnc',
                     'bsupumnc', 'bsupvmnc', 'gmnc', 'xm_nyq', 'xn_nyq', 'Aminor_p')
+# ARIES-CS reference of VMEC's volavgB [T] and Aminor_p [m]: the normalization of the reactor-scale wouts, as in VMEX.
+ARIES_CS = (5.8646, 1.7044)
+# Powers of (B scale, R scale) of the wout tables under the ideal-MHD similarity transform; partners scale alike.
+VMEC_SCALING = {'bmnc': (1, 0), 'rmnc': (0, 1), 'zmns': (0, 1), 'gmnc': (0, 3), 'bsubsmns': (1, 1), 'bsubumnc': (1, 1),
+                'bsubvmnc': (1, 1), 'bsupumnc': (1, -1), 'bsupvmnc': (1, -1), 'Aminor_p': (0, 1)}
 VMEC_WOUT_PARTNERS = {'rmnc': 'rmns', 'zmns': 'zmnc', 'bmnc': 'bmns', 'gmnc': 'gmns',
                       'bsubsmns': 'bsubsmnc', 'bsubumnc': 'bsubumns', 'bsubvmnc': 'bsubvmns',
                       'bsupumnc': 'bsupumns', 'bsupvmnc': 'bsupvmns'}
@@ -409,13 +414,19 @@ class Vmec():
     in-memory wout object with the wout variable names (e.g. a VMEX ``WoutData``;
     no file is written and gradients flow) or live arrays (:meth:`from_arrays`).
 
+    A DESC output (``.h5``) or a GVEC state (``*_State_*.dat``) is read without
+    DESC or GVEC (:mod:`essos.equilibria`) and sampled on ``ns`` VMEC surfaces;
+    with ``ns = 201`` ``|B|`` matches DESC's own to 1e-7 to 1e-6 of its peak, set by
+    the radial spline near the axis and the edge (2e-8 between them in the
+    precise QA and QH). Stellarator-symmetric equilibria only.
+
     The guiding-centre quantities come from one representation, the R, Z
     series and the B^contra (bsup) tables: B_cov = g_ij B^j with g_ij = e_i.e_j
-    and |B| = sqrt(B_cov.B^contra), so that |B|^2 = B_cov.B^contra holds to
-    rounding and W = m v_par^2/2 + mu |B| is conserved by the equations of
+    and ``|B|`` = sqrt(B_cov.B^contra), so that ``|B|^2`` = B_cov.B^contra holds to
+    rounding and W = m v_par^2/2 + mu ``|B|`` is conserved by the equations of
     motion. The wout's bmnc and bsub tables are not used for that: VMEC2000
     low-pass filters B_u, B_v to the geometry spectrum before writing them
-    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. How far |B|
+    (``jxbforce.f``), and they disagree with bsup by up to 1e-3. How far ``|B|``
     is from bmnc depends on the equilibrium: 4e-5 in the QA reactor file,
     2e-4 at the edge of ARIES-CS, 7e-4 at the edge of the 5% beta QH file.
     sqrt(g) is still the gmnc table, which differs from the determinant of
@@ -424,13 +435,14 @@ class Vmec():
 
     ``mode_tolerance`` drops a Fourier mode when, in every table of its set,
     its largest amplitude over the radial grid is below that fraction of the
-    table's largest: R and Z for the geometry modes, and |B|, sqrt(g) and the
+    table's largest: R and Z for the geometry modes, and ``|B|``, sqrt(g) and the
     B components for the Nyquist modes. Evaluation cost scales with the
     number of modes kept.
     """
     coordinates = "vmec"
 
-    def __init__(self, wout_filename, ntheta=50, nphi=50, close=True, range_torus='full torus', mode_tolerance=0.0):
+    def __init__(self, wout_filename, ntheta=50, nphi=50, close=True, range_torus='full torus', mode_tolerance=0.0,
+                 ns=201):
         if not isinstance(wout_filename, (str, os.PathLike)):  # an in-memory wout, e.g. a VMEX WoutData
             w, kwargs = wout_filename, dict(ntheta=ntheta, nphi=nphi, close=close, range_torus=range_torus,
                                             mode_tolerance=mode_tolerance)
@@ -442,9 +454,21 @@ class Vmec():
             return
         self.wout_filename = wout_filename
         from netCDF4 import Dataset
-        self.nc = Dataset(self.wout_filename)
+        self.nc = None if str(wout_filename).endswith('.dat') else Dataset(self.wout_filename)
+        if self.nc is None or '__class__' in self.nc.variables:  # a GVEC state or a DESC output
+            from essos import equilibria
+            if self.nc is not None:
+                self.nc.close()
+            sample, *resolution = (equilibria.gvec if self.nc is None else equilibria.desc)(wout_filename)
+            self.__dict__.update(Vmec.from_arrays(**equilibria.wout_arrays(sample, *resolution, ns=ns), ntheta=ntheta,
+                                                  nphi=nphi, close=close, range_torus=range_torus,
+                                                  mode_tolerance=mode_tolerance).__dict__)
+            self.wout_filename = wout_filename
+            return
         try:
             variables = self.nc.variables
+            if 'rmnc' not in variables:
+                raise ValueError(f"{wout_filename} is not a VMEC wout, a DESC output or a GVEC state")
             lasym = any(bool(np.asarray(variables[name][:]).item())
                         for name in ('lasym__logical__', 'lasym') if name in variables)
             if lasym and any(name not in variables for name in VMEC_WOUT_PARTNERS.values()):
@@ -549,6 +573,27 @@ class Vmec():
             for name in tables + numbers:
                 setattr(self, name, getattr(self, name)[..., keep])
 
+    def scaled(self, b_scale=1.0, r_scale=1.0):
+        """The similar equilibrium with every length times ``r_scale`` and ``|B|`` times ``b_scale`` (flux ``b_scale r_scale^2``),
+        as VMEX ``scale_wout`` defines it: normalized flux, iota, beta and shapes do not change."""
+        tables = {name: getattr(self, name) for name in (*VMEC_SCALING, *VMEC_WOUT_PARTNERS.values())
+                  if name in VMEC_SCALING or getattr(self, name) is not None}
+        for name, table in tables.items():
+            p, q = VMEC_SCALING[name if name in VMEC_SCALING else next(k for k, v in VMEC_WOUT_PARTNERS.items() if v == name)]
+            tables[name] = table * b_scale**p * r_scale**q
+        surface = self._surface
+        return Vmec.from_arrays(self.nfp, self.ns, xm=self.xm, xn=self.xn, xm_nyq=self.xm_nyq, xn_nyq=self.xn_nyq,
+                                ntheta=surface.ntheta, nphi=surface.nphi, close=surface.close,
+                                range_torus=self.range_torus, **tables)
+
+    def scaled_to_aries_cs(self):
+        """:meth:`scaled` to ARIES-CS size, as ``vmex --scale`` does by default: the wout's ``volavgB`` becomes
+        ``ARIES_CS[0]`` = 5.8646 T and ``Aminor_p`` becomes ``ARIES_CS[1]`` = 1.7044 m. Needs a Vmec read from a wout file."""
+        if self.nc is None:
+            raise ValueError("scaled_to_aries_cs needs a Vmec read from a wout file, which holds volavgB")
+        volavgB = abs(float(self.nc.variables['volavgB'][()]))
+        return self.scaled(ARIES_CS[0] / volavgB, ARIES_CS[1] / float(self.Aminor_p))
+
     @property
     def surface(self):
         return self._surface
@@ -563,7 +608,7 @@ class Vmec():
         """Each Nyquist table's Fourier sum at ``points`` and its (s, theta, phi) gradient.
 
         One set of angles, cosines, sines and radial weights serves every
-        table and the gradients are analytic, so |B|, sqrt(g), the B components
+        table and the gradients are analytic, so ``|B|``, sqrt(g), the B components
         and their derivatives cost one evaluation between them when traced
         together, and curl b and the curvature need no automatic differentiation.
         """
@@ -680,7 +725,7 @@ class Vmec():
         J.grad s = 0 or a regular poloidal current on the axis to the level of those tables: sqrt(g) (curl B)^s is
         4.5e-2 at s = 0.5 in the QA reactor file (1.6e-6 from the tables), and sqrt(g) (curl B)^theta grows as about
         s^-0.6 towards the axis (14.9 at s = 1e-6). The guiding-centre equations see it only through
-        B_cov.B* = |B|^2 + (m v_par / q) B_cov.curl b, whose second term is below 5e-5 of |B|^2 (QA) and 6e-3
+        B_cov.B* = ``|B|^2`` + (m v_par / q) B_cov.curl b, whose second term is below 5e-5 of ``|B|^2`` (QA) and 6e-3
         (ARIES-CS) for 3.5 MeV alphas, as with the tables.
         """
         grad_B_cov=self.grad_B_covariant(points)
@@ -1096,7 +1141,11 @@ class InterpolatedField(MagneticField):
 
     @classmethod
     def load(cls, filename):
-        """Read a table written by :meth:`save` (``.npz``) or a VMEC mgrid file (``.nc``)."""
+        """Read a table written by :meth:`save` (``.npz``), a VMEC mgrid file (``.nc``) or an M3D-C1 run
+        (``C1.h5``, its equilibrium tabulated by :func:`essos.m3dc1.field`)."""
+        if str(filename).endswith(".h5"):
+            from essos.m3dc1 import field
+            return field(filename)
         if str(filename).endswith(".nc"):
             from essos.mgrid import MGrid
             g = MGrid.from_file(filename)

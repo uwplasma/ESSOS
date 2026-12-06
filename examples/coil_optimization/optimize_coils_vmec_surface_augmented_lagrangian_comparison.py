@@ -1,15 +1,15 @@
+"""Optimize coils for B.n = 0 on a VMEC surface with penalty L-BFGS-B and an augmented Lagrangian, and compare."""
 import os
 from time import time
-import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
-from essos.losses import custom_loss, base_loss
+from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_linkingnumber
 
 import essos.augmented_lagrangian as alm
-from functools import partial
 #  The penalty optimization uses L-BFGS-B, which takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
 
@@ -38,6 +38,9 @@ LENGTH_TARGET = 40.
 CURVATURE_WEIGHT = 1.
 CURVATURE_TARGET = 0.5
 NORMAL_FIELD_WEIGHT = 1.
+MIN_COIL_DISTANCE = 1.  # m, required
+SEPARATION_MARGIN = 1.3  # the squared-hinge term leaves a residual violation, so it acts at 1.3 times the minimum
+SEPARATION_WEIGHT = 1.e3
 BdotN_Target_tol=1.e-6
 
 EXPORT = False
@@ -64,6 +67,9 @@ def loss_curvature_contraint(field):
     return jnp.maximum(0, field.coils.curvature - CURVATURE_TARGET)
     #return jnp.mean(jnp.maximum(0, (field.coils.curvature - CURVATURE_TARGET)/CURVATURE_TARGET))
 
+def loss_separation(field):
+    return loss_coil_separation(field.coils, SEPARATION_MARGIN*MIN_COIL_DISTANCE)
+
 def loss_length(field):
     return jnp.mean(jnp.maximum(0, field.coils.length - LENGTH_TARGET))
 
@@ -77,6 +83,7 @@ L_normal_field_constraint = custom_loss(BdotN_constraint, "field", surface=surfa
 L_length_constraint = custom_loss(loss_length_constraint, "field")
 L_curvature_constraint = custom_loss(loss_curvature_contraint, "field")
 L_length = custom_loss(loss_length, "field")
+L_separation = custom_loss(loss_separation, "field")
 L_curvature = custom_loss(loss_curvature, "field")
 
 """ Defining total loss + setting dependencies """
@@ -85,6 +92,7 @@ L_length_constraint.dependencies = {"field": init_field}
 L_curvature_constraint.dependencies = {"field": init_field}
 L_normal_field_constraint.dependencies = {"field": init_field}
 L_length.dependencies = {"field": init_field}
+L_separation.dependencies = {"field": init_field}
 L_curvature.dependencies = {"field": init_field}
 
 
@@ -108,26 +116,26 @@ epsilon=1.e-8
 omega_tol=1.e-7    #desired grad_tolerance, associated with grad of lagrangian to main parameters
 eta_tol=1.e-7    #desired contraint tolerance, associated with variation of contraints
 
-#curvature_constraint=alm.ScaledConstraint(alm.eq(loss_curvature_contraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
-#length_constraint=alm.ScaledConstraint(alm.eq(loss_length_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
-#field_constraint=alm.ScaledConstraint(alm.eq(BdotN_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad))
 curvature_constraint=alm.eq(loss_curvature_contraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 length_constraint=alm.eq(loss_length_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 field_constraint=alm.eq(BdotN_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
+separation_constraint=alm.eq(loss_separation,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 
 
 C_normal_field_constraint = alm.SelectiveConstraint(field_constraint, "field", surface=surface, target_tol=BdotN_Target_tol)
 C_length_constraint = alm.SelectiveConstraint(length_constraint, "field")
 C_curvature_constraint = alm.SelectiveConstraint(curvature_constraint, "field")
+C_separation_constraint = alm.SelectiveConstraint(separation_constraint, "field")
 
 
 
-C_Total_constraint = alm.combine(C_normal_field_constraint, C_length_constraint, C_curvature_constraint)
+C_Total_constraint = alm.combine(C_normal_field_constraint, C_length_constraint, C_curvature_constraint, C_separation_constraint)
 
 
 C_normal_field_constraint.dependencies = {"field": init_field}
 C_length_constraint.dependencies = {"field": init_field}
 C_curvature_constraint.dependencies = {"field": init_field}
+C_separation_constraint.dependencies = {"field": init_field}
 C_Total_constraint.dependencies = {"field": init_field}
 
 
@@ -163,7 +171,7 @@ opt_coils_alm = opt_field_alm.coils
 
 
 """ Defining total loss for nornmal optimization"""
-L_total = NORMAL_FIELD_WEIGHT*L_normal_field+ LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature
+L_total = NORMAL_FIELD_WEIGHT*L_normal_field+ LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature + SEPARATION_WEIGHT*L_separation
 L_total.dependencies = {"field": init_field}
 
 """ Optimizing the total loss """
@@ -191,6 +199,8 @@ print("Initial length :", init_field.coils.length)
 print("Length after optimization:",opt_field.coils.length)
 print("Length after optimization alm:",opt_field_alm.coils.length)
 print("Length target:",LENGTH_TARGET)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (penalty), {coil_separation(opt_coils_alm):.3f} m (ALM), target {MIN_COIL_DISTANCE} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))} (penalty), {round(float(loss_linkingnumber(opt_coils_alm)))} (ALM)")
 
 
 
