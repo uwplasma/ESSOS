@@ -277,6 +277,15 @@ def test_a_list_of_start_surfaces_is_dealt_out_in_turn(tmp_path, monkeypatch):
     np.testing.assert_array_equal(np.load("case_trace.npz")["start"][:, 0], [0.2, 0.6, 0.9, 0.2, 0.6, 0.9, 0.2])
 
 
+@pytest.mark.parametrize("coils", [False, True])
+def test_volume_births_in_a_wout_or_a_coil_field(tmp_path, monkeypatch, coils):
+    monkeypatch.chdir(tmp_path)
+    field = FIELD + (f'coils = "{COILS}"\n' if coils else "")
+    summary = run(tomllib.loads(field + '\n[trace]\nbirth = "volume"\nparticles = 3\ntime_s = 1e-7\n\n[output]\nfigures = false\n'),
+                  ".", "case")
+    assert summary["trace"]["launched"] == 3 and np.load("case_trace.npz")["start"].shape[0] == 3
+
+
 def test_births_follow_the_volume_element():
     """The fraction of births on the outboard half of the surface is that of the integral of sqrt(g), not 1/2."""
     import jax

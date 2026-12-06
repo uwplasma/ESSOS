@@ -1993,3 +1993,18 @@ def test_volume_births_follow_the_fusion_source():
     np.testing.assert_array_equal(np.asarray(sample_births(vmec, 7, jax.random.key(0))), births[:7])
     surface = np.asarray(sample_births(vmec, 8, jax.random.key(1), s=0.3))
     assert np.all(surface[:, 0] == 0.3)
+
+
+def test_births_in_boozer_angles_and_a_failed_rejection():
+    """In a Boozer field the density is (G + iota I) / B^2, here constant; too few candidates is an error."""
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        nfp = 2
+        profiles = staticmethod(lambda s: ((0.4, 2.0, 0.5),))
+        modB = staticmethod(lambda s, theta, phi: 1.0 + 0 * s)
+
+    births = np.asarray(sample_births(Uniform(), 64, jax.random.key(0), s=0.3))
+    assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
+    with pytest.raises(ValueError, match="rejection sampling failed"):
+        sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)
