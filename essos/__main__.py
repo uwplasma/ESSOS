@@ -95,7 +95,8 @@ KINDS = {
 
 SCHEMA = {
     "field": {
-        "wout": Key("path", None, "", "VMEC wout file; orbits leaving its boundary are lost"),
+        "wout": Key("path", None, "", "VMEC wout, DESC output (.h5) or GVEC state (*_State_*.dat) file; orbits "
+                     "leaving its boundary are lost"),
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
         "scale_to_aries_cs": Key("flag", Derived("true; false with coils"), "",
@@ -695,7 +696,7 @@ def run(parameters, folder=".", name="essos"):
                               f"x{jax.device_count()}", wall_time_s={})
     vmec = Vmec(files["wout"]) if "wout" in files else None
     if parameters["field"].get("scale_to_aries_cs", vmec is not None and "coils" not in files):
-        before = {"volavgB_T": float(vmec.nc.variables["volavgB"][()]), "minor_radius_m": float(vmec.Aminor_p)}
+        before = {"volavgB_T": vmec.volavgB, "minor_radius_m": float(vmec.Aminor_p)}
         vmec = vmec.scaled_to_aries_cs()
         out.summary["aries_cs_scaling"] = {**before, "b_scale": ARIES_CS[0] / before["volavgB_T"],
                                            "r_scale": ARIES_CS[1] / before["minor_radius_m"]}

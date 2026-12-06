@@ -91,6 +91,8 @@ The case files in ``examples/input_files`` each run in about a minute or less on
     Alphas in a VMEC field, lost at its boundary.
 ``trace_alphas_aries_cs.toml``
     The same for a wout that is first scaled to ARIES-CS size.
+``trace_alphas_desc.toml``
+    The same in a DESC equilibrium file (``wout`` also takes a DESC ``.h5`` output or a GVEC ``*_State_*.dat`` file).
 ``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
@@ -136,7 +138,7 @@ Reference
 =================  ======================  ====  =======================================================================================================
 key                default                 unit  meaning
 =================  ======================  ====  =======================================================================================================
-wout               none                          VMEC wout file; orbits leaving its boundary are lost
+wout               none                          VMEC wout, DESC output (.h5) or GVEC state (*_State_*.dat) file; orbits leaving its boundary are lost
 coils              none                          coils saved by Coils.to_json, traced in instead of the wout field
 electric_field     none                    V/m   HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils
 scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; true with coils is an error
