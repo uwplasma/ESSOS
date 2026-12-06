@@ -725,6 +725,10 @@ class _EventSteps(PIDController):
             # rounding of t0: such a step is rejected and retried with the same dt until max_steps. Keep it, as 0.7.1 does.
             stuck = ~keep & (t1 - t0 <= self.dtmin + 8 * jnp.finfo(jnp.result_type(t1)).eps * jnp.abs(t1))
             keep, next_t0, next_t1 = keep | stuck, jnp.where(stuck, t1, next_t0), jnp.where(stuck, t1 + (next_t1 - next_t0), next_t1)
+        # An orbit that closes on a singularity of the field (a coil filament) shrinks its step until time cannot resolve
+        # it: stop it there, as a failure, instead of at max_steps. A zero or NaN step is also a stall.
+        stalled = ~(next_t1 - next_t0 > 8 * jnp.finfo(jnp.result_type(t1)).eps * jnp.abs(next_t0))
+        result = diffrax.RESULTS.where(stalled, diffrax.RESULTS.dt_min_reached, result)
         for g in self.events:
             a, b = lax.stop_gradient(g(y0)), lax.stop_gradient(g(y1))
             coarse = (a * b > 0) & (jnp.minimum(jnp.abs(a), jnp.abs(b)) > self.floor) & (jnp.abs(b - a) > 0.5 * jnp.minimum(jnp.abs(a), jnp.abs(b)))
