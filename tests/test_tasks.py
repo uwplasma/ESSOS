@@ -1,6 +1,7 @@
 """Tasks of one launch, in one process: each thread plays a task (its own layout and call counter)."""
 import os
 import threading
+import time
 import uuid
 
 import jax
@@ -18,7 +19,7 @@ class PerThread(threading.local):
     me = None
 
     def __init__(self):
-        self.state = {"call": 0, "alone": False, "tag": None}
+        self.state = {"call": 0, "alone": False, "tag": None, "t0": None}
     __getitem__ = lambda self, key: self.state[key]  # noqa: E731
     __setitem__ = lambda self, key, value: self.state.__setitem__(key, value)  # noqa: E731
 
@@ -133,8 +134,8 @@ def test_tasks_that_differ_run_alone_from_then_on(launch):
 
 @pytest.mark.filterwarnings("ignore:essos")
 def test_a_peer_that_never_comes_or_has_left_ends_the_coordination(launch, monkeypatch, tmp_path):
-    monkeypatch.setenv("ESSOS_TASK_TIMEOUT", "0.2")
-    with pytest.warns(UserWarning, match="tracing alone"):
+    monkeypatch.setattr(tasks, "GRACE", 0.2)
+    with pytest.warns(UserWarning, match="tracing alone"):  # no heartbeat of task 1: not waited for beyond the grace
         assert launch(lambda rank: tasks.meet(lambda: "x") if rank == 0 else None)[0] is False
 
     def leaves(rank):
@@ -145,6 +146,35 @@ def test_a_peer_that_never_comes_or_has_left_ends_the_coordination(launch, monke
         return tasks.meet(lambda: "x")
     # rank 1 leaves at once; rank 0 sees its done marker (or decides alone on the timeout) and does not wait for it
     assert launch(leaves)[0] is False
+
+
+def test_a_peer_that_beats_is_waited_for_until_it_calls_or_differs(launch, monkeypatch):
+    def late(rank):  # task 1 runs ESSOS (heartbeat) but reaches the call after 0.5 s: the wait is for it
+        if rank == 1:
+            tasks.start()
+            time.sleep(0.5)
+        return tasks.meet(lambda: "same")
+    assert launch(late) == [True, True]
+    monkeypatch.setattr(tasks, "GRACE", 0.0)
+
+    def differs(rank):  # task 1 calls at once with another call; task 0, still busy, must not wait for its own
+        if rank == 0:
+            time.sleep(0.3)
+        t = time.monotonic()
+        return tasks.meet(lambda: str(rank)), time.monotonic() - t
+    assert [r[0] for r in launch(differs)] == [False, False]
+
+
+@pytest.mark.filterwarnings("ignore:essos")
+def test_a_peer_that_beats_but_never_calls_is_waited_for_at_most_the_timeout(launch, monkeypatch):
+    monkeypatch.setenv("ESSOS_TASK_TIMEOUT", "0.3")
+
+    def call(rank):
+        if rank == 1:
+            tasks.start()
+            return None
+        return tasks.meet(lambda: "x")
+    assert launch(call)[0] is False
 
 
 @pytest.mark.filterwarnings("ignore:essos")

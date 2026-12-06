@@ -78,9 +78,12 @@ same way shows what each task took:
   particles and every task receives all trajectories, in particle order, as from one process. The slices go through
   files in ``ESSOS_TASK_DIR`` (default: the temporary directory of a one-node launch, else ``$SCRATCH``, else the
   current directory, which the nodes must share).
-* Tasks whose calls differ (a scan), a task alone, or tasks whose peer has exited, died (no heartbeat for a minute) or
-  not come within ``ESSOS_TASK_TIMEOUT`` seconds (default 120) run their calls whole from then on, as without a
-  launcher. ``ESSOS_TASKS=1`` turns the sharing off.
+* Every task announces itself with a heartbeat file when ``essos`` is imported. A task that reaches a ``Tracing`` call
+  waits for its peers only while they run ESSOS: a peer with no heartbeat 5 s after start (say, only task 0 runs
+  Python), one that has exited or stopped beating for 12 s, or one that made a different call ends the wait. A peer
+  that beats but makes no call is waited for at most ``ESSOS_TASK_TIMEOUT`` seconds (default 20). Tasks whose calls
+  differ (a scan) or that lose a peer run their calls whole from then on, as without a launcher. ``ESSOS_TASKS=1``
+  turns the sharing off.
 * Everything else (gradients, coil losses, ``B_on_surface``) runs in full in every task. Write files once:
   ``if essos.tasks.rank() == 0:``.
 

@@ -11,8 +11,9 @@ import threading
 import time
 import warnings
 
-_state = {"call": 0, "alone": False, "tag": None}
-BEAT = 5  # seconds between the heartbeats of a task; a peer silent for 12 beats has died
+_state = {"call": 0, "alone": False, "tag": None, "t0": None}
+BEAT = 2  # seconds between the heartbeats of a task; a peer silent for 6 beats has died
+GRACE = 5  # seconds after its own start that a task waits for a peer that has not written a heartbeat yet
 
 
 def layout(environ=os.environ):
@@ -156,13 +157,36 @@ def _beat(folder, me):
 
 
 def _gone(folder, q, me):
-    """Peer ``q`` has left, or its heartbeat is 12 beats older than ours (file times, so clocks need not agree)."""
+    """Peer ``q`` has left, or its heartbeat is 6 beats older than ours (file times, so clocks need not agree)."""
     try:
         return (os.path.exists(os.path.join(folder, f"done.{q}")) or
                 os.stat(os.path.join(folder, f"alive.{me}")).st_mtime - os.stat(os.path.join(folder, f"alive.{q}")).st_mtime
-                > 12 * BEAT)
+                > 6 * BEAT)
     except FileNotFoundError:
         return False
+
+
+def start():
+    """Announce this task to its peers (a heartbeat file) and start the heartbeat; ``import essos`` does it, so that a
+    peer learns within seconds whether the other tasks run ESSOS at all. Once; a failure is left to ``meet``."""
+    me, size, _, _, _ = layout()
+    if size == 1 or _state["t0"] is not None:
+        return
+    folder = _folder()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        _put(os.path.join(folder, f"alive.{me}"))
+    except OSError:
+        return
+    _state["t0"] = time.monotonic()
+    threading.Thread(target=_beat, args=(folder, me), daemon=True).start()
+    atexit.register(_leave, folder, me, size)
+
+
+def _absent(folder, q, me):
+    """Peer ``q`` shows no sign of running ESSOS: no heartbeat after the grace, or one that stopped (or it has left)."""
+    return _gone(folder, q, me) or (not os.path.exists(os.path.join(folder, f"alive.{q}"))
+                                    and time.monotonic() - _state["t0"] > GRACE)
 
 
 def meet(fingerprint):
@@ -178,11 +202,11 @@ def meet(fingerprint):
     folder, k, last = _folder(), _state["call"], _state["tag"]
     path = lambda name: os.path.join(folder, name)  # noqa: E731
     try:
-        if not k:
+        if _state["t0"] is None:
             os.makedirs(folder, exist_ok=True)
-            _put(os.path.join(folder, f"alive.{me}"))
-            threading.Thread(target=_beat, args=(folder, me), daemon=True).start()
-            atexit.register(_leave, folder, me, size)
+            start()
+            if _state["t0"] is None:
+                raise OSError("no heartbeat file")
         fingerprint = fingerprint().encode()
         _put(path(f"{k}.{me}.hello"), fingerprint)
     except OSError as error:
@@ -195,10 +219,15 @@ def meet(fingerprint):
 
     def arrived():
         found = [_read(path(f"{k}.{q}.hello")) for q in range(size)]
-        return (None not in found and found or os.path.exists(path(f"{tag}.decision"))
-                or any(_gone(folder, q, me) for q in range(size)))
+        if None not in found:
+            return found
+        if any(f not in (None, fingerprint) for f in found):
+            return "differ"  # a peer made another call: no need to wait for the rest
+        # Wait for a peer that has not come only while it runs ESSOS (it may be compiling).
+        return (os.path.exists(path(f"{tag}.decision"))
+                or any(f is None and _absent(folder, q, me) for q, f in enumerate(found)))
 
-    seen = _until(arrived, float(os.environ.get("ESSOS_TASK_TIMEOUT", 120)))
+    seen = _until(arrived, float(os.environ.get("ESSOS_TASK_TIMEOUT", 20)))
     if isinstance(seen, list):  # every peer is at call k, so none still needs what call k - 1 left
         for name in (f"{k - 1}.{me}.hello", f"{last}.{me}.npz") + ((f"{last}.decision",) if not me else ()):
             _remove(path(name))
@@ -211,9 +240,9 @@ def meet(fingerprint):
     if _read(path(f"{tag}.decision")) == b"split":
         return True
     _state["alone"] = True
-    if not isinstance(seen, list):
-        warnings.warn(f"essos: task {me} of {size} found no peer making the same call within the timeout, or one had "
-                      f"left; tracing alone (is {folder} shared by the nodes?)")
+    if not isinstance(seen, list) and seen != "differ":
+        warnings.warn(f"essos: task {me} of {size} found no peer making the same call, or one had left or died; "
+                      f"tracing alone (is {folder} shared by the nodes?)")
     return False
 
 
@@ -256,9 +285,9 @@ def _remove(path):
 
 
 def _leave(folder, me, size):
-    """At exit: tell the peers; the first task tidies the directory once every task has left."""
+    """At exit: tell the peers; the first task tidies the directory once every peer has left, died or never came."""
     _put(os.path.join(folder, f"done.{me}"))
-    if not me and _until(lambda: all(os.path.exists(os.path.join(folder, f"done.{q}")) for q in range(size)), 30):
+    if not me and _until(lambda: all(q == me or _absent(folder, q, me) for q in range(size)), 30):
         for name in os.listdir(folder):
             _remove(os.path.join(folder, name))
         try:
