@@ -15,8 +15,8 @@ the `stopping_criteria` (`stopped` and `event_mask` tell them apart).
 An orbit with a non-finite state, a solver failure, or an adaptive solve that
 reaches `max_steps` (default `1_000_000`) is `failed`, with its time in
 `failure_times` (`inf` otherwise; `failed_times` in `trace_boozer`, `-1`
-otherwise) and a loss time of `NaN` unless it crossed the boundary before
-failing. It is neither lost nor confined: as in SIMPLE, the loss fraction at
+otherwise) and a loss time of `NaN`. An orbit that crossed the boundary before failing
+is lost, at the crossing time, and not `failed`. A failed orbit is neither lost nor confined: as in SIMPLE, the loss fraction at
 each time is taken over the orbits resolved at that time, and
 `total_particles_unresolved` counts the failed orbits. Fixed-step guiding-centre,
 full-orbit and field-line models raise when they reach `max_steps`.
