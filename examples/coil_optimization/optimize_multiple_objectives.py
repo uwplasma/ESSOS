@@ -1,3 +1,4 @@
+"""Optimize coils for a VMEC surface with Optuna multi-objective weights and plot the Pareto fronts."""
 # Needs the multiobjective extra: pip install 'essos[multiobjective]'
 import os
 import jax.numpy as jnp

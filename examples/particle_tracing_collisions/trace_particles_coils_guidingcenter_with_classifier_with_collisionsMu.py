@@ -1,3 +1,4 @@
+"""Trace collisional guiding-center alphas in QH coils with a VMEC boundary classifier and print the loss fraction."""
 import os
 from time import time
 from jax import block_until_ready

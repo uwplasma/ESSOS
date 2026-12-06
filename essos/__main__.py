@@ -114,6 +114,13 @@ SCHEMA = {
                                    "coil-coil distance below which it is penalized"),
         "min_surface_distance_m": Key("positive", Derived("3 R / 10"), "m",
                                       "coil-boundary distance below which it is penalized"),
+        "max_force_per_m": Key("positive", Derived("P R, P = B^2 / (2 mu_0)"), "N/m",
+                               "force per unit length above which it is penalized; B the mean on-axis field"),
+        "max_net_force_N": Key("positive", Derived("P R^2"), "N", "net force on a coil above which it is penalized"),
+        "max_net_torque_N_m": Key("positive", Derived("P R^3 / 10"), "N m",
+                                  "net torque on a coil, about its centroid, above which it is penalized"),
+        "conductor_radius_m": Key("positive", Derived("R / 20"), "m",
+                                  "radius of the circular conductor, for the self force"),
         "length_weight": Key("weight", Library("optimize_coils_for_wout", "length_weight"), "",
                              "weight of the length penalty; 0 turns it off"),
         "curvature_weight": Key("weight", Library("optimize_coils_for_wout", "curvature_weight"), "",
@@ -122,6 +129,14 @@ SCHEMA = {
                                     "weight of the coil-coil distance penalty"),
         "surface_distance_weight": Key("weight", Library("optimize_coils_for_wout", "surface_distance_weight"), "",
                                        "weight of the coil-boundary distance penalty"),
+        "arclength_weight": Key("weight", Library("optimize_coils_for_wout", "arclength_weight"), "",
+                                "weight of the variance of the arclength element along each coil"),
+        "force_weight": Key("weight", Library("optimize_coils_for_wout", "force_weight"), "",
+                            "weight of the force per unit length penalty"),
+        "net_force_weight": Key("weight", Library("optimize_coils_for_wout", "net_force_weight"), "",
+                                "weight of the net force penalty"),
+        "net_torque_weight": Key("weight", Library("optimize_coils_for_wout", "net_torque_weight"), "",
+                                 "weight of the net torque penalty"),
         "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
                                "L-BFGS-B evaluations of the objective and its gradient"),
     },
@@ -377,8 +392,10 @@ def optimize(o, vmec, out):
     print(f"Coils after {summary['evaluations']} evaluations: loss {summary['loss_initial']:.4g} -> "
           f"{summary['loss_final']:.4g}, mean |B.n|/|B| {summary['mean_abs_B_dot_n_over_B']:.3g}, length "
           f"{min(summary['lengths_m']):.3g}-{max(summary['lengths_m']):.3g} m (max {length:.3g}), curvature up to "
-          f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), on-axis |B| "
-          f"{summary['on_axis_B_T']:.4g} T", flush=True)
+          f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), coil-coil "
+          f"{summary['min_coil_coil_distance_m']:.3g} m, coil-boundary {summary['min_coil_boundary_distance_m']:.3g} m, "
+          f"force up to {max(summary['max_forces_per_m']) / 1e6:.3g} MN/m, linking number {summary['linking_number']}, "
+          f"on-axis |B| {summary['on_axis_B_T']:.4g} T", flush=True)
     if out.settings["vtk"]:
         current = np.repeat(np.asarray(coils.currents), np.asarray(coils.gamma).shape[1] + 1)
         coils.to_vtk(out.path("coils.vtu")[:-4], extra_data={"current_A": current})

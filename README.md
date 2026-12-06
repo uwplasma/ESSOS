@@ -66,7 +66,7 @@ radius. From [`examples/input_files`](examples/input_files):
 
 ```sh
 cd examples/input_files
-essos optimize_coils.toml
+essos optimize_coils_2_distances.toml
 ```
 
 ```toml
@@ -145,10 +145,12 @@ result = minimize(L.value_and_grad, L.starting_dofs, jac=True, method="L-BFGS-B"
 optimized = L.dofs_to_pytree(result.x)["field"].coils
 ```
 
-Engineering terms are in `essos.objective_functions`: coil-coil separation,
-coil-surface distance, the Gauss linking number and the Lorentz force per unit
-length with a finite conductor radius
-([`optimize_coils_vmec_surface_distance_forces.py`](examples/coil_optimization/optimize_coils_vmec_surface_distance_forces.py)).
+Engineering terms are in `essos.objective_functions`: coil-coil and coil-plasma
+distance, arclength variation, the Gauss linking number, the force per unit length
+with the regularized self force, and the net force and torque on each coil. Four
+numbered examples, `optimize_coils_1_normal_field.py` to
+`optimize_coils_4_net_loads.py` in [`examples/coil_optimization`](examples/coil_optimization),
+add them one group at a time, each with a case file of the same name.
 Other targets are a near-axis field, particle confinement, a finite-beta
 boundary through VMEX or [virtual_casing_jax](https://github.com/uwplasma/virtual_casing_jax),
 an augmented Lagrangian, stochastic optimization over Gaussian coil

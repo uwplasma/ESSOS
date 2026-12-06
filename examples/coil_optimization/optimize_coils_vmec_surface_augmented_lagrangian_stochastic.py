@@ -1,3 +1,4 @@
+"""Optimize coils for B.n on a VMEC surface with an augmented Lagrangian under random coil perturbations."""
 import os
 from time import time
 

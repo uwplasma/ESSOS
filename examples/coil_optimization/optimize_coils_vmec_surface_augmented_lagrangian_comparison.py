@@ -1,3 +1,4 @@
+"""Optimize coils for B.n = 0 on a VMEC surface with penalty L-BFGS-B and an augmented Lagrangian, and compare."""
 import os
 from time import time
 import jax.numpy as jnp

@@ -23,6 +23,7 @@ import diffrax
 import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
+from essos import tasks
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -942,8 +943,8 @@ class Tracing():
         # Reverse mode (jax.grad) by default; diffrax.ForwardMode() for jax.jvp and jax.jacfwd, which
         # diffrax's checkpointed adjoint cannot do.
         self.adjoint = diffrax.RecursiveCheckpointAdjoint() if adjoint is None else adjoint
-        # ESSOS_PROGRESS=0 turns every default progress bar off (the test suite does).
-        self.progress = bool(progress) and os.environ.get("ESSOS_PROGRESS", "1") != "0"
+        # ESSOS_PROGRESS=0 turns every default progress bar off (the test suite does); of several tasks, the first shows it.
+        self.progress = bool(progress) and os.environ.get("ESSOS_PROGRESS", "1") != "0" and tasks.rank() == 0
         # With particle_batch_size, particles are traced in batches of that
         # size and progress counts completed particles instead of Diffrax
         # steps. Under a JAX transformation the batches are bypassed.
@@ -1174,6 +1175,22 @@ class Tracing():
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None
         n = len(y0)
         traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((y0, keys, self.args, self.exterior_field)))
+        if not traced and tasks.meet(self._digest):
+            # The tasks of a launch made this call alike: each traces its slice, and every task gets all results.
+            per = -(-n // tasks.layout()[1])
+            index = np.minimum(np.arange(per) + tasks.rank() * per, n - 1)
+            result = self._trace_on(y0[index], None if keys is None else keys[index], False)
+            result = tasks.gather(result, n)
+            if result is not None:
+                return tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
+        return self._trace_on(y0, keys, traced)
+
+    def _digest(self):
+        """What the result of this trace depends on, as a hash that tasks can compare."""
+        return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
+
+    def _trace_on(self, y0, keys, traced):
+        n = len(y0)
         batch = n if self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
         # Sharding pays off for plain traces. A differentiated trace stays on one device: XLA 0.6 aborts compiling
         # a gradient through a while loop sharded over several CPU devices.

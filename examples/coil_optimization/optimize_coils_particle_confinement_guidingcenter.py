@@ -1,3 +1,4 @@
+"""Optimize coils to reduce guiding-center particle radial drift and plot traced orbits before and after."""
 
 import os
 from time import time
@@ -16,7 +17,7 @@ from essos.objective_functions import coil_separation, loss_linkingnumber
 # Particle optimization parameters
 # Optimization parameters
 NPARTICLES = 10
-MAXTIME_TRACING = 1e-4
+MAXTIME_TRACING = 2e-5  # orbits stay inside the coils (r < 1.6 m); by 1e-4 s all have crossed them and the loss is ill-conditioned
 NUMBER_COILS_PER_HALF_FIELD_PERIOD = 3
 NUMBER_OF_FIELD_PERIODS = 2
 MODEL = 'GuidingCenterAdaptative' 

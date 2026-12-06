@@ -227,12 +227,12 @@ def command_line() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         shutil.copy(INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc", tmp)
-        shutil.copy(INPUTS / "optimize_coils.toml", tmp)
+        shutil.copy(INPUTS / "optimize_coils_2_distances.toml", tmp)
         (tmp / "alphas.toml").write_text(ALPHAS_TOML)
         cwd = os.getcwd()
         os.chdir(tmp)
         try:
-            for case in ("alphas.toml", "optimize_coils.toml"):
+            for case in ("alphas.toml", "optimize_coils_2_distances.toml"):
                 assert main([case]) == 0
         finally:
             os.chdir(cwd)

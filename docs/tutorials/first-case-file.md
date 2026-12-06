@@ -43,14 +43,14 @@ other key.
 
 ## Optimize coils
 
-Copy `examples/input_files/optimize_coils.toml` into the same folder:
+Copy `examples/input_files/optimize_coils_2_distances.toml` into the same folder:
 
-```{literalinclude} ../../examples/input_files/optimize_coils.toml
+```{literalinclude} ../../examples/input_files/optimize_coils_2_distances.toml
 :language: toml
 ```
 
 ```console
-essos optimize_coils.toml
+essos optimize_coils_2_distances.toml
 ```
 
 The empty-looking `[optimize]` table asks for coils for the wout boundary with

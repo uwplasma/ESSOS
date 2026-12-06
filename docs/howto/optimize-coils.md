@@ -50,8 +50,14 @@ optimized = L.dofs_to_pytree(result.x)["field"].coils
 optimized.to_json("coils.json")
 ```
 
-The full script, with weights and a report of every term before and after, is
-`examples/coil_optimization/optimize_coils_vmec_surface_distance_forces.py`.
+Four numbered scripts in `examples/coil_optimization` build this up one group of
+terms at a time, each with a case file of the same name in `examples/input_files`:
+`optimize_coils_1_normal_field.py` (normal field and length),
+`optimize_coils_2_distances.py` (curvature, coil-coil and coil-plasma distance),
+`optimize_coils_3_forces.py` (arclength variation and force per unit length) and
+`optimize_coils_4_net_loads.py` (net force and torque on each coil). Each prints the
+same report: ``|B.n|/|B|``, lengths, curvature, exact coil-coil distance,
+coil-plasma distance, linking number and forces.
 The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
 On a multi-core CPU, run a loss with separation, distance, linking or force
@@ -63,7 +69,6 @@ slower on 8-64 cores.
 
 | Example | What it shows |
 |---|---|
-| `optimize_coils_vmec_surface.py` | Normal field, length and curvature |
 | `optimize_coils_vmec_surface_augmented_lagrangian_comparison.py` | Constraints with an augmented Lagrangian |
 | `optimize_coils_vmec_surface_augmented_lagrangian_stochastic.py` | Robustness to Gaussian coil perturbations |
 | `optimize_multiple_objectives.py` | Pareto search over the weights (`essos[multiobjective]`) |

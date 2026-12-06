@@ -57,6 +57,60 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
 
+Several nodes
+-------------
+
+Start the script, or ``essos case.toml``, under ``srun`` or ``mpirun`` as it is; ``python -m essos.doctor`` started the
+same way shows what each task took:
+
+.. code-block:: bash
+
+   srun -N 4 --gpus-per-node=4 python trace.py                                      # one task per node, its 4 GPUs
+   srun -N 4 --ntasks-per-node=4 --gpus-per-node=4 --gpu-bind=none python trace.py  # one task per GPU
+   srun -N 2 --ntasks-per-node=4 --cpu-bind=cores python trace.py                   # CPU: 4 tasks per node
+   mpirun --bind-to none -n 4 python trace.py
+
+* Every task is its own JAX process (ESSOS does not start ``jax.distributed``, which makes CPU devices about 1.8
+  times slower). It uses every GPU it sees, or one CPU device per core it may use. Tasks of a node that all see the
+  whole node take an equal share of its GPUs and an equal block of its cores; a task the launcher bound keeps its
+  cores. Open MPI binds each rank to one core by default, and ESSOS warns: pass ``--bind-to none``.
+* When every task makes the same ``Tracing`` call (equal hashes of its inputs), each traces an equal slice of the
+  particles and every task receives all trajectories, in particle order, as from one process. The slices go through
+  files in ``ESSOS_TASK_DIR`` (default: the temporary directory of a one-node launch, else ``$SCRATCH``, else the
+  current directory, which the nodes must share).
+* Tasks whose calls differ (a scan), a task alone, or tasks whose peer has exited, died (no heartbeat for a minute) or
+  not come within ``ESSOS_TASK_TIMEOUT`` seconds (default 120) run their calls whole from then on, as without a
+  launcher. ``ESSOS_TASKS=1`` turns the sharing off.
+* Everything else (gradients, coil losses, ``B_on_surface``) runs in full in every task. Write files once:
+  ``if essos.tasks.rank() == 0:``.
+
+Measured on Perlmutter (GPU nodes: 4 A100, 128 hardware threads each). Guiding centres of 4 keV protons in the QA
+coils, 1000 steps of 1e-8 s, run time without compilation (3 to 5 s more), one task per node:
+
+.. list-table::
+   :header-rows: 1
+
+   * - GPUs (nodes)
+     - 1 (1/4)
+     - 4 (1)
+     - 8 (2)
+     - 16 (4)
+   * - 16384 particles in all (s)
+     - 43.4
+     - 12.1
+     - 7.0
+     - 5.3
+   * - 4096 particles per GPU (s)
+     - 12.0
+     - 12.2
+     - 12.3
+     - 12.4
+
+Four tasks per node, one per GPU, take the same time to within 1 %. On the CPU cores of the same nodes
+(100 steps) 4096 particles took 18.2, 5.4 and 1.8 s on 1, 2 and 4 nodes, and 1024 particles per node 1.7, 1.8 and 1.8 s.
+An adaptive VMEC trace of 4096 alphas takes 9.4 s as one task of 128 CPU devices and 5.9 s as four tasks of 32,
+because the devices of a process wait for the slowest orbit among all of them.
+
 ``python -m essos.doctor`` prints the CPU, memory, package versions, JAX devices, the relevant environment
 variables and the compile cache, then what ESSOS will use on this machine and a self-test on every device (the
 on-axis field of a circular loop and its gradient against the closed form, and three field lines). It exits with

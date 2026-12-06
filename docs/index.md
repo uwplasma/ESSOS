@@ -13,7 +13,7 @@ pip install .
 python -m essos.doctor
 cd examples/input_files
 essos trace_alphas_vmec.toml       # alphas from s = 0.25 of a reactor-scale QA, lost at its boundary
-essos optimize_coils.toml          # coils for the same boundary
+essos optimize_coils_2_distances.toml          # coils for the same boundary
 ```
 
 The pages follow the [Diataxis](https://diataxis.fr) layout: tutorials to start,

@@ -1,3 +1,4 @@
+"""Trace collisional guiding-center alphas from s = 0.6 of a VMEC equilibrium and plot orbits, energy error and s."""
 import os
 from time import time
 import jax.numpy as jnp

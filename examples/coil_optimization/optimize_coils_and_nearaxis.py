@@ -1,3 +1,4 @@
+"""Optimize coils to match a near-axis field on axis while also optimizing the axis and iota, then trace field lines."""
 import os
 from time import time
 import jax.numpy as jnp
