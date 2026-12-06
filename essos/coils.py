@@ -500,25 +500,26 @@ class Curves:
         # Placeholder leaves (e.g. jax.ShapeDtypeStruct, which diffrax's implicit
         # solvers pass through) round-trip unscaled; only arrays are scaled.
         dofs = self.dofs if _is_array(self._dofs) else self._dofs
-        children = (dofs,)  # arrays / dynamic values
+        dynamic, static = _split_scales(self._scaling_factor, self._scale_fixed)
+        children = (dofs, *dynamic)
         aux_data = {"n_segments": self._n_segments,
                     "nfp": self._nfp,
                     "stellsym": self._stellsym,
                     "scaling_type": self._scaling_type,
-                    "scaling_factor": self._scaling_factor,
-                    "scale_fixed": self._scale_fixed,
+                    "scales": static,
                     "order": self.order}  # static values
         return (children, aux_data)
 
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
-        dofs, = children
+        dofs, *dynamic = children
+        scaling_factor, scale_fixed = _restore_scales(dynamic, aux_data["scales"])
         if _is_array(dofs):
             scaling = cls._compute_mode_scaling(
                 aux_data["order"],
                 aux_data["scaling_type"],
-                aux_data["scaling_factor"],
-                aux_data["scale_fixed"],
+                scaling_factor,
+                scale_fixed,
             )
             dofs = dofs / scaling[None, None, :]
         obj = object.__new__(cls)
@@ -528,8 +529,8 @@ class Curves:
             aux_data["nfp"],
             aux_data["stellsym"],
             aux_data["scaling_type"],
-            aux_data["scaling_factor"],
-            aux_data["scale_fixed"],
+            scaling_factor,
+            scale_fixed,
             order=aux_data["order"],
         )
         return obj
@@ -539,11 +540,21 @@ tree_util.register_pytree_node(Curves,
                                Curves._tree_unflatten)
 
 
-def _static_scale(value):
-    """A concrete scale as a Python float, so pytree metadata compares and hashes."""
-    if value is None or isinstance(value, jax.core.Tracer) or jnp.ndim(value) != 0:
-        return value
-    return float(value)
+def _split_scales(*scales):
+    """Keep traced scales out of the cache key and store concrete scalars as floats."""
+    dynamic, static = [], []
+    for scale in scales:
+        if isinstance(scale, jax.core.Tracer):
+            dynamic.append(scale)
+            static.append(None)
+        else:
+            dynamic.append(None)
+            static.append(None if scale is None else float(scale))
+    return tuple(dynamic), tuple(static)
+
+
+def _restore_scales(dynamic, static):
+    return tuple(value if value is not None else fixed for value, fixed in zip(dynamic, static))
 
 
 def _concrete_scale(scale):
@@ -991,17 +1002,17 @@ class Coils:
         return cls(curves, currents_raw, currents_scale=data.get("currents_scale", None))
     
     def _tree_flatten(self):
-        children = (self.curves, self.dofs_currents)  # arrays / dynamic values
-        aux_data = {"currents_scale": _static_scale(self.currents_scale)}  # static values
-        return (children, aux_data)
+        dynamic, static = _split_scales(self.currents_scale)
+        return (self.curves, self.dofs_currents, *dynamic), static
     
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
-        curves, dofs_currents = children
+        curves, dofs_currents, *dynamic = children
+        (currents_scale,) = _restore_scales(dynamic, aux_data)
         if _is_array(dofs_currents):
-            dofs_currents = dofs_currents * aux_data["currents_scale"]
+            dofs_currents = dofs_currents * currents_scale
         obj = object.__new__(cls)
-        obj._initialize_state(curves, dofs_currents, aux_data["currents_scale"])
+        obj._initialize_state(curves, dofs_currents, currents_scale)
         return obj
 
 tree_util.register_pytree_node(Coils,
@@ -1729,26 +1740,27 @@ class DiscretizedCoils:
         return cls(base_gamma, currents, nfp=coils.nfp, stellsym=coils.stellsym)
     
     def _tree_flatten(self):
-        children = (self.dofs_gamma, self.dofs_currents)
+        dynamic, static = _split_scales(self.currents_scale, self.scale_fixed)
+        children = (self.dofs_gamma, self.dofs_currents, *dynamic)
         aux_data = {
             "n_segments": self._n_segments,
             "nfp": self._nfp,
             "stellsym": self._stellsym,
-            "currents_scale": _static_scale(self.currents_scale),
-            "scale_fixed": _static_scale(self.scale_fixed),
+            "scales": static,
         }
         return (children, aux_data)
     
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
-        dofs_gamma, dofs_currents = children
+        dofs_gamma, dofs_currents, *dynamic = children
+        currents_scale, scale_fixed = _restore_scales(dynamic, aux_data["scales"])
         return cls(
-            dofs_gamma * aux_data["scale_fixed"],
-            dofs_currents * aux_data["currents_scale"],
+            dofs_gamma * scale_fixed,
+            dofs_currents * currents_scale,
             nfp=aux_data["nfp"],
             stellsym=aux_data["stellsym"],
-            currents_scale=aux_data["currents_scale"],
-            scale_fixed=aux_data["scale_fixed"],
+            currents_scale=currents_scale,
+            scale_fixed=scale_fixed,
         )
 
 tree_util.register_pytree_node(DiscretizedCoils,
