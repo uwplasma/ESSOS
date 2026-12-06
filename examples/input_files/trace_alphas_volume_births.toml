@@ -2,6 +2,7 @@
 # T = 11.5 (1 - s) keV (Bader et al. 2021), with isotropic pitch, in the reactor-scale Landreman-Paul QA; traced 1 ms.
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
 
 [trace]
 birth = "volume"
