@@ -1141,7 +1141,11 @@ class InterpolatedField(MagneticField):
 
     @classmethod
     def load(cls, filename):
-        """Read a table written by :meth:`save` (``.npz``) or a VMEC mgrid file (``.nc``)."""
+        """Read a table written by :meth:`save` (``.npz``), a VMEC mgrid file (``.nc``) or an M3D-C1 run
+        (``C1.h5``, its equilibrium tabulated by :func:`essos.m3dc1.field`)."""
+        if str(filename).endswith(".h5"):
+            from essos.m3dc1 import field
+            return field(filename)
         if str(filename).endswith(".nc"):
             from essos.mgrid import MGrid
             g = MGrid.from_file(filename)
