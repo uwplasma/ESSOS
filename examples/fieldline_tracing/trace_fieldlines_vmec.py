@@ -1,3 +1,4 @@
+"""Trace field lines in a VMEC equilibrium and plot them with the boundary surface and a Poincare section."""
 import os
 from time import time
 import jax.numpy as jnp
