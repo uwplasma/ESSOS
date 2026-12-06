@@ -54,9 +54,9 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + 'model = "field_line"\ns = 0.3\n', "[trace] s: not used by model field_line"),
     (FIELD + "scale_to_aries_cs = 1\n\n[trace]\n", "[field] scale_to_aries_cs: expected true or false, got 1"),
     (f'[field]\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\npositions = [[1.2, 0, 0]]\n',
-     "[field] scale_to_aries_cs needs wout and no coils"),
+     "[field] scale_to_aries_cs = true needs wout and no coils"),
     (f'[field]\nwout = "{WOUT}"\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\n',
-     "[field] scale_to_aries_cs needs wout and no coils"),
+     "[field] scale_to_aries_cs = true needs wout and no coils"),
     (TRACE + 'pitch = [0.5, "a"]\n', "[trace] pitch: expected a number in [-1, 1]"),
     (TRACE + "particles = 2\npitch = [0.5, 0.1, 0.2]\n", "[trace] pitch: 3 values for 2 particles"),
     (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
@@ -234,6 +234,22 @@ def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
     assert float(scaled.scaled_to_aries_cs().Aminor_p) == pytest.approx(ARIES_CS[1], rel=1e-12)
 
 
+def test_scaling_is_on_with_a_wout_and_off_with_coils_unless_stated(tmp_path, monkeypatch):
+    """The default of scale_to_aries_cs is true for a wout alone and false with coils, without an error; false keeps
+    the wout; every example states the key, true only without coils."""
+    monkeypatch.chdir(tmp_path)
+    trace = "\n[trace]\ns = 0.3\nparticles = 2\ntime_s = 1e-7\n\n[output]\nfigures = false\n"
+    on = run(tomllib.loads(f'[field]\nwout = "{QH}"\n' + trace), ".", "on")["aries_cs_scaling"]
+    assert on["b_scale"] == pytest.approx(1.0347170957973226)
+    assert "aries_cs_scaling" not in run(tomllib.loads(f'[field]\nwout = "{QH}"\nscale_to_aries_cs = false\n' + trace), ".", "off")
+    both = f'[field]\nwout = "{QH}"\ncoils = "{INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"}"\n'
+    assert "aries_cs_scaling" not in run(tomllib.loads(both + trace.replace("s = 0.3\nparticles = 2", "positions = [[1.2, 0, 0]]")),
+                                         ".", "coils")
+    for example in EXAMPLES:
+        field = tomllib.loads(example.read_text())["field"]
+        assert field["scale_to_aries_cs"] is ("coils" not in field), example.name
+
+
 @pytest.mark.parametrize("s, lost", [(0, 0), (1, 4), (0.5, None)])
 def test_start_surfaces_zero_one_and_inside(tmp_path, monkeypatch, s, lost):
     """Births sit on the surface s: on the axis, on the boundary (every orbit starts lost or leaves at once), inside."""
@@ -309,7 +325,7 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
 
     monkeypatch.chdir(tmp_path)
     keys = dict(coils_per_half_period=1, order=1, segments=12, max_evaluations=3)
-    summary = run(tomllib.loads(FIELD + "\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
+    summary = run(tomllib.loads(FIELD + "scale_to_aries_cs = false\n\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
                                 "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
     coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
     history = again.pop("history")

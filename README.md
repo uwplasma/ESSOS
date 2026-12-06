@@ -51,6 +51,7 @@ and run `essos alphas.toml`:
 ```toml
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default with a wout; this one is of ARIES-CS size already
 
 [trace]
 s = 0.25          # start surface: normalized toroidal flux, 0 the axis, 1 the boundary
@@ -72,6 +73,7 @@ essos optimize_coils_2_distances.toml
 ```toml
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true
 
 [optimize]
 max_evaluations = 50
@@ -83,8 +85,8 @@ Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
 timings, loss fractions or coil properties), `<case>_trace.npz` or
 `<case>_coils.json`, PNG figures, and ParaView files with `[output] vtk = true`.
 With both `[optimize]` and `[trace]`, particles are traced in the optimized
-coils. `scale_to_aries_cs = true` in `[field]` scales the equilibrium to
-ARIES-CS size first, as `vmex --scale` does. The other case files cover alpha
+coils. `scale_to_aries_cs` in `[field]` scales a wout to
+ARIES-CS size first, as `vmex --scale` does; it is on by default and off with coils. The other case files cover alpha
 losses at reactor size, a Poincare section, slowing down on a deuterium-tritium
 plasma, and full orbits; the
 [command-line page](docs/command_line.rst) documents every key.
@@ -292,6 +294,12 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
+![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
+
+On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
+on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
+[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+
 ## Performance and platforms
 
 The defaults are meant to be the fast choice on each device; change them only
@@ -305,6 +313,33 @@ in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defa
 | `ESSOS_SURFACE_CHUNK` | A large surface does not fit in memory |
 | `ESSOS_XLA_CACHE=` | The filesystem is slow or small (empty disables the compile cache) |
 | `progress=False` or `ESSOS_PROGRESS=0` | Batch runs |
+
+### Fields on many points
+
+`field.evaluate(points)` maps a single-point method (`"B"`, `"AbsB"`,
+`"dB_by_dX"`, ...) over a `(..., 3)` array of points. With `chunk_size` the
+points are evaluated that many at a time and recomputed in reverse mode, so
+memory follows the chunk instead of the number of points, also under `grad`:
+
+```python
+import jax, jax.numpy as jnp
+from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.fields import BiotSavart
+
+coils = Coils(CreateEquallySpacedCurves(n_curves=4, order=3, R=1.0, r=0.4, n_segments=128, nfp=3, stellsym=True),
+              jnp.full(4, 1e5))
+points = jax.random.uniform(jax.random.PRNGKey(0), (100_000, 3), minval=-0.2, maxval=0.2) + jnp.array([1.0, 0.0, 0.0])
+loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, chunk_size=1024) ** 2)
+value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
+```
+
+The default, `chunk_size=None`, evaluates all points at once. The Biot-Savart
+temporaries grow as chunk x coils x segments: the gradient takes up to about
+90 bytes per point and coil quadrature point, so 48 coils of 256 segments
+need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
+points. Without a chunk the same gradient at 16,384 points needs about 15 GB
+on an A100 GPU and 9 to 11.5 GB on CPU host cores. On a GPU, chunks of 1024
+to 4096 points cost up to about 12% more time than one batch.
 
 ## Validation
 

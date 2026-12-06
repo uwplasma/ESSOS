@@ -3,6 +3,7 @@
 # alphas. Collisions need Python 3.11 or later.
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
 
 [trace]
 s = 0.25

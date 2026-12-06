@@ -99,8 +99,9 @@ SCHEMA = {
                      "leaving its boundary are lost"),
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
-        "scale_to_aries_cs": Key("flag", False, "", "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, "
-                                 "a 1.7044 m; needs wout, no coils"),
+        "scale_to_aries_cs": Key("flag", Derived("true; false with coils"), "",
+                                 "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; "
+                                 "true with coils is an error"),
     },
     "optimize": {
         "coils_per_half_period": Key("count", Library("optimize_coils_for_wout", "coils_per_half_period"), "",
@@ -262,7 +263,7 @@ def check(parameters, folder="."):
     if "optimize" in parameters and ("wout" not in field or "coils" in field):
         raise ValueError("[optimize] needs [field] wout and no coils: it optimizes coils for the wout boundary")
     if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field):
-        raise ValueError("[field] scale_to_aries_cs needs wout and no coils: coils have a size of their own")
+        raise ValueError("[field] scale_to_aries_cs = true needs wout and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
     if species and trace is None:
@@ -694,7 +695,7 @@ def run(parameters, folder=".", name="essos"):
                        device=f"{device.platform}{'' if device.platform == 'cpu' else ' ' + device.device_kind} "
                               f"x{jax.device_count()}", wall_time_s={})
     vmec = Vmec(files["wout"]) if "wout" in files else None
-    if parameters["field"].get("scale_to_aries_cs"):
+    if parameters["field"].get("scale_to_aries_cs", vmec is not None and "coils" not in files):
         before = {"volavgB_T": vmec.volavgB, "minor_radius_m": float(vmec.Aminor_p)}
         vmec = vmec.scaled_to_aries_cs()
         out.summary["aries_cs_scaling"] = {**before, "b_scale": ARIES_CS[0] / before["volavgB_T"],
