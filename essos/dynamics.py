@@ -24,6 +24,7 @@ import diffrax
 import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
+from essos import tasks
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, TimeDependentField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -141,6 +142,63 @@ class Particles():
         initial_vparallel_over_v = jnp.concatenate((self.initial_vparallel_over_v, other.initial_vparallel_over_v), axis=0)
 
         return Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=initial_vparallel_over_v, charge=charge, mass=mass, energy=energy, field=field)
+
+
+# Bosch & Hale, Nucl. Fusion 32, 611 (1992), Table VII, T(d,n)4He: B_G [keV^1/2], m_r c^2 [keV], C1..C7.
+_BOSCH_HALE_DT = (34.3827, 1124656.0, (1.17302e-9, 1.51361e-2, 7.51886e-2, 4.60643e-3, 1.35e-2, -1.0675e-4, 1.366e-5))
+
+
+def dt_reactivity(T_keV):
+    """D-T reactivity ``<sigma v>`` [m^3/s] of Maxwellian ions at ``T_keV``: Bosch & Hale (1992) Eq. (12),
+    within 0.25% of their tabulated values over 0.2-100 keV; 0 for ``T <= 0``."""
+    bg, mrc2, c = _BOSCH_HALE_DT
+    T = jnp.asarray(T_keV, dtype=float)
+    t = jnp.where(T > 0, T, 1.0)
+    theta = t / (1 - t * (c[1] + t * (c[3] + t * c[5])) / (1 + t * (c[2] + t * (c[4] + t * c[6]))))
+    xi = (bg**2 / (4 * theta)) ** (1 / 3)
+    return jnp.where(T > 0, 1e-6 * c[0] * theta * jnp.sqrt(xi / (mrc2 * t**3)) * jnp.exp(-3 * xi), 0.0)
+
+
+def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature_keV=lambda s: 11.5 * (1 - s),
+                  candidates=256, chunk=64):
+    """``(n, 4)`` births ``(s, theta, phi, v_par/v)`` in the flux coordinates of ``field``, with isotropic pitch.
+
+    With ``s=None`` they fill the volume with the D-T alpha source ``n_D n_T <sigma v>(T_i) sqrt(g)``,
+    ``n_D = n_T = density(s)`` and ``T_i = temperature_keV(s)`` (defaults of Bader et al., Nucl. Fusion 61,
+    116060 (2021)); with a number ``s`` they lie on that surface with density ``sqrt(g)``. ``field`` is a
+    :class:`~essos.fields.Vmec` (angles ``theta, phi``) or a :class:`~essos.boozer.BoozerField` (Boozer angles,
+    ``sqrt(g) ~ (G + iota I) / B^2``). Births are drawn by rejection: particle ``i`` uses only
+    ``fold_in(key, i)``, so a birth does not depend on ``n`` or on batching.
+    """
+    if hasattr(field, "sqrtg"):
+        jacobian = lambda x: jnp.abs(field.sqrtg(x))
+    else:
+        def jacobian(x):
+            iota, G, I = field.profiles(x[0])[0]
+            return jnp.abs(G + iota * I) / field.modB(x[0], x[1], x[2]) ** 2
+
+    def weight(x):
+        if s is not None:
+            return jacobian(x)
+        return density(x[0]) ** 2 * dt_reactivity(temperature_keV(x[0])) * jacobian(x)
+
+    # Envelope from a grid over one period, with margin; a candidate above it raises below.
+    g = jnp.linspace(0, 1, 33)
+    S, T, P = jnp.meshgrid(g if s is None else jnp.asarray([float(s)]), 2 * jnp.pi * g[:-1],
+                           2 * jnp.pi / field.nfp * g[:-1], indexing="ij")
+    bound = 1.5 * jnp.max(jax.lax.map(weight, jnp.stack([S.ravel(), T.ravel(), P.ravel()], 1), batch_size=1024))
+
+    def one(i):
+        u = random.uniform(random.fold_in(key, i), (5, candidates))
+        x = jnp.stack([u[0] if s is None else jnp.full(candidates, float(s)), 2 * jnp.pi * u[1], 2 * jnp.pi * u[2]], 1)
+        ratio = vmap(weight)(x) / bound
+        j = jnp.argmax(u[3] < ratio)
+        return jnp.append(x[j], 2 * u[4, j] - 1), jnp.any(u[3] < ratio), jnp.max(ratio)
+
+    births, accepted, ratio = lax.map(jit(one), jnp.arange(n), batch_size=chunk)
+    if not bool(jnp.all(accepted)) or float(jnp.max(ratio)) > 1:
+        raise ValueError("birth rejection sampling failed: raise candidates, or the source exceeds its envelope")
+    return births
 
 
 
@@ -436,7 +494,7 @@ def GuidingCenter(t,
 def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """Collisionless guiding center with state (x, y, z, v_par, mu), mu in J/T and constant.
 
-    Conserves m v_par^2 / 2 + mu |B| + q Phi, so the kinetic energy changes in an electric potential Phi.
+    Conserves m v_par^2 / 2 + mu ``|B|`` + q Phi, so the kinetic energy changes in an electric potential Phi.
     """
     field, particles, electric_field = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
@@ -1040,7 +1098,7 @@ class Tracing():
     without an electric field (``electric_field=None`` or ``Electric_field_zero()``) each state is
     (x, y, z, v_par) at the fixed kinetic energy ``particles.energy``. With any other electric-field object, also
     one whose field is zero, each state is (x, y, z, v_par, mu), with mu in J/T, constant, so that
-    m v_par^2 / 2 + mu |B| + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
+    m v_par^2 / 2 + mu ``|B|`` + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
     in m; v_par is in m/s.
 
     Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
@@ -1048,6 +1106,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+
+    Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
+    under ``jax.distributed`` each process traces its own particles).
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
@@ -1067,7 +1128,7 @@ class Tracing():
                 raise ValueError("stopping_criteria must contain callable criteria")
             condition = stopping_criteria[0] if len(stopping_criteria) == 1 else stopping_criteria
         self.stopping_criteria = stopping_criteria
-        self.devices = tuple(jax.devices() if devices is None else devices)
+        self.devices = tuple(jax.local_devices() if devices is None else devices)
         if not self.devices:
             raise ValueError("devices must contain at least one JAX device")
         
@@ -1125,8 +1186,8 @@ class Tracing():
         # Reverse mode (jax.grad) by default; diffrax.ForwardMode() for jax.jvp and jax.jacfwd, which
         # diffrax's checkpointed adjoint cannot do.
         self.adjoint = diffrax.RecursiveCheckpointAdjoint() if adjoint is None else adjoint
-        # ESSOS_PROGRESS=0 turns every default progress bar off (the test suite does).
-        self.progress = bool(progress) and os.environ.get("ESSOS_PROGRESS", "1") != "0"
+        # ESSOS_PROGRESS=0 turns every default progress bar off (the test suite does); of several tasks, the first shows it.
+        self.progress = bool(progress) and os.environ.get("ESSOS_PROGRESS", "1") != "0" and tasks.rank() == 0
         # With particle_batch_size, particles are traced in batches of that
         # size and progress counts completed particles instead of Diffrax
         # steps. Under a JAX transformation the batches are bypassed.
@@ -1153,6 +1214,7 @@ class Tracing():
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
             elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
+                self._stop_boundary = boundary  # the stop event is the crossing of this surface, see loss_fraction
                 if model in _GUIDING_CENTER_COLLISION_MODELS:
                     def condition_BioSavart(t, y, args, **kwargs):
                         xx, yy, zz, _,_ = y
@@ -1365,9 +1427,13 @@ class Tracing():
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
             events, bad = solution.event_mask
+            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance)
+            # still ended the solve inside its last step, as on the VMEC path: it is not a failure.
+            reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
+                | ((solution.result == diffrax.RESULTS.nonlinear_max_steps_reached) & reached)
             )
             return trajectory, events, solution.ts[1][0], end_state, failed
 
@@ -1385,6 +1451,22 @@ class Tracing():
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None
         n = len(y0)
         traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((y0, keys, self.args, self.exterior_field)))
+        if not traced and tasks.meet(self._digest):
+            # The tasks of a launch made this call alike: each traces its slice, and every task gets all results.
+            per = -(-n // tasks.layout()[1])
+            index = np.minimum(np.arange(per) + tasks.rank() * per, n - 1)
+            result = self._trace_on(y0[index], None if keys is None else keys[index], False)
+            result = tasks.gather(result, n)
+            if result is not None:
+                return tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
+        return self._trace_on(y0, keys, traced)
+
+    def _digest(self):
+        """What the result of this trace depends on, as a hash that tasks can compare."""
+        return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
+
+    def _trace_on(self, y0, keys, traced):
+        n = len(y0)
         batch = n if self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
         # Sharding pays off for plain traces. A differentiated trace stays on one device: XLA 0.6 aborts compiling
         # a gradient through a while loop sharded over several CPU devices.
@@ -1843,6 +1925,8 @@ class Tracing():
             j = jnp.searchsorted(times, self._end_times) - 1  # the last save before the end of the solve
             before = jnp.where((j >= 0) & ok[rows, j], d[rows, j], 0.)
             hit = ok_end & (d_end <= 1e-8 * jnp.abs(d[:, 0]))
+            if boundary is not None and boundary is getattr(self, "_stop_boundary", None):
+                hit |= ok_end & self.stopped  # the stop event is this crossing, whose root find may end short of the surface
             t_end = jnp.where(hit, crossing(times[j], before, self._end_times, d_end), jnp.inf)
             states = jnp.where((t_end < t_loss)[:, None], self._end_states, states)
             t_loss = jnp.minimum(t_loss, t_end)
@@ -1861,9 +1945,7 @@ class Tracing():
         Plot Poincare sections from Cartesian trajectories.
         Args:
             shifts (list, optional): Apply a linear shift to dependent data. Default is [pi/2].
-            orientation (str, optional): 
-                'toroidal' - find time values when toroidal angle = shift [0, 2pi].
-                'z' - find time values where z coordinate = shift. Default is 'toroidal'.
+            orientation (str, optional): 'toroidal' (default, toroidal angle = shift) or 'z' (z = shift).
             length (float, optional): A way to shorten data. 1 - plot full length, 0.1 - plot 1/10 of data length. Default is 1.
             ax (matplotlib.axes._subplots.AxesSubplot, optional): Matplotlib axis to plot on. Default is None.
             show (bool, optional): Whether to display the plot. Default is True.

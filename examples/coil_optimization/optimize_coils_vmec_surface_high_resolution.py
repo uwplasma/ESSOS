@@ -15,6 +15,7 @@ import jax.numpy as jnp
 from scipy.optimize import minimize
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
+from essos.objective_functions import coil_separation, loss_linkingnumber
 from essos.surfaces import SurfaceRZFourier, BdotN_over_B
 
 wout = os.path.join(os.path.dirname(__file__), "..", "input_files", "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")
@@ -37,3 +38,6 @@ peak = (max(d.memory_stats()["peak_bytes_in_use"] for d in gpus) if gpus
         else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024))
 print(f"loss {loss(coils.dofs):.3e} -> {result.fun:.3e} in {result.nit} iterations, {time() - start:.1f} s; "
       f"{surface.gamma.shape[0] * surface.gamma.shape[1]:,} surface points, peak memory {peak / 2**30:.2f} GiB")
+opt_coils = coils.with_dofs(result.x)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")

@@ -289,6 +289,15 @@ def test_neutral_einstein_detailed_balance_and_mixed_plasma_vmap():
         assert vmapped.shape == (3,) and bool(jnp.all(vmapped > 0))
         for b in (0, 1):
             assert float(vmapped[b]) == pytest.approx(float(nu_D_ab(ma, qa, b, v0, pt, charged_only)), rel=1e-12)
+            # Autodiff wrt speed through charged species in a mixed plasma must stay finite (alpha == 0 branch)
+            assert np.isfinite(float(jax.grad(lambda u: nu_D_ab(ma, qa, b, u, pt, mixed))(v0)))
+    # Alpha particles (Z=2) in He scatter via Z-scaled polarization rather than singly-charged He+-He charge exchange
+    he = BackgroundSpecies(1, jnp.array([4.0026]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["He"])
+    nu_he2 = float(nu_s_ab(4.0026 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    nu_li2 = float(nu_s_ab(7.016 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    nu_li1 = float(nu_s_ab(7.016 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    assert nu_li2 == pytest.approx(2.0 * nu_li1, rel=1e-12) and nu_he2 != pytest.approx(
+        float(nu_s_ab(4.0026 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he)), rel=0.1)
 
 
 def test_ion_neutral_cross_sections_follow_phelps():

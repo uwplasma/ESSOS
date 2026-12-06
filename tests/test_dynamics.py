@@ -1183,6 +1183,26 @@ def test_boris_integrates_the_whole_requested_time_span():
     assert float(jnp.max(excursion)) <= 2.0 * rho * (1 + 1e-6)
 
 
+def test_boris_gyrates_at_the_cyclotron_frequency_in_the_sense_of_the_charge():
+    """Uniform B z, proton at v_perp x0: v(t) = v_perp (cos W t, -sin W t), x(t) = rho (sin W t, cos W t - 1) with
+    W = q B / m. Read at 7.3 gyro-periods, so that a wrong frequency (charge x2 or x0.5) or rotation sense (charge sign)
+    is off by order one. The Boris rotation angle per step is 2 arctan(W dt / 2), a phase lag of (W dt)^3 / 12 per step
+    (tan of half the angle is W dt / 2; Birdsall & Langdon, Plasma Physics via Computer Simulation, 1991, ch. 4): 3.8e-3 of v_perp after 1460 steps."""
+    from essos.dynamics import Particles, Tracing
+
+    mass, charge, v_perp = 1.6726e-27, 1.602e-19, 3.0e5
+    omega = charge / mass
+    steps, maxtime = 1460, 7.3 * 2 * np.pi / omega
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), mass=mass, charge=charge, initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.asarray([[v_perp, 0.0, 2.0e5]]))
+    end = Tracing(field=_UniformCartesianField((0.0, 0.0, 1.0), magnitude=1.0), particles=particles, model="FullOrbit_Boris",
+                  maxtime=maxtime, timestep=maxtime / steps, times_to_trace=2).trajectories[0, -1]
+    phase, lag = omega * maxtime, steps * (omega * maxtime / steps) ** 3 / 12
+    np.testing.assert_allclose(end[3:5], v_perp * np.array([np.cos(phase), -np.sin(phase)]), rtol=0, atol=1.5 * lag * v_perp)
+    rho = v_perp / omega
+    np.testing.assert_allclose(end[:2], rho * np.array([np.sin(phase), np.cos(phase) - 1]), rtol=0, atol=0.03 * rho)
+
+
 def test_boris_honours_stopping_criteria_with_an_event_mask():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
     ceiling = 0.5 * 2.0e5 * 100 * period
@@ -1425,6 +1445,7 @@ def _toroidal_source(xyz, params):
     return jnp.stack([-params[0] * xyz[:, 1] / R2, params[0] * xyz[:, 0] / R2, params[1] + 0 * R2], 1)
 
 
+@pytest.mark.slow
 def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and_field_parameters():
     """A strike, an orbit that re-enters twice and one that never leaves: jax.jvp, jax.grad and jit agree with finite differences."""
     import diffrax
@@ -1824,6 +1845,36 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
         / (3 - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0))
     np.testing.assert_allclose(tracing.loss_fractions, expected)
     assert float(tracing.loss_fractions[-1]) == 1.0
+
+
+def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge():
+    """Newton cycles on sign(d) sqrt|d| (the kinks of an interpolated signed distance do the same): the solve ends with
+    nonlinear_max_steps_reached inside the step that crosses the boundary. The orbit has reached it, so it is lost at
+    that time and not failed. 39 of 128 alphas born at s = 0.8 in fitted coils ended like this."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    class Field(BiotSavart):  # unit B along +x
+        def B_contravariant(self, point):
+            return jnp.array([1., 0., 0.])
+
+    class Kinked(SurfaceClassifier):  # the boundary is the plane x = 1.2
+        def __init__(self):
+            pass
+
+        def evaluate_xyz(self, xyz):
+            d = 1.2 - xyz[0]
+            return jnp.sign(d) * jnp.sqrt(jnp.abs(d))
+
+    jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
+    coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    boundary = Kinked()
+    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
+                      maxtime=0.4, timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6)
+    assert tracing.stopped.tolist() == [True, False] and tracing.failed.tolist() == [False, False]
+    assert int(tracing.total_particles_lost) == 1 and int(tracing.total_particles_unresolved) == 0
+    assert float(tracing.lost_times[0]) == pytest.approx(0.2, abs=0.05) and float(tracing.lost_times[1]) == -1.
+    assert float(tracing.loss_fractions[-1]) == 0.5
 
 
 def test_loss_fraction_of_boris_wall_uses_event_state():
@@ -2343,3 +2394,47 @@ def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_la
         np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
     energies = np.asarray(tracing.energy())
     np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
+
+
+@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (5, 1.37e-17), (10, 1.136e-16),
+                                           (20, 4.330e-16), (50, 8.649e-16), (100, 8.45e-16)])
+def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
+    """Bosch & Hale (1992) values in cm^3/s; 5 and 100 keV to the three digits of Heltemes, Moses & Santarius,
+    UWFDM-1268 (2005), Table 6."""
+    from essos.dynamics import dt_reactivity
+    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=4e-3)
+
+
+def test_volume_births_follow_the_fusion_source():
+    """The radial marginal is n^2 <sigma v>(T) dV/ds with dV/ds from the wout (KS, 1% critical value)."""
+    from netCDF4 import Dataset
+    from essos.dynamics import dt_reactivity, sample_births
+    wout = Path(__file__).parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec, n = Vmec(str(wout)), 400
+    births = np.asarray(sample_births(vmec, n, jax.random.key(0)))
+    with Dataset(wout) as d:
+        vp, ns = d["vp"][1:].data, int(d["ns"][:])
+    s = np.linspace(0, 1, 2001)
+    p = (1 - s**5) ** 2 * np.asarray(dt_reactivity(11.5 * (1 - s))) * np.interp(s, (np.arange(1, ns) - 0.5) / (ns - 1), vp)
+    cdf = np.concatenate([[0], np.cumsum(p[1:] + p[:-1])])
+    model = np.interp(np.sort(births[:, 0]), s, cdf / cdf[-1])
+    assert np.max(np.abs(model - np.arange(1, n + 1) / n)) < 1.63 / np.sqrt(n)
+    assert abs(births[:, 3].mean()) < 3 / np.sqrt(3 * n)  # isotropic pitch
+    np.testing.assert_array_equal(np.asarray(sample_births(vmec, 7, jax.random.key(0))), births[:7])
+    surface = np.asarray(sample_births(vmec, 8, jax.random.key(1), s=0.3))
+    assert np.all(surface[:, 0] == 0.3)
+
+
+def test_births_in_boozer_angles_and_a_failed_rejection():
+    """In a Boozer field the density is (G + iota I) / B^2, here constant; too few candidates is an error."""
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        nfp = 2
+        profiles = staticmethod(lambda s: ((0.4, 2.0, 0.5),))
+        modB = staticmethod(lambda s, theta, phi: 1.0 + 0 * s)
+
+    births = np.asarray(sample_births(Uniform(), 64, jax.random.key(0), s=0.3))
+    assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
+    with pytest.raises(ValueError, match="rejection sampling failed"):
+        sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)

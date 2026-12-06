@@ -65,7 +65,7 @@ class BackgroundSpecies():
         return jnp.sqrt(2*T * JOULE_PER_EV/m)
 
 
-def _neutral_nu_mt(ma, species_b, v, points, species: BackgroundSpecies):
+def _neutral_nu_mt(ma, species_b, v, points, species: BackgroundSpecies, ea=ELEMENTARY_CHARGE):
     """Elastic momentum-transfer rate nu_mt(v) = n_n * sigma_mt(E_rel) * v_rel [s^-1]."""
     nb = species.get_density(species_b, points)
     vtb = species.get_v_thermal(species_b, points)
@@ -76,15 +76,17 @@ def _neutral_nu_mt(ma, species_b, v, points, species: BackgroundSpecies):
     log_eps = jnp.log(eps_ev)
     log_se = cubic_spline_evaluate(species._sigma_e_spline, log_eps)[species_b]
     log_si = cubic_spline_evaluate(species._sigma_i_spline, log_eps)[species_b]
-    # Langevin momentum transfer 1.105 pi sqrt(2 alpha e^2 / (4 pi eps0 E_cm)) for an ion other than the parent ion.
+    # Langevin momentum transfer 1.105 pi |Z_a| sqrt(2 alpha e^2 / (4 pi eps0 E_cm)) for an ion other than the singly-charged parent ion.
     alpha = species._polarizability[species_b]
-    langevin = 1.105 * jnp.pi * jnp.sqrt(2 * alpha * ELEMENTARY_CHARGE / (4 * jnp.pi * EPSILON_0 * eps_ev))
-    parent = (jnp.abs(ma - mb) < 0.05 * mb) | (alpha == 0)
+    z_a = jnp.abs(ea) / ELEMENTARY_CHARGE
+    safe_alpha = jnp.where(alpha > 0, alpha, 1.0)
+    langevin = 1.105 * jnp.pi * z_a * jnp.sqrt(2 * safe_alpha * ELEMENTARY_CHARGE / (4 * jnp.pi * EPSILON_0 * eps_ev))
+    parent = ((jnp.abs(ma - mb) < 0.05 * mb) & (jnp.abs(z_a - 1.0) < 0.05)) | (alpha == 0)
     sigma = jnp.where(ma < 0.01 * PROTON_MASS, jnp.exp(log_se), jnp.where(parent, jnp.exp(log_si), langevin))
     return nb * sigma * v_rel
 
 
-def _neutral_nu_D(ma, species_b, v, points, species: BackgroundSpecies):
+def _neutral_nu_D(ma, species_b, v, points, species: BackgroundSpecies, ea=ELEMENTARY_CHARGE):
     """Rates of the Fokker-Planck operator C = nu_D L(f) + v^-2 d_v[v^3 (nu_s f + nu_par v d_v f / 2)], the form of
     Helander & Sigmar (2002) Collisional Transport in Magnetized Plasmas, for elastic collisions with a gas of
     mass m_b. They match moments of the linear Boltzmann operator with momentum-transfer rate nu_mt: the cold-gas
@@ -96,21 +98,21 @@ def _neutral_nu_D(ma, species_b, v, points, species: BackgroundSpecies):
     rate). For the tabulated electron rate nu_par / nu_D is of order m_e / M, so the residual is negligible; for
     Ar+ it is part of the documented +2-3.5% mobility offset."""
     mb = species.mass[species_b]
-    return (mb / (ma + mb)) ** 2 * _neutral_nu_mt(ma, species_b, v, points, species) + _neutral_nu_par(
-        ma, species_b, v, points, species
+    return (mb / (ma + mb)) ** 2 * _neutral_nu_mt(ma, species_b, v, points, species, ea=ea) + _neutral_nu_par(
+        ma, species_b, v, points, species, ea=ea
     )
 
 
-def _neutral_nu_s(ma, species_b, v, points, species: BackgroundSpecies):
+def _neutral_nu_s(ma, species_b, v, points, species: BackgroundSpecies, ea=ELEMENTARY_CHARGE):
     mb = species.mass[species_b]
-    return (ma * mb / (ma + mb) ** 2) * _neutral_nu_mt(ma, species_b, v, points, species)
+    return (ma * mb / (ma + mb) ** 2) * _neutral_nu_mt(ma, species_b, v, points, species, ea=ea)
 
 
-def _neutral_nu_par(ma, species_b, v, points, species: BackgroundSpecies):
+def _neutral_nu_par(ma, species_b, v, points, species: BackgroundSpecies, ea=ELEMENTARY_CHARGE):
     mb = species.mass[species_b]
     vtb = species.get_v_thermal(species_b, points)
     safe_v2 = jnp.maximum(v**2, 1e-30)
-    return (mb**2 * vtb**2 / ((ma + mb) ** 2 * safe_v2)) * _neutral_nu_mt(ma, species_b, v, points, species)
+    return (mb**2 * vtb**2 / ((ma + mb) ** 2 * safe_v2)) * _neutral_nu_mt(ma, species_b, v, points, species, ea=ea)
 
 
 @partial(jit, static_argnames=['species'])
@@ -136,7 +138,7 @@ def nu_D_ab(ma: float, ea: float,species_b: int,v:float, points,species: Backgro
     coulomb = prefactor * erf_part
     if not species.has_neutrals:
         return coulomb
-    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_D(ma, species_b, v, points, species), coulomb)
+    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_D(ma, species_b, v, points, species, ea=ea), coulomb)
 
 
 @partial(jit, static_argnames=['species'])
@@ -150,7 +152,7 @@ def d_nu_D_ab(ma: float, ea: float,species_b: int,v:float, points,species: Backg
     coulomb = prefactor*(erf_part + dlog*(jax.scipy.special.erf(v / vtb) - chandrasekhar(v / vtb))/ v**3)
     if not species.has_neutrals:
         return coulomb
-    _, d_neut = jax.jvp(lambda u: _neutral_nu_D(ma, species_b, u, points, species), (v,), (jnp.ones_like(v),))
+    _, d_neut = jax.jvp(lambda u: _neutral_nu_D(ma, species_b, u, points, species, ea=ea), (v,), (jnp.ones_like(v),))
     return jnp.where(species.charge[species_b] == 0.0, d_neut, coulomb)
 
 @partial(jit, static_argnames=['species'])
@@ -163,7 +165,7 @@ def nu_par_ab(ma: float, ea: float,species_b: int,v:float, points,species: Backg
     )
     if not species.has_neutrals:
         return coulomb
-    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_par(ma, species_b, v, points, species), coulomb)
+    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_par(ma, species_b, v, points, species, ea=ea), coulomb)
 
 @partial(jit, static_argnames=['species'])
 def d_nu_par_ab(ma: float, ea: float,species_b: int,v:float, points,species: BackgroundSpecies):
@@ -176,7 +178,7 @@ def d_nu_par_ab(ma: float, ea: float,species_b: int,v:float, points,species: Bac
     )
     if not species.has_neutrals:
         return coulomb
-    _, d_neut = jax.jvp(lambda u: _neutral_nu_par(ma, species_b, u, points, species), (v,), (jnp.ones_like(v),))
+    _, d_neut = jax.jvp(lambda u: _neutral_nu_par(ma, species_b, u, points, species, ea=ea), (v,), (jnp.ones_like(v),))
     return jnp.where(species.charge[species_b] == 0.0, d_neut, coulomb)
 
 @partial(jit, static_argnames=['species'])
@@ -192,7 +194,7 @@ def nu_s_ab(ma: float, ea: float,species_b: int,v:float, points,species: Backgro
     )*(ma/(ma+mb))
     if not species.has_neutrals:
         return coulomb
-    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_s(ma, species_b, v, points, species), coulomb)
+    return jnp.where(species.charge[species_b] == 0.0, _neutral_nu_s(ma, species_b, v, points, species, ea=ea), coulomb)
 
 @partial(jit, static_argnames=['species'])
 def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, species: BackgroundSpecies) -> float:

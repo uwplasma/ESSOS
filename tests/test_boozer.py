@@ -279,7 +279,7 @@ def test_from_arrays_rejects_misaligned_tables(position):
         BoozerField.from_arrays(*args, dpsi_ds=PSI0, nfp=1)
 
 
-@pytest.mark.parametrize("method", ["rk4", "dopri8", "dopri5", "adaptive", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("dopri8", marks=pytest.mark.slow), "dopri5", "adaptive", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     """Axisymmetry: E and P_zeta = m v_par G / B - q iota psi0 s are invariants (White 2014)."""
     field = tokamak()
@@ -294,6 +294,30 @@ def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     B = B0 * (1 - EPS * np.sqrt(s) * np.cos(th))
     p_zeta = M * vpar * G / B - Q * IOTA * PSI0 * s
     np.testing.assert_allclose(p_zeta - p_zeta[:, :1], 0.0, atol=1e-7 * np.abs(p_zeta).max())
+
+
+@pytest.mark.parametrize("method", ["adaptive", "adaptive8"])
+def test_embedded_step_reuses_the_last_stage_of_the_previous_step(method):
+    """Both pairs are FSAL: the last stage is rhs(y1), the first stage of the next step. Handing it back as k1 skips one of
+    the 7 (Dopri5) or 14 (Dopri8) evaluations of a step and changes nothing else."""
+    from essos.boozer import _embedded_step
+
+    calls = []
+
+    def rhs(y):
+        calls.append(1)
+        return jnp.array([y[1], -y[0] - 0.1 * y[1] ** 3])
+
+    y, scale = jnp.array([1.0, 0.3]), jnp.full(2, 1e-8)
+    y1, norm, k_last = _embedded_step(rhs, y, 0.05, scale, method)
+    stages = len(calls)
+    calls.clear()
+    first = rhs(y)
+    z1, znorm, z_last = _embedded_step(rhs, y, 0.05, scale, method, first)
+    assert stages == {"adaptive": 7, "adaptive8": 14}[method] and len(calls) == stages  # the given k1 and stages - 1
+    for a, b in zip((z1, znorm, z_last), (y1, norm, k_last)):
+        np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(k_last, rhs(y1), rtol=0, atol=1e-15)
 
 
 @pytest.mark.parametrize("method", ["dopri8", "dopri5"])
@@ -466,7 +490,7 @@ def stix_rate(species, n_e=1e20, T_e=1.0e4 * ELEMENTARY_CHARGE):
     return chandrasekhar / (2 * x / (3 * np.sqrt(np.pi))) / tau
 
 
-@pytest.mark.parametrize("method", ["dopri8", "adaptive8"])
+@pytest.mark.parametrize("method", ["dopri8", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_orbits_slow_down_at_the_drag_rate(method):
     """Drift plus collisions in one trace: the mean speed of confined alphas decays at the drag rate."""
     species = electron_background()
@@ -521,6 +545,7 @@ def test_marker_ids_are_validated(ids):
                      progress=False)
 
 
+@pytest.mark.slow
 def test_paired_runs_share_their_collisional_noise():
     """With kicks on a fixed collision clock, a perturbed field (the wave switched on) changes the adaptive orbit
     steps but not the noise: the variance of the paired difference in deposited energy is at least 10 times below
@@ -607,7 +632,7 @@ def test_adaptive_and_fixed_steps_follow_one_brownian_path():
     assert np.var(a[:, 4] - b[:, 4]) * 100 <= np.var(c[:, 4] - b[:, 4])
 
 
-@pytest.mark.parametrize("method", ["rk4", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_trace_has_finite_difference_tangents(method):
     """Under jit and vmap, the forward tangent of the end parallel velocity with respect to the birth pitch matches a central
     difference with the same noise."""
@@ -761,6 +786,7 @@ def test_sine_spectrum_derivatives_cutoff_and_axis():
             BoozerField.from_booz(*args, **flux, bmns=invalid)
 
 
+@pytest.mark.slow
 def test_sine_orbits_match_rotated_cosine_field():
     s, shift = np.linspace(0.005, 0.995, 50), 0.7
     bmnc = np.stack([np.full_like(s, B0), -B0*EPS*np.sqrt(s)*np.cos(shift)])
@@ -1268,3 +1294,29 @@ def test_helical_momentum_is_exact_for_one_helicity_and_broken_linearly_by_a_sec
             assert drifts[0].max() < 1e-9 and drift(p_zeta).min() > 1e-2
     exponent = np.log(drifts[2] / drifts[1]) / np.log(4.0)
     assert np.all((exponent > 0.9) & (exponent < 1.1)), exponent
+
+
+@pytest.mark.slow
+def test_aries_cs_alpha_losses_match_vmex():
+    """1000 collisionless 3.5 MeV alphas from s = 0.25 of the ARIES-CS wout over 10 ms: VMEX loses 13.6 +- 1.1%.
+
+    Births follow sqrt(g) on the surface (``sample_births``); the bound is three standard errors of the difference
+    of two binomial samples. About 5 min on 8 CPU cores, 80 s on four A100s.
+    """
+    pytest.importorskip("booz_xform_jax")
+    from pathlib import Path
+    from booz_xform_jax import Booz_xform
+    from netCDF4 import Dataset
+    from essos.dynamics import sample_births
+
+    wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_n3are_R7.75B5.7.nc"
+    booz = Booz_xform(verbose=0, mboz=32, nboz=32)
+    booz.read_wout(str(wout), flux=False)
+    with Dataset(wout) as d:
+        field = BoozerField.from_booz_xform(booz, dpsi_ds=float(d["phi"][-1]) / (2 * np.pi))
+    n, speed = 1000, np.sqrt(2 * 3.5e6 * ELEMENTARY_CHARGE / M)
+    births = np.asarray(sample_births(field, n, jax.random.key(0), s=0.25))
+    result = trace_boozer(field, *births.T, speed=speed, mass=M, charge=Q, tmax=1e-2, progress=False)
+    sigma = np.hypot(np.sqrt(0.136 * 0.864 / n), 0.011)
+    assert abs(result.lost.mean() - 0.136) < 3 * sigma
+    assert 0 < result.energy_loss_fraction() <= result.lost.mean() + 1e-9  # collisionless: energy ratio 1 to roundoff

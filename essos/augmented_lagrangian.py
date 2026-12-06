@@ -110,6 +110,7 @@ class SelectiveConstraint:
     No need to specify indices - just the dependency names!
     
     Why filtering is necessary:
+
     - Different constraints may require different subsets of arguments (e.g., one depends on 
       'field' only, another on 'coil' only, a third on both).
     - Named filtering ensures each constraint receives only its required arguments, avoiding:
@@ -723,7 +724,8 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         grad,info=jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
         # With bounds the state flags the first update, the only one that pushes the start inside.
         lag_state=optax.EmptyState() if bounds is None else jnp.asarray(True)
-        return lag_state,grad,info        
+        # info[3] is the inner-solve report of update_fn; here a placeholder of the same structure keeps update_fn from retracing
+        return lag_state,grad,(*info, dict(converged=jnp.asarray(False), steps=jnp.asarray(0)))
 
     if model_lagrangian=='Standard':
         def lagrangian(main_params,lagrange_params,**kargs):
@@ -757,6 +759,7 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         sol = optimistix.minimise(lambda z, lp: lagrangian(to_x(z), lp, **kargs), solver, z0, lagrange_params,
                                   has_aux=True, max_steps=inner_maxiter, throw=False)
         main_params = to_x(sol.value)
+        inner = dict(converged=sol.result == optimistix.RESULTS.successful, steps=sol.stats["num_steps"])
         grad,info = jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
         
         # Choose cross-constraint Mu_Tolerance updater or per-constraint updater
@@ -780,7 +783,7 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         lagrange_params = optax.apply_updates(lagrange_params, lag_updates) 
         params=main_params,lagrange_params
         grad,info = jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)              
-        return params,lag_state,grad,info           
+        return params,lag_state,grad,(*info, inner)  # info[3]: whether the inner L-BFGS reached omega, and its steps
      
 
 
