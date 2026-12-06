@@ -1,3 +1,4 @@
+"""Trace alphas from one half-grid surface of the ARIES-CS equilibrium in Boozer and VMEC coordinates; compare losses."""
 import os
 number_of_processors_to_use = 8 # Parallelization, this should divide nparticles
 from time import time

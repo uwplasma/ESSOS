@@ -279,7 +279,7 @@ def test_from_arrays_rejects_misaligned_tables(position):
         BoozerField.from_arrays(*args, dpsi_ds=PSI0, nfp=1)
 
 
-@pytest.mark.parametrize("method", ["rk4", "dopri8", "dopri5", "adaptive", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("dopri8", marks=pytest.mark.slow), "dopri5", "adaptive", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     """Axisymmetry: E and P_zeta = m v_par G / B - q iota psi0 s are invariants (White 2014)."""
     field = tokamak()
@@ -294,6 +294,30 @@ def test_orbits_conserve_energy_and_toroidal_canonical_momentum(method):
     B = B0 * (1 - EPS * np.sqrt(s) * np.cos(th))
     p_zeta = M * vpar * G / B - Q * IOTA * PSI0 * s
     np.testing.assert_allclose(p_zeta - p_zeta[:, :1], 0.0, atol=1e-7 * np.abs(p_zeta).max())
+
+
+@pytest.mark.parametrize("method", ["adaptive", "adaptive8"])
+def test_embedded_step_reuses_the_last_stage_of_the_previous_step(method):
+    """Both pairs are FSAL: the last stage is rhs(y1), the first stage of the next step. Handing it back as k1 skips one of
+    the 7 (Dopri5) or 14 (Dopri8) evaluations of a step and changes nothing else."""
+    from essos.boozer import _embedded_step
+
+    calls = []
+
+    def rhs(y):
+        calls.append(1)
+        return jnp.array([y[1], -y[0] - 0.1 * y[1] ** 3])
+
+    y, scale = jnp.array([1.0, 0.3]), jnp.full(2, 1e-8)
+    y1, norm, k_last = _embedded_step(rhs, y, 0.05, scale, method)
+    stages = len(calls)
+    calls.clear()
+    first = rhs(y)
+    z1, znorm, z_last = _embedded_step(rhs, y, 0.05, scale, method, first)
+    assert stages == {"adaptive": 7, "adaptive8": 14}[method] and len(calls) == stages  # the given k1 and stages - 1
+    for a, b in zip((z1, znorm, z_last), (y1, norm, k_last)):
+        np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(k_last, rhs(y1), rtol=0, atol=1e-15)
 
 
 @pytest.mark.parametrize("method", ["dopri8", "dopri5"])
@@ -466,7 +490,7 @@ def stix_rate(species, n_e=1e20, T_e=1.0e4 * ELEMENTARY_CHARGE):
     return chandrasekhar / (2 * x / (3 * np.sqrt(np.pi))) / tau
 
 
-@pytest.mark.parametrize("method", ["dopri8", "adaptive8"])
+@pytest.mark.parametrize("method", ["dopri8", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_orbits_slow_down_at_the_drag_rate(method):
     """Drift plus collisions in one trace: the mean speed of confined alphas decays at the drag rate."""
     species = electron_background()
@@ -521,6 +545,7 @@ def test_marker_ids_are_validated(ids):
                      progress=False)
 
 
+@pytest.mark.slow
 def test_paired_runs_share_their_collisional_noise():
     """With kicks on a fixed collision clock, a perturbed field (the wave switched on) changes the adaptive orbit
     steps but not the noise: the variance of the paired difference in deposited energy is at least 10 times below
@@ -607,7 +632,7 @@ def test_adaptive_and_fixed_steps_follow_one_brownian_path():
     assert np.var(a[:, 4] - b[:, 4]) * 100 <= np.var(c[:, 4] - b[:, 4])
 
 
-@pytest.mark.parametrize("method", ["rk4", "adaptive8"])
+@pytest.mark.parametrize("method", ["rk4", pytest.param("adaptive8", marks=pytest.mark.slow)])
 def test_collisional_trace_has_finite_difference_tangents(method):
     """Under jit and vmap, the forward tangent of the end parallel velocity with respect to the birth pitch matches a central
     difference with the same noise."""
@@ -761,6 +786,7 @@ def test_sine_spectrum_derivatives_cutoff_and_axis():
             BoozerField.from_booz(*args, **flux, bmns=invalid)
 
 
+@pytest.mark.slow
 def test_sine_orbits_match_rotated_cosine_field():
     s, shift = np.linspace(0.005, 0.995, 50), 0.7
     bmnc = np.stack([np.full_like(s, B0), -B0*EPS*np.sqrt(s)*np.cos(shift)])
@@ -1191,3 +1217,80 @@ def test_finite_beta_K_satisfies_the_magnetic_differential_equation():
     big = np.abs(ks[:, j]) > 0.05 * np.abs(ks[:, j]).max()
     assert not kc.any() and big.sum() >= 2
     np.testing.assert_allclose(ks[big, j], expected[big], rtol=5e-3)
+
+
+def _single_harmonics(modes, mode_tolerance=1e-6):
+    """|B| = B0 (1 + sum_j a_j r^m_j cos(m_j theta - k_j zeta)), constant iota and G, I = 0."""
+    s = np.linspace(0.005, 0.995, 50)
+    bmnc = np.stack([np.full_like(s, B0)] + [B0 * a * np.sqrt(s)**m for m, _, a in modes])
+    return BoozerField.from_booz(s, bmnc, [0] + [m for m, _, _ in modes], [0] + [k for _, k, _ in modes],
+                                 np.full_like(s, IOTA), np.full_like(s, G), np.zeros_like(s), dpsi_ds=-PSI0, nfp=1,
+                                 mode_tolerance=mode_tolerance, angle_grid=None)
+
+
+def _trace_at(field, theta, pitch, tmax, dt, n_save, method="dopri8", speed=V0):
+    n = len(pitch)
+    return trace_boozer(field, jnp.full(n, 0.3), jnp.asarray(theta, float), jnp.zeros(n), jnp.asarray(pitch, float),
+                        speed=speed, mass=M, charge=Q, tmax=tmax, timestep=dt, n_save=n_save,
+                        devices=jax.devices()[:1], method=method, progress=False)
+
+
+@pytest.mark.slow
+def test_bounce_period_of_a_trapped_orbit_is_the_pendulum_period():
+    """|B| = B0 (1 - eps r cos theta), I = 0: with theta' = iota v_par B / G and
+    v_par' = -iota mu B dB/dtheta / G (``guiding_center_rhs``) the bounce motion is a pendulum of
+    frequency w0 = iota B0 sqrt(mu B0 eps r) / G and amplitude sin^2(theta_b / 2) = v_par0^2 / (4 mu B0 eps r),
+    period T = 4 K(sin^2(theta_b / 2)) / w0. The pendulum drops B / B0 - 1 = O(eps r) from theta' and from the
+    energy, so it is the leading order only: T_pendulum is 0.76 eps r short (measured below). The same system is
+    one-dimensional, with v_par^2 / 2 + mu B conserved, so its period is the exact quadrature
+    T = 4 int_0^theta_b dtheta / (iota B v_par / G), with v_par from the energy. Only the radial excursion, which a speed
+    of V0 / 20 makes small, is left out of it: |T / T_exact - 1| < 1e-3 (measured 1e-4 to 4e-4), against
+    |T / T_pendulum - 1| < 1.5 eps r. Births at theta = 0 with theta_b = 1 rad for eps = 0.04 and 0.01."""
+    from scipy.integrate import quad
+    from scipy.special import ellipk
+    r, speed = np.sqrt(0.3), V0 / 20
+    for eps in (0.04, 0.01):
+        er = eps * r
+        a = 2 * er * np.sin(0.5)**2 / (1 - er)
+        pitch = np.sqrt(a / (1 + a))
+        mu = speed**2 * (1 - pitch**2) / (2 * B0 * (1 - er))
+        k2 = (pitch * speed)**2 / (4 * mu * B0 * er)
+        period = 4 * ellipk(k2) / (IOTA * B0 * np.sqrt(mu * B0 * er) / G)
+        B = lambda theta: B0 * (1 - er * np.cos(theta))
+        energy = (pitch * speed)**2 / 2 + mu * B(0.0)
+        theta_b = np.arccos((1 - energy / (mu * B0)) / er)
+        # theta = theta_b sin(phi) removes the inverse-square-root singularity at the turning point
+        integrand = lambda phi: theta_b * np.cos(phi) / (IOTA / G * B(theta_b * np.sin(phi))
+                                                         * np.sqrt(2 * (energy - mu * B(theta_b * np.sin(phi)))))
+        exact = 4 * quad(integrand, 0, np.pi / 2 - 1e-9, epsabs=0, epsrel=1e-12)[0]
+        out = _trace_at(_single_harmonics([(1, 0, -eps)]), [0.0], [pitch], 3 * period, period / 2000, 601, speed=speed)
+        t, v = out.times, out.states[0, :, 3]
+        i = np.flatnonzero(np.sign(v[1:]) != np.sign(v[:-1]))
+        crossings = t[i] - v[i] * (t[i + 1] - t[i]) / (v[i + 1] - v[i])
+        assert crossings.size >= 5
+        measured = 2 * np.mean(np.diff(crossings))
+        assert abs(measured / exact - 1) < 1e-3, (eps, np.diff(crossings) / exact)
+        assert abs(measured / period - 1) < 1.5 * er, (eps, np.diff(crossings) / period)
+
+
+@pytest.mark.slow
+def test_helical_momentum_is_exact_for_one_helicity_and_broken_linearly_by_a_second():
+    """|B| = B0 (1 - 0.1 r cos(theta - 2 zeta)): J = 2 P_theta + P_zeta is conserved to the Dopri5
+    error at dt = 4e-8 s (bound 1e-9 of q psi0 s, measured 3.6e-10; Dopri8 gives 2e-14) while P_zeta alone moves by 2-6 %. Adding
+    delta r cos(theta - zeta) breaks the symmetry; dJ/dt = -dH/d(angle) is first order in delta, so the
+    drift of J over the same time scales as delta^1: exponent from delta = 1e-3 and 4e-3 in [0.9, 1.1]."""
+    theta, pitch = [0.0, 1.0, 2.0, 3.0], [0.9, 0.3, -0.5, 0.1]
+    drifts = []
+    for delta in (0.0, 1e-3, 4e-3):
+        f = _single_harmonics([(1, 2, -0.1), (1, 1, delta)], mode_tolerance=-1)  # keep the zero mode: one compilation
+        out = _trace_at(f, theta, pitch, 1e-4, 4e-8, 21, "dopri5")
+        assert not out.lost.any()
+        s, th, ze, vpar = (out.states[..., i] for i in range(4))
+        B = np.asarray(jax.vmap(f.modB)(s.ravel(), th.ravel(), ze.ravel())).reshape(s.shape)
+        p_theta, p_zeta = Q * PSI0 * s, M * vpar * G / B - Q * IOTA * PSI0 * s  # White 2014, eq. 4.25, I = 0
+        drift = lambda p: np.abs(p - p[:, :1]).max(axis=1) / (Q * PSI0 * 0.3)
+        drifts.append(drift(2 * p_theta + p_zeta))
+        if not delta:
+            assert drifts[0].max() < 1e-9 and drift(p_zeta).min() > 1e-2
+    exponent = np.log(drifts[2] / drifts[1]) / np.log(4.0)
+    assert np.all((exponent > 0.9) & (exponent < 1.1)), exponent
