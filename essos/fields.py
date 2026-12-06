@@ -586,13 +586,22 @@ class Vmec():
                                 ntheta=surface.ntheta, nphi=surface.nphi, close=surface.close,
                                 range_torus=self.range_torus, **tables)
 
+    @property
+    def volavgB(self):
+        """Volume-rms ``|B|`` in T: the wout's ``volavgB``, or for a DESC or GVEC equilibrium the midpoint sum of
+        ``B^2 |sqrt(g)|`` over ``|sqrt(g)|`` on 24 points per coordinate and one field period (1e-3 of the wout's)."""
+        if self.nc is not None:
+            return abs(float(self.nc.variables['volavgB'][()]))
+        t = (np.arange(24) + 0.5) / 24
+        s, theta, phi = np.meshgrid(t, 2 * np.pi * t, 2 * np.pi * t / self.nfp, indexing='ij')
+        points = jnp.stack([s.ravel(), theta.ravel(), phi.ravel()], 1)
+        B, g = jax.vmap(self.AbsB)(points), jnp.abs(jax.vmap(self.sqrtg)(points))
+        return float(jnp.sqrt(jnp.sum(B**2 * g) / jnp.sum(g)))
+
     def scaled_to_aries_cs(self):
-        """:meth:`scaled` to ARIES-CS size, as ``vmex --scale`` does by default: the wout's ``volavgB`` becomes
-        ``ARIES_CS[0]`` = 5.8646 T and ``Aminor_p`` becomes ``ARIES_CS[1]`` = 1.7044 m. Needs a Vmec read from a wout file."""
-        if self.nc is None:
-            raise ValueError("scaled_to_aries_cs needs a Vmec read from a wout file, which holds volavgB")
-        volavgB = abs(float(self.nc.variables['volavgB'][()]))
-        return self.scaled(ARIES_CS[0] / volavgB, ARIES_CS[1] / float(self.Aminor_p))
+        """:meth:`scaled` to ARIES-CS size, as ``vmex --scale`` does by default: :attr:`volavgB` becomes
+        ``ARIES_CS[0]`` = 5.8646 T and ``Aminor_p`` becomes ``ARIES_CS[1]`` = 1.7044 m."""
+        return self.scaled(ARIES_CS[0] / self.volavgB, ARIES_CS[1] / float(self.Aminor_p))
 
     @property
     def surface(self):

@@ -25,7 +25,7 @@ that boundary instead.
 
 ``scale_to_aries_cs = true`` in ``[field]`` first scales the equilibrium to ARIES-CS size, as ``vmex --scale`` and
 ``vmex --trace`` do by default, so that the loss fraction is that of a reactor: the volume-rms ``|B|`` of the wout
-(its ``volavgB``) becomes 5.8646 T and its minor radius ``Aminor_p`` 1.7044 m. The equilibrium is the similar
+(its ``volavgB``, computed from the tables for a DESC or GVEC file) becomes 5.8646 T and its minor radius ``Aminor_p`` 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
 the rotational transform and beta do not change. It needs ``wout`` and no ``coils``, whose size is their own: with
 coils only the case is rejected. With ``[optimize]`` the coils are optimized for the scaled boundary and their
@@ -91,6 +91,8 @@ The case files in ``examples/input_files`` each run in about a minute or less on
     Alphas in a VMEC field, lost at its boundary.
 ``trace_alphas_aries_cs.toml``
     The same for a wout that is first scaled to ARIES-CS size.
+``trace_alphas_desc.toml``
+    The same in a DESC equilibrium file (``wout`` also takes a DESC ``.h5`` output or a GVEC ``*_State_*.dat`` file).
 ``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and

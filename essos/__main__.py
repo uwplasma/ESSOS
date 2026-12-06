@@ -261,9 +261,8 @@ def check(parameters, folder="."):
         raise ValueError("[field] needs wout and/or coils")
     if "optimize" in parameters and ("wout" not in field or "coils" in field):
         raise ValueError("[optimize] needs [field] wout and no coils: it optimizes coils for the wout boundary")
-    if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field
-                                          or not str(field["wout"]).endswith(".nc")):
-        raise ValueError("[field] scale_to_aries_cs needs a VMEC wout (.nc) and no coils: coils have a size of their own")
+    if field.get("scale_to_aries_cs") and ("wout" not in field or "coils" in field):
+        raise ValueError("[field] scale_to_aries_cs needs wout and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
     if species and trace is None:
@@ -696,7 +695,7 @@ def run(parameters, folder=".", name="essos"):
                               f"x{jax.device_count()}", wall_time_s={})
     vmec = Vmec(files["wout"]) if "wout" in files else None
     if parameters["field"].get("scale_to_aries_cs"):
-        before = {"volavgB_T": float(vmec.nc.variables["volavgB"][()]), "minor_radius_m": float(vmec.Aminor_p)}
+        before = {"volavgB_T": vmec.volavgB, "minor_radius_m": float(vmec.Aminor_p)}
         vmec = vmec.scaled_to_aries_cs()
         out.summary["aries_cs_scaling"] = {**before, "b_scale": ARIES_CS[0] / before["volavgB_T"],
                                            "r_scale": ARIES_CS[1] / before["minor_radius_m"]}

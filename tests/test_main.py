@@ -54,9 +54,9 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + 'model = "field_line"\ns = 0.3\n', "[trace] s: not used by model field_line"),
     (FIELD + "scale_to_aries_cs = 1\n\n[trace]\n", "[field] scale_to_aries_cs: expected true or false, got 1"),
     (f'[field]\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\npositions = [[1.2, 0, 0]]\n',
-     "[field] scale_to_aries_cs needs a VMEC wout"),
+     "[field] scale_to_aries_cs needs wout and no coils"),
     (f'[field]\nwout = "{WOUT}"\ncoils = "{COILS}"\nscale_to_aries_cs = true\n\n[trace]\n',
-     "[field] scale_to_aries_cs needs a VMEC wout"),
+     "[field] scale_to_aries_cs needs wout and no coils"),
     (TRACE + 'pitch = [0.5, "a"]\n', "[trace] pitch: expected a number in [-1, 1]"),
     (TRACE + "particles = 2\npitch = [0.5, 0.1, 0.2]\n", "[trace] pitch: 3 values for 2 particles"),
     (TRACE + "positions = [[0.5, 0.0]]\n", "[trace] positions: expected a list of"),
@@ -230,8 +230,8 @@ def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
     assert float(scaled.scaled(1 / b, 1 / r).Aminor_p) == pytest.approx(float(vmec.Aminor_p), rel=1e-12)
     np.testing.assert_allclose(SurfaceRZFourier.from_vmec(scaled).gamma, r * SurfaceRZFourier.from_vmec(vmec).gamma,
                                rtol=1e-12)
-    with pytest.raises(ValueError, match="needs a Vmec read from a wout file"):
-        scaled.scaled_to_aries_cs()
+    assert scaled.volavgB == pytest.approx(ARIES_CS[0], rel=1e-3)  # computed from the tables: a scaled Vmec has no wout
+    assert float(scaled.scaled_to_aries_cs().Aminor_p) == pytest.approx(ARIES_CS[1], rel=1e-12)
 
 
 @pytest.mark.parametrize("s, lost", [(0, 0), (1, 4), (0.5, None)])
@@ -405,3 +405,15 @@ def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, mo
     run(case, INPUTS, "case")
     saved = np.load("case_trace.npz")
     assert np.isfinite(saved["trajectories"][:, -1]).all() and not saved["failed"].any()
+
+
+def test_a_desc_equilibrium_is_scaled_like_its_wout(tmp_path, monkeypatch):
+    """The DESC file of the reactor-scale QA has ARIES-CS size, as its wout: its tables give the factors of 1, to 1e-3."""
+    pytest.importorskip("h5py")
+    monkeypatch.chdir(tmp_path)
+    case = _case("trace_alphas_desc.toml")
+    case["trace"].update(particles=2, time_s=1e-6)
+    summary = run(case, INPUTS, "desc")
+    scaling = summary["aries_cs_scaling"]
+    assert scaling["b_scale"] == pytest.approx(1, abs=2e-3) and scaling["r_scale"] == pytest.approx(1, abs=2e-3)
+    assert summary["trace"]["unresolved"] == 0
