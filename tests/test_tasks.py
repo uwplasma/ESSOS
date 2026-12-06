@@ -254,3 +254,28 @@ def test_tasks_that_see_all_gpus_of_a_node_take_their_own(monkeypatch, gpus, loc
     monkeypatch.delattr(tasks.os, "sched_setaffinity", raising=False)  # leave the cores of the test process alone
     tasks.share_node(local, size)
     assert (os.environ["CUDA_VISIBLE_DEVICES"], os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE")) == expected
+
+
+@pytest.mark.filterwarnings("ignore:essos")
+def test_start_is_once_and_a_failed_heartbeat_file_runs_alone(launch, monkeypatch):
+    def call(rank):
+        tasks.start()
+        t0 = tasks._state["t0"]
+        tasks.start()
+        assert tasks._state["t0"] == t0
+        return t0 is not None
+    assert launch(call) == [True, True]
+    monkeypatch.setattr(tasks, "_put", lambda *a: (_ for _ in ()).throw(OSError("full")))  # the directory exists
+    with pytest.warns(UserWarning, match="cannot exchange files"):
+        assert launch(lambda rank: tasks.meet(lambda: "x") if rank == 0 else None)[0] is False
+
+
+def test_a_peer_with_another_call_ends_the_wait_before_the_last_peer_arrives(monkeypatch, tmp_path):
+    monkeypatch.setattr(tasks, "layout", lambda environ=None: (0, 3, 0, 3, "k3"))
+    monkeypatch.setattr(tasks.atexit, "register", lambda *a: None)
+    monkeypatch.setattr(tasks, "_state", {"call": 0, "alone": False, "tag": None, "t0": None})
+    monkeypatch.setenv("ESSOS_TASK_DIR", str(tmp_path))
+    os.makedirs(tasks._folder())
+    tasks._put(os.path.join(tasks._folder(), "0.1.hello"), b"other")  # task 2 has not come
+    assert tasks.meet(lambda: "mine") is False
+    tasks._put(os.path.join(tasks._folder(), "done.0"))  # stop the heartbeat thread
