@@ -222,10 +222,6 @@ def test_curves_iter():
     for curve in curves:
         assert curve.curves.shape == (1, 3, 5)
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_two_coil_fields_share_jit_caches():
     """Coils carried its current scale as an array in pytree metadata, so the
     second BiotSavart traced under jit failed comparing it with the first."""

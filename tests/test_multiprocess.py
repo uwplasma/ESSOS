@@ -9,9 +9,9 @@ import textwrap
 import pytest
 
 SCRIPT = textwrap.dedent("""
-    import sys
+    import os
     import jax
-    jax.distributed.initialize(f"localhost:{sys.argv[2]}", num_processes=2, process_id=int(sys.argv[1]))
+    jax.distributed.initialize(f"localhost:{os.environ['PORT']}", num_processes=2, process_id=int(os.environ["PROCESS_ID"]))
     jax.config.update("jax_enable_x64", True)
     import numpy as np
     from essos.boozer import BoozerField, trace_boozer
@@ -49,7 +49,7 @@ def test_tracing_defaults_to_the_devices_of_the_process():
         port = sock.getsockname()[1]
     env = dict(os.environ, JAX_PLATFORMS="cpu", ESSOS_CPU_DEVICES="2",
                XLA_FLAGS="--xla_force_host_platform_device_count=2")
-    procs = [subprocess.Popen([sys.executable, "-c", SCRIPT, str(i), str(port)], env=env,
+    procs = [subprocess.Popen([sys.executable, "-c", SCRIPT], env=dict(env, PORT=str(port), PROCESS_ID=str(i)),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for i in range(2)]
     outputs = [p.communicate(timeout=300)[0] for p in procs]
     assert all(p.returncode == 0 for p in procs), "\n".join(o[-3000:] for o in outputs)

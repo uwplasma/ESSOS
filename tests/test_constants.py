@@ -44,6 +44,3 @@ def test_constants_are_codata_2022():
                         ("vacuum electric permittivity", c.EPSILON_0), ("reduced Planck constant", c.HBAR),
                         ("speed of light in vacuum", c.SPEED_OF_LIGHT)):
         assert value == pytest.approx(scipy_constants.physical_constants[name][0], rel=1e-15), name
-
-if __name__ == "__main__":
-    pytest.main()
