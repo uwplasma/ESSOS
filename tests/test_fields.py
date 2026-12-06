@@ -197,10 +197,6 @@ def test_vmec_from_arrays_is_differentiable_in_the_coefficients():
         assert jnp.isclose(gradient, vmec.AbsB(point))
     assert len(traced) == 1
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_combined_field_sums_correctly():
     from essos.coils import Coils, CreateEquallySpacedCurves
     from essos.fields import CombinedField

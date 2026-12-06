@@ -847,10 +847,6 @@ def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_tracing_max_steps_is_configurable_and_bounded():
     """The Diffrax ceiling used to be 1e10, so a trace that could not finish ran
     until the process was killed rather than returning."""

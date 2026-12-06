@@ -326,7 +326,3 @@ def test_alm_lbfgs_reports_whether_the_inner_solve_converged():
         params, state, gradient, info = solver.update(params, state, gradient, info)
         assert bool(info[3]["converged"]) is converged
         assert 1 <= int(info[3]["steps"]) <= inner_maxiter
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
