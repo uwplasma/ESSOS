@@ -1,8 +1,11 @@
 import getpass
 import os
+import runpy
 import socket
 import subprocess
 import sys
+
+import pytest
 
 from essos import doctor
 
@@ -33,11 +36,13 @@ def test_scrub_replaces_home_user_and_host(monkeypatch):
     assert doctor._scrub("/usr/lib alice") == "/usr/lib <user>"
 
 
-def test_doctor_report_in_process(monkeypatch):
-    # The same report from the running test process, so coverage sees it; the warnings branch fires on the thread count.
+def test_doctor_report_in_process(monkeypatch, capsys):
+    # python -m essos.doctor in the running test process, so coverage sees it; the warnings branch fires on the thread count.
     monkeypatch.setenv("OMP_NUM_THREADS", "1000")
-    text, ok = doctor.report()
-    assert ok
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_module("essos.doctor", run_name="__main__")
+    text = capsys.readouterr().out
+    assert stop.value.code is False
     assert "passed on cpu:0" in text and "Warnings:" in text and "OMP_NUM_THREADS=1000" in text
 
 
