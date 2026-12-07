@@ -214,6 +214,13 @@ the Python examples.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
+- **MRX** (`MRXField`): trace field lines and guiding centers in a vacuum or
+  relaxed spline field. JAX can differentiate evaluations with respect to the
+  spline coefficients. Install [MRX](https://github.com/ToBlick/mrx) with
+  `pip install git+https://github.com/ToBlick/mrx.git`, then run
+  `python examples/fieldline_tracing/trace_fieldlines_mrx.py`. Edit the [paired
+  TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml) to change
+  the mesh or load a checkpoint with its original geometry.
 
 ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
 

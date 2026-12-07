@@ -939,6 +939,121 @@ def _vmec_unflatten(aux, children):
 tree_util.register_pytree_node(Vmec, _vmec_flatten, _vmec_unflatten)
 
 
+@tree_util.register_pytree_node_class
+class MRXField(MagneticField):
+    """An MRX spline 2-form in coordinates ``(s, theta, phi)``.
+
+    The map ``Phi`` takes logical coordinates ``(r, theta_l, zeta)`` in one
+    field period to Cartesian space. The coordinates supplied to this field
+    are ``s = r**2``, ``theta = 2*pi*theta_l`` and ``phi = 2*pi*zeta/nfp``.
+    Here ``phi`` labels the map's toroidal sections. Its geometric azimuth
+    can vary across a section. The chart is singular at ``s = 0``.
+
+    ``basis.contract(raw, x)`` evaluates the logical 2-form coefficients
+    ``Bhat`` at ``x``. With ``D = dPhi/dx`` and ``J = det(D)``, the Cartesian
+    field is ``D @ Bhat / J``. The spline coefficients and the map are JAX
+    pytree children so field evaluations can be differentiated through them.
+    """
+
+    coordinates = "mrx"
+
+    def __init__(self, raw, basis, Phi, nfp):
+        self.raw, self.basis, self.Phi, self.nfp = raw, basis, Phi, int(nfp)
+
+    @classmethod
+    def from_mrx(cls, geometry, checkpoint=None, resolution=(12, 16, 16), degree=3, *, zeta=None):
+        """Load a checkpoint or compute the unit-L2 vacuum field on a VMEC or DESC domain.
+
+        A checkpoint supplies the mesh. Pass its original geometry and toroidal
+        coordinate convention (``zeta``) if it used a different MRX default.
+        Install MRX with ``pip install git+https://github.com/ToBlick/mrx.git``.
+        MRX defaults to float64 here unless ``MRX_DTYPE`` is already set.
+        """
+        os.environ.setdefault("MRX_DTYPE", "float64")
+        from mrx.geometry import build_sequence
+
+        if checkpoint is None:
+            mesh = dict(ns=tuple(resolution), p=degree)
+        else:
+            from mrx.relaxation.loop import checkpoint_attrs
+            mesh = dict(checkpoint_attrs(checkpoint))
+            mesh.pop("step", None)
+        if zeta is not None:
+            mesh["zeta"] = zeta
+
+        sequence = build_sequence(geometry, **mesh)
+        # Older MRX versions returned the operators alongside the sequence.
+        if isinstance(sequence, tuple):
+            sequence, _ = sequence
+        if checkpoint is None:
+            from mrx.nullspace import compute_nullspaces
+            compute_nullspaces(sequence)
+        space = sequence.odd
+        if checkpoint is None:
+            dofs = space.nullspace(2)[0]
+            dofs = dofs / space.l2_norm(dofs, 2)
+        else:
+            import h5py
+            with h5py.File(checkpoint, "r") as state:
+                dofs = jnp.asarray(state["B_n"][...])
+
+        basis = space.basis_2
+        raw = basis.raw_blocks(space.E(2).T @ dofs)
+        return cls(raw, basis, sequence.map, sequence.nfp)
+
+    def _logical(self, points):
+        s, theta, phi = points
+        r = jnp.sqrt(s)
+        period_angle = 2 * jnp.pi / self.nfp
+        zeta = phi / period_angle
+        period = jnp.floor(zeta)
+        cos = jnp.cos(period_angle * period)
+        sin = jnp.sin(period_angle * period)
+        rotation = jnp.array([[cos, -sin, 0.], [sin, cos, 0.], [0., 0., 1.]])
+        logical = jnp.array([r, jnp.mod(theta / (2 * jnp.pi), 1.), zeta - period])
+        scale = jnp.array([2 * r, 2 * jnp.pi, period_angle])
+        return logical, rotation, scale
+
+    def _frame(self, points):
+        logical, rotation, scale = self._logical(points)
+        derivative = jacfwd(self.Phi)(logical)
+        return rotation @ derivative, jnp.linalg.det(derivative), self.basis.contract(self.raw, logical), scale
+
+    @jit
+    def to_xyz(self, points):
+        logical, rotation, _ = self._logical(points)
+        return rotation @ self.Phi(logical)
+
+    @jit
+    def B(self, points):
+        derivative, jacobian, Bhat, _ = self._frame(points)
+        return derivative @ Bhat / jacobian
+
+    @jit
+    def B_contravariant(self, points):
+        _, jacobian, Bhat, scale = self._frame(points)
+        return scale * Bhat / jacobian
+
+    @jit
+    def B_covariant(self, points):
+        derivative, jacobian, Bhat, scale = self._frame(points)
+        return derivative.T @ (derivative @ Bhat) / (jacobian * scale)
+
+    @jit
+    def sqrtg(self, points):
+        logical, _, scale = self._logical(points)
+        return jnp.linalg.det(jacfwd(self.Phi)(logical)) / jnp.prod(scale)
+
+    def tree_flatten(self):
+        return (self.raw, self.Phi), (self.basis, self.nfp)
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        basis, nfp = aux
+        raw, Phi = children
+        return cls(raw, basis, Phi, nfp)
+
+
 class ExternalField(MagneticField):
     """A Cartesian field from a batched source, traced one point at a time.
 
