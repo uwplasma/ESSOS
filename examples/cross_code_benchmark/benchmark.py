@@ -34,9 +34,9 @@ only the listed codes and keeps the others' records.
 counts in ``ANCHORS``: 3.5 MeV alphas born on one surface with density ``sqrt(g)`` and
 uniform pitch (``essos.dynamics.sample_births``), collisionless, lost at ``s = 1``.
 
-Results go to ``cross_code_benchmark.json``; ``MODE = "figure"`` draws
-``docs/cross_code_losses.png`` and ``docs/cross_code_bars.png`` from it, with
-the fate agreement taken over the particles on which SIMPLE and FIRM3D agree.
+Results go to ``cross_code_benchmark.json`` beside this script. Set ``MODE = "figure"``
+to plot the results as ``cross_code_losses.png`` and ``cross_code_bars.png`` in the same
+folder. The fate agreement uses the particles on which SIMPLE and FIRM3D agree.
 """
 
 import json
@@ -382,7 +382,7 @@ def _save(fig, name):
 
     fig.canvas.draw()
     Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3]).quantize(32).save(
-        HERE.parents[1] / "docs" / name, optimize=True)
+        HERE / name, optimize=True)
 
 
 def _desc_fates(x, v, times, completed, lcfs_event):
