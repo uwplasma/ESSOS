@@ -84,7 +84,7 @@ For current-only optimization, pass names such as `"coil[0].current"`.
 
 Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
 a circular coil’s axial position and current while holding its radius fixed.
-The targets and free variables are in `examples/input_files/optimize_selected_coil_dofs.toml`.
+The TOML file beside the driver sets the targets and free variables.
 
 On a multi-core CPU, run a loss with separation, distance, linking or force
 terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the

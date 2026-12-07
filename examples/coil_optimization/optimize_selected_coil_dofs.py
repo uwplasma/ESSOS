@@ -20,7 +20,7 @@ from essos.coils import Coils, Curves
 from essos.constants import mu_0
 from essos.fields import BiotSavart
 
-CASE_FILE = Path(__file__).resolve().parents[1] / "input_files" / "optimize_selected_coil_dofs.toml"
+CASE_FILE = Path(__file__).with_suffix(".toml")
 with CASE_FILE.open("rb") as case_file:
     case = tomllib.load(case_file)
 RADIUS = case["radius_m"]
