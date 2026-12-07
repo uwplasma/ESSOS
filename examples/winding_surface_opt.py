@@ -5,7 +5,7 @@ field from surface dipoles, together with larger volume and smaller poloidal
 Fourier coefficients. The spectrum is a proxy for field controllability.
 The clearance and minimum area-element penalties act on sampled geometry.
 Coil fitting, continuous clearance and self-intersections require separate checks.
-Set the input and optimizer controls in ``examples/input_files/winding_surface_opt.toml``.
+Set the input and optimizer controls in ``examples/winding_surface_opt.toml``.
 """
 
 from copy import copy
@@ -23,7 +23,7 @@ except ModuleNotFoundError:
 from essos.constants import mu_0
 from essos.surfaces import SurfaceRZFourier
 
-CASE_FILE = Path(__file__).with_name("input_files") / "winding_surface_opt.toml"
+CASE_FILE = Path(__file__).with_suffix(".toml")
 with CASE_FILE.open("rb") as case_file:
     case = tomllib.load(case_file)
 WOUT = CASE_FILE.parent / case["wout"]
