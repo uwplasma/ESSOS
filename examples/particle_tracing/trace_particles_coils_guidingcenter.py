@@ -19,8 +19,7 @@ R0 = jnp.linspace(1.23, 1.27, nparticles)
 atol = 1e-7
 rtol = 1e-7
 energy=4000*ONE_EV
-# Interpolation nodes in R and Z, and per field period in phi; None traces Biot-Savart directly. On a GPU the
-# direct field was faster (A4000: 3.2 s against 5.7 s for 32 alphas, plus 18 s to build the table).
+# Set interpolation nodes in R and Z and per field period in phi. Use None for direct Biot-Savart evaluation.
 grid = 32 if jax.default_backend() == "cpu" else None
 
 # Load coils and field
@@ -28,8 +27,8 @@ json_file = os.path.join(os.path.dirname(__file__), '..', 'input_files', 'ESSOS_
 coils = Coils.from_json(json_file)
 field = BiotSavart(coils)
 if grid is not None:
-    # For long traces, tabulate the coil field once and trace in the spline (several times faster per particle).
-    # The trace is repeated on a 1.5x finer grid below; the gap between the two bounds the interpolation error.
+    # Tabulate the coil field before tracing in the spline.
+    # Repeat the trace on a finer grid to check sensitivity to the interpolation resolution.
     box = dict(R=(0.8, 1.5), Z=(-0.35, 0.35), nfp=coils.nfp, stellsym=True)
     time0 = time()
     fine = InterpolatedField(field, nr=3 * grid // 2, nz=3 * grid // 2, nphi=3 * grid // 2, **box)

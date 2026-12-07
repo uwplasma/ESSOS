@@ -12,15 +12,14 @@ of the coils, so `jax.grad` differentiates any sum of them.
 
 On a surface with unit normal $\mathbf n$, `BdotN_over_B` is
 $\mathbf B\cdot\mathbf n/|\mathbf B|$ at every grid point; `loss_BdotN` sums its
-absolute value. `SquaredFlux(surface, field, definition=...)` has SIMSOPT's
-`quadratic flux`, `local` and `normalized` definitions of the squared flux, and the
-tests match its values and coil derivatives.
+absolute value. `SquaredFlux(surface, field, definition=...)` supports the
+`quadratic flux`, `local` and `normalized` definitions of the squared flux.
 
 ## Geometry
 
 | Function | Penalty |
 |---|---|
-| `loss_coil_length(coils, L0)` | $\sum_i (L_i/L_0 - 1)^2$, two-sided as in SIMSOPT; off for $L_0 \le 0$ |
+| `loss_coil_length(coils, L0)` | $\sum_i (L_i/L_0 - 1)^2$, off for $L_0 \le 0$ |
 | `loss_coil_curvature(coils, k0)` | $\sum_i \langle\max(\kappa - k_0, 0)^2\,\lVert\boldsymbol\gamma_i'\rVert\rangle$ |
 | `loss_coil_separation(coils, d)` | $\sum_{i<j}\langle\max(d - \lVert\boldsymbol\gamma_i - \boldsymbol\gamma_j\rVert, 0)^2\,\lVert\boldsymbol\gamma_i'\rVert\lVert\boldsymbol\gamma_j'\rVert\rangle$ over point pairs |
 | `loss_coil_surface_distance(coils, surface, d)` | the same between base coils and surface points |
@@ -32,7 +31,7 @@ sets.
 
 ## Forces
 
-`loss_lorentz_force_coils` follows SIMSOPT's `LpCurveForce`:
+`loss_lorentz_force_coils` integrates the penalty above a force threshold $F_0$.
 
 $$
 J = \frac1p\sum_i\frac{1}{L_i}\int\max\left(\left|\frac{d\mathbf F_i}{d\ell}\right| - F_0, 0\right)^p d\ell_i,
@@ -57,4 +56,3 @@ is that of the equilibrium.
 ## References
 
 - S. Hurwitz, M. Landreman and T. M. Antonsen, arXiv:2310.09313 (2023).
-- M. Landreman, B. Medasani, F. Wechsung et al., J. Open Source Softw. 6, 3525 (2021) (SIMSOPT).
