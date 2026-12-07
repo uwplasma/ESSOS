@@ -834,8 +834,9 @@ class SurfaceRZFourier:
         """Write a vacuum VMEC input, including any asymmetric boundary partners.
 
         Solver MPOL/NTOR default to the boundary maxima plus two. Since MPOL
-        is a count, this retains m through boundary m + 1 and |n| through
-        boundary |n| + 2. Override these independently and check convergence.
+        is a count, this retains ``m`` through the boundary maximum plus one
+        and ``|n|`` through the boundary maximum plus two. Override these
+        independently and check convergence.
         The default zero-current constraint lets VMEC compute vacuum iota.
         """
         families = {'RBC': self.rc, 'ZBS': self.zs, 'RBS': self.rs, 'ZBC': self.zc}
