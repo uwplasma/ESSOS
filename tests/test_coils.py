@@ -36,6 +36,47 @@ def test_curve_and_coil_dof_names_follow_flattened_dofs():
     assert jnp.allclose(updated_curves.dofs, curves.dofs + 2.0)
     assert not jnp.allclose(curves.dofs, updated_curves.dofs)
 
+
+def test_free_dofs_fit_a_circular_coil_current_at_fixed_geometry():
+    from scipy.optimize import minimize
+
+    from essos.constants import mu_0
+    from essos.fields import BiotSavart
+
+    radius, target_current = 0.6, 2.5e4
+    coefficients = jnp.array([[[0., 0., radius], [0., radius, 0.], [0., 0., 0.]]])
+    coils = Coils(Curves(coefficients, n_segments=32, stellsym=False), [1.e4])
+    start, rebuild = coils.free_dofs("coil[0].current")
+    target = mu_0 * target_current / (2 * radius)
+
+    def loss(values):
+        bz = BiotSavart(rebuild(values)).B(jnp.zeros(3))[2]
+        return (bz / target - 1)**2
+
+    result = minimize(jax.jit(jax.value_and_grad(loss)), start, jac=True, method="L-BFGS-B")
+    assert result.success
+    fitted = rebuild(result.x)
+    np.testing.assert_allclose(fitted.dofs_currents_raw, [target_current], rtol=1e-12)
+    np.testing.assert_array_equal(fitted.dofs_curves, coefficients)
+    np.testing.assert_array_equal(coils.dofs_currents_raw, [1.e4])
+
+
+def test_free_dofs_select_coefficients_in_requested_order():
+    coils = Coils(Curves(jnp.arange(18.).reshape(2, 3, 3)), [1., 2.])
+    names = ("coil[1].ys(1)", "coil[0].xc(1)")
+    start, rebuild = coils.free_dofs(*names)
+    np.testing.assert_array_equal(start, [13., 2.])
+    expected = np.asarray(coils.dofs).copy()
+    expected[[13, 2]] = [-1., -2.]
+    np.testing.assert_array_equal(rebuild([-1., -2.]).dofs, expected)
+    with pytest.raises(ValueError, match="2 free DOF values"):
+        rebuild([1.])
+    with pytest.raises(ValueError, match="must be unique"):
+        coils.free_dofs(names[0], names[0])
+    with pytest.raises(ValueError, match="unknown coil DOF"):
+        coils.free_dofs("coil[2].current")
+
+
 def test_surface_from_vmec_boundary_preserves_modes_and_is_differentiable():
     rbc = jnp.arange(15.0).reshape(5, 3); zbs = -rbc
     surface = surfacerzfourier_from_boundary(

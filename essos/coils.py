@@ -713,6 +713,31 @@ class Coils:
         coils.dofs = dofs
         return coils
 
+    def free_dofs(self, *names):
+        """Return the initial values and a callable that rebuilds coils with those DOFs replaced.
+
+        Select unique names from :attr:`dof_names` in optimizer order. The
+        callable takes a one-dimensional vector in the same order and keeps
+        the starting values of all other DOFs, with the usual coil symmetries.
+        """
+        if len(set(names)) != len(names):
+            raise ValueError("free DOF names must be unique")
+        by_name = {name: i for i, name in enumerate(self.dof_names)}
+        try:
+            indices = jnp.asarray([by_name[name] for name in names], dtype=int)
+        except KeyError as exc:
+            raise ValueError(f"unknown coil DOF {exc.args[0]!r}") from exc
+        coils = self.copy()
+        starting = coils.dofs
+
+        def rebuild(values):
+            values = jnp.asarray(values)
+            if values.shape != indices.shape:
+                raise ValueError(f"expected {len(names)} free DOF values in a one-dimensional vector")
+            return coils.with_dofs(starting.at[indices].set(values))
+
+        return starting[indices], rebuild
+
     # TODO: remove x property. This is a placeholder for compatibility with the examples that need to be updated.
     # x property and setter 
     @property
