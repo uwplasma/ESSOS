@@ -70,11 +70,11 @@ def test_optimize_selected_coil_dofs_example():
     case = runpy.run_path(str(example))
     assert case["result"].success
     assert case["result"].fun < 1e-12
-    coils, optimized = case["coils"], case["optimized"]
-    frozen = [i for i, name in enumerate(coils.dof_names) if name not in case["FREE_DOFS"]]
+    coils, optimized = case["coils"], case["optimized_coils"]
+    frozen = [i for i, name in enumerate(coils.dof_names) if name not in case["free_dofs"]]
     np.testing.assert_array_equal(np.asarray(optimized.dofs)[frozen], np.asarray(coils.dofs)[frozen])
-    np.testing.assert_allclose(optimized.gamma[..., 2], case["TARGET_Z"], atol=1e-6)
-    np.testing.assert_allclose(optimized.currents, [case["TARGET_CURRENT"]], rtol=1e-6)
+    np.testing.assert_allclose(optimized.gamma[..., 2], case["target_coil_center_z"], atol=1e-6)
+    np.testing.assert_allclose(optimized.currents, [case["target_coil_current"]], rtol=1e-6)
 
 
 def test_free_dofs_select_coefficients_in_requested_order():

@@ -1,7 +1,7 @@
-radius_m = 0.6
-segments = 32
-initial_current_a = 10000.0
-target_current_a = 25000.0
-target_z_m = 0.15
-probe_z_m = [-0.3, 0.4]
+coil_radius_m = 0.6
+n_segments = 32
+initial_coil_current_a = 10000.0
+target_coil_current_a = 25000.0
+target_coil_center_z_m = 0.15
+axis_z_m = [-0.3, 0.4]
 free_dofs = ["coil[0].z0", "coil[0].current"]
