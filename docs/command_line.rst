@@ -17,24 +17,19 @@ tables and keys below.
 
 traces 500 alphas of 3.52 MeV for 10 ms in the VMEC field; an orbit that crosses the boundary is lost. They are born
 on the surface ``s = 0.25``, at random angles weighted by the volume element ``sqrt(g)`` of the surface, with a random
-pitch. ``s`` is the first key of ``[trace]`` and the one most cases change: it is ``--trace-s`` of ``vmex --trace``,
-with the same meaning and default; a list, ``s = [0.3, 0.6]``, gives particle ``i`` the surface ``s[i mod 2]``, so
+pitch. A list such as ``s = [0.3, 0.6]`` gives particle ``i`` the surface ``s[i mod 2]``, so
 ``particles`` is the total over the surfaces. ``s = 0`` starts on the axis; ``s = 1`` starts on the boundary, where every
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
 
-``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils, and every example states it. The wout is first scaled to ARIES-CS size, as ``vmex --scale`` and
-``vmex --trace`` do by default, so that the loss fraction is that of a reactor: the volume-rms ``|B|`` of the wout
-(its ``volavgB``) becomes 5.8646 T and its minor radius ``Aminor_p`` 1.7044 m. The equilibrium is the similar
+``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
+of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
 the rotational transform and beta do not change. Coils have a size of their own: with ``coils`` the default is false, and an explicit ``true`` is rejected.
 ``scale_to_aries_cs = false`` keeps the wout as it is. With ``[optimize]`` the coils are optimized for the scaled boundary and their
 currents give its on-axis field; an ``electric_field`` file keeps its units, ``Er`` in V/m of the scaled device. The
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
-like the reactor-scale files of the examples, has factors of 1. This is the definition of VMEX, which fixes the minor
-radius and the field rather than the plasma volume of 444 m^3 that Bader et al. and Paul et al. quote for ARIES-CS: the
-ARIES-CS wout scaled this way has volume 444.4 m^3, but the reactor-scale Landreman-Paul QA, which has the same minor
-radius, has 586 m^3.
+like the reactor-scale files of the examples, has factors of 1.
 
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
@@ -51,7 +46,7 @@ Outputs go to ``[output] directory``, the current folder by default, and start w
 file by default. Every run writes
 
 ``case_summary.json``
-    The inputs with every default resolved, the ESSOS, JAX and Python versions, the device, wall times, the final loss
+    The inputs with every default resolved, the ESSOS, JAX and Python versions, the device, the final loss
     terms, coil lengths, curvatures, currents and smallest coil-coil and coil-boundary distances, the on-axis ``|B|``,
     the number of particles lost and unresolved, the loss fraction and the largest relative energy change; and the
     size of every file written.
@@ -85,7 +80,7 @@ is 0.15 to 0.22 MB.
 Examples
 --------
 
-The case files in ``examples/input_files`` each run in about a minute or less on a laptop CPU.
+The case files are in ``examples/input_files``.
 
 ``trace_alphas_vmec.toml``
     Alphas in a VMEC field, lost at its boundary.
@@ -98,7 +93,7 @@ The case files in ``examples/input_files`` each run in about a minute or less on
 ``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
-    force per unit length; then the net force and torque on each coil. Each takes a few minutes on a laptop CPU.
+    force per unit length; then the net force and torque on each coil.
 ``poincare_coils.toml``
     Field lines of a coil set and their Poincare section.
 ``optimize_coils_and_trace_alphas.toml``
@@ -114,9 +109,8 @@ Defaults
 
 The alpha mass, charge and energy, the tolerance, the first step and the step limit are those of ``Particles`` and
 ``Tracing``; the coil keys are the keywords of ``essos.objective_functions.optimize_coils_for_wout``, which the case
-file calls. 500 particles, 10 ms and the start surface ``s = 0.25`` are the defaults of ``vmex --trace``. The coil defaults scale the thresholds of the
-SIMSOPT stage-two example, which optimizes four coils per half period of order five for the Landreman-Paul QA boundary
-(major radius 1 m), by the major radius ``R`` of the boundary in the wout: coils of minor radius
+file calls. The trace defaults are 500 particles, 10 ms and the start surface ``s = 0.25``. The coil defaults use the
+major radius ``R`` of the boundary in the wout: coils of minor radius
 ``R / 2``, curvature below ``5 / R``, coil-coil distance above ``R / 10`` and coil-boundary distance above
 ``3 R / 10``. Coils are penalized above 1.5 times the length of the initial circles: on the reactor-scale QA case
 the mean ``|B.n|/|B|`` after 200 evaluations is 1.0e-2 with the length of the circles as the limit, 7.5e-4 with 1.5
@@ -143,7 +137,7 @@ key                default                 unit  meaning
 wout               none                          VMEC wout, DESC output (.h5) or GVEC state (*_State_*.dat) file; orbits leaving its boundary are lost
 coils              none                          coils saved by Coils.to_json, traced in instead of the wout field
 electric_field     none                    V/m   HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils
-scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; true with coils is an error
+scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size (<B> 5.8646 T, a 1.7044 m); true with coils is an error
 =================  ======================  ====  =======================================================================================================
 
 ``[optimize]``

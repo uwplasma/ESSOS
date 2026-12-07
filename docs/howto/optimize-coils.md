@@ -62,8 +62,7 @@ The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
 On a multi-core CPU, run a loss with separation, distance, linking or force
 terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
-devices, so each device repeats those terms, which made the gradient 3-13 times
-slower on 8-64 cores.
+devices, so each device repeats those terms.
 
 ## Other optimizers and targets
 

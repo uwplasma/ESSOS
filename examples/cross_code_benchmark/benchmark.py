@@ -526,7 +526,7 @@ elif MODE == "alphas":
                                 sigma=float(np.sqrt(f * (1 - f) / len(t_loss))), run_s=float(run),
                                 energy_error=energy, curve=[float((t_loss <= t).mean()) for t in times],
                                 loss_times=[float(t) if np.isfinite(t) else None for t in t_loss])
-            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  run {run:8.2f} s  dE/E {energy}", flush=True)
+            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  run {run:8.2f} s  dE/E {energy}")
         _record(label, dict(wout=Path(WOUT).name, s=s, particles=n, tmax=TMAX,
                             times=times.tolist(), codes=record, host=_host(CORES)))
 
@@ -583,7 +583,7 @@ elif MODE == "anchors":
             k = r["lost"] / n
             r.update(particles=n, sigma=float(np.sqrt(k * (1 - k) / n)))
             print(f"{label:14s} {code:8s} lost {r['lost']}/{n} = {100 * k:.2f} +- {100 * r['sigma']:.2f}% "
-                  f"(published {published})  run {r['run_s']:.0f} s", flush=True)
+                  f"(published {published})  run {r['run_s']:.0f} s")
         data = json.loads(RECORD.read_text()) if RECORD.exists() else {}
         data.setdefault("anchors", {}).setdefault(label, {}).update(rows)
         RECORD.write_text(json.dumps(data, indent=1) + "\n")

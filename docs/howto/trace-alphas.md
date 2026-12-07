@@ -3,8 +3,8 @@
 ## From a case file
 
 `examples/input_files/trace_alphas_vmec.toml` traces 64 alphas of 3.52 MeV
-from `s = 0.25` of the reactor-scale QA for 1 ms; without `particles` and
-`time_s` it traces the `vmex --trace` defaults, 500 alphas for 10 ms:
+from `s = 0.25` of the reactor-scale QA for 1 ms. Omit `particles` and
+`time_s` to trace the defaults of 500 alphas for 10 ms.
 
 ```{literalinclude} ../../examples/input_files/trace_alphas_vmec.toml
 :language: toml
@@ -13,7 +13,7 @@ from `s = 0.25` of the reactor-scale QA for 1 ms; without `particles` and
 For a loss fraction at reactor size from an equilibrium of any size, leave
 `scale_to_aries_cs = true` in `[field]` (the default with a wout, off with coils, written
 out in every example): the equilibrium is scaled to a minor
-radius of 1.7044 m and a volume-rms `|B|` of 5.8646 T, as `vmex --scale` does
+radius of 1.7044 m and a volume-rms `|B|` of 5.8646 T
 (`trace_alphas_aries_cs.toml`). A list `s = [0.3, 0.6]` deals the particles to
 several surfaces in turn. With `[[species]]` tables the alphas slow down on a
 background plasma (`slowing_down_alphas.toml`, see
@@ -50,8 +50,7 @@ beyond the boundary to a wall, pass `exterior_field=` and `wall=`; see
 ## Boozer coordinates
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a
-`booz_xform` spectrum (`pip install 'essos[booz]'`). It is the tracer of the
-cross-code comparison in {doc}`../reference/validation`.
+`booz_xform` spectrum (`pip install 'essos[booz]'`).
 
 ```python
 import numpy as np
@@ -78,9 +77,7 @@ print(result.lost.mean())
 
 The step method is `method="dopri8"` (default), `"dopri5"` or `"rk4"` at a
 fixed step, or `"adaptive"` (Dopri5) and `"adaptive8"` (Dopri8) with a
-per-particle step controlled to `tolerance`. For an energy error near 1e-6,
-`"dopri5"` costs 0.4-0.5 times the CPU time of `"dopri8"` in QA and ARIES-CS;
-in W7-X use `"adaptive"`.
+per-particle step controlled to `tolerance`.
 
 `dpsi_ds` is VMEC's signed boundary toroidal flux over `2 pi`; with
 `signgs = -1` (VMEC's left-handed coordinates, the default) the tracer uses
