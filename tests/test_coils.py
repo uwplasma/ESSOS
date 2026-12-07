@@ -1,3 +1,6 @@
+import runpy
+from pathlib import Path
+
 import numpy as np
 import pytest
 import jax
@@ -59,6 +62,19 @@ def test_free_dofs_fit_a_circular_coil_current_at_fixed_geometry():
     np.testing.assert_allclose(fitted.dofs_currents_raw, [target_current], rtol=1e-12)
     np.testing.assert_array_equal(fitted.dofs_curves, coefficients)
     np.testing.assert_array_equal(coils.dofs_currents_raw, [1.e4])
+
+
+def test_optimize_selected_coil_dofs_example():
+    example = (Path(__file__).resolve().parents[1] / "examples" / "coil_optimization"
+               / "optimize_selected_coil_dofs.py")
+    case = runpy.run_path(str(example))
+    assert case["result"].success
+    assert case["result"].fun < 1e-12
+    coils, optimized = case["coils"], case["optimized"]
+    frozen = [i for i, name in enumerate(coils.dof_names) if name not in case["FREE_DOFS"]]
+    np.testing.assert_array_equal(np.asarray(optimized.dofs)[frozen], np.asarray(coils.dofs)[frozen])
+    np.testing.assert_allclose(optimized.gamma[..., 2], case["TARGET_Z"], atol=1e-6)
+    np.testing.assert_allclose(optimized.currents, [case["TARGET_CURRENT"]], rtol=1e-6)
 
 
 def test_free_dofs_select_coefficients_in_requested_order():

@@ -82,6 +82,10 @@ optimized = rebuild(result.x)
 
 For current-only optimization, pass names such as `"coil[0].current"`.
 
+Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
+a circular coil’s axial position and current while holding its radius fixed.
+The targets and free variables are in `examples/input_files/optimize_selected_coil_dofs.toml`.
+
 On a multi-core CPU, run a loss with separation, distance, linking or force
 terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
 devices, so each device repeats those terms, which made the gradient 3-13 times
