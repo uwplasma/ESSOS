@@ -852,6 +852,37 @@ class Vmec():
         s = x[0]**2 + x[1]**2
         return jnp.array([s, jnp.mod(jnp.arctan2(x[1], x[0]), 2 * jnp.pi), phi]), residual
 
+@tree_util.register_static
+class NearAxisField(MagneticField):
+    """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
+
+    Construct a new field for each equilibrium. Spatial derivatives use JAX.
+    """
+    coordinates = "near-axis"
+
+    def __init__(self, qsc):
+        self.qsc = qsc
+        self.nfp = qsc.nfp
+        self.B_covariant = qsc.B_covariant
+        self.B_contravariant = qsc.B_contravariant
+        self.AbsB = qsc.AbsB
+        self.sqrtg = qsc.jacobian
+
+    def to_xyz(self, points):
+        r, theta, varphi = points
+        q = self.qsc
+        # phi - varphi is periodic even when a field line makes several turns.
+        period = 2 * jnp.pi / self.nfp
+        phi = varphi + jnp.interp(varphi, q.varphi, q.phi - q.varphi, period=period)
+        X = r * (q.X1c_untwisted * jnp.cos(theta) + q.X1s_untwisted * jnp.sin(theta))
+        Y = r * (q.Y1c_untwisted * jnp.cos(theta) + q.Y1s_untwisted * jnp.sin(theta))
+        R, Z, angle = q.Frenet_to_cylindrical_1_point(phi, X, Y)
+        return jnp.array([R * jnp.cos(angle), R * jnp.sin(angle), Z])
+
+    def B(self, points):
+        return jacfwd(self.to_xyz)(points) @ self.B_contravariant(points)
+
+
 class near_axis:
     def __init__(self, *args, **kwargs):
         raise ImportError(
