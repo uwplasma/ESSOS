@@ -197,10 +197,6 @@ def test_vmec_from_arrays_is_differentiable_in_the_coefficients():
         assert jnp.isclose(gradient, vmec.AbsB(point))
     assert len(traced) == 1
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_combined_field_sums_correctly():
     from essos.coils import Coils, CreateEquallySpacedCurves
     from essos.fields import CombinedField
@@ -579,6 +575,22 @@ def test_fused_guiding_center_quantities_match_the_separate_methods():
         np.testing.assert_allclose(np.broadcast_to(a, np.shape(b)), b, rtol=1e-9, atol=1e-12)
 
 
+def test_surface_from_input_file_matches_the_wout_boundary():
+    from essos.fields import Vmec
+    from essos.surfaces import SurfaceRZFourier
+
+    input_file = WOUT_QA.replace("wout_LandremanPaul2021_QA_reactorScale_lowres.nc",
+                                 "input.LandremanPaul2021_QA_reactorScale_lowres")
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8, close=False)
+    wout_surface = vmec.surface
+    # The input contains m=5 boundary coefficients. The solver retained m=0..4.
+    surface = SurfaceRZFourier.from_input_file(
+        input_file, ntheta=8, nphi=8, close=False, mpol=wout_surface.mpol, ntor=wout_surface.ntor,
+    )
+    assert (surface.nfp, surface.mpol, surface.ntor) == (2, 4, 5)
+    assert jnp.abs(surface.gamma - wout_surface.gamma).max() < 2e-3
+
+
 def _circular_loop(radius=1.3, current=2.5e5, n_segments=64):
     """One counterclockwise circular filament in the xy plane."""
     dofs = jnp.zeros((1, 3, 3))
@@ -880,7 +892,7 @@ def test_asymmetric_surface_sparse_input_coefficients(tmp_path):
                         'ZBS(0,1)=.8, ZBS(-1,0)=-.1, ZBS(1,0)=.2, '
                         'RBS(-1,1)=.2, RBS(-1,0)=.4, RBS(1,0)=.5, '
                         'ZBC(0,0)=.1, ZBC(-1,0)=.2, ZBC(1,0)=.1 /')
-    surface = SurfaceRZFourier.from_input_file(filename, ntheta=5, nphi=7, close=False)
+    surface = SurfaceRZFourier.from_input_file(filename, ntheta=5, nphi=7, close=False, mpol=1, ntor=1)
     np.testing.assert_allclose(surface.rc, [3, .3, 0, 0, .7], atol=1e-14)
     np.testing.assert_allclose(surface.zs, [0, .3, 0, .8, 0], atol=1e-14)
     np.testing.assert_allclose(surface.rs, [0, .1, .2, 0, 0], atol=1e-14)
@@ -902,11 +914,11 @@ def test_asymmetric_surface_sparse_input_coefficients(tmp_path):
     assert (symmetric.nfp, symmetric.mpol, symmetric.ntor) == (1, 1, 0)
     filename.write_text('&INDATA RBC(0,0)=3 /')
     default = SurfaceRZFourier.from_input_file(filename)
-    assert (default.nfp, default.mpol, default.ntor) == (1, 5, 0)
-    np.testing.assert_array_equal(default.zs, np.zeros(6))
+    assert (default.nfp, default.mpol, default.ntor) == (1, 0, 0)
+    np.testing.assert_array_equal(default.zs, np.zeros(1))
     filename.write_text('&INDATA MPOL=0, NTOR=0 /')
-    with pytest.raises(ValueError, match='MPOL >= 1'):
-        SurfaceRZFourier.from_input_file(filename)
+    with pytest.raises(ValueError, match='mpol must be a non-negative integer'):
+        SurfaceRZFourier.from_input_file(filename, mpol=-1)
 
 
 @pytest.mark.parametrize('phase', [0.0, 0.37])
@@ -944,7 +956,7 @@ def test_surface_vmec_export_preserves_multimode_geometry(tmp_path, asymmetric):
     surface.to_vmec(filename)
     text = filename.read_text()
     assert f'LASYM = .{str(asymmetric).upper()}.' in text
-    assert 'MPOL = 3' in text and 'NTOR = 1' in text and 'RBC(1,1)' in text
+    assert 'MPOL = 4' in text and 'NTOR = 3' in text and 'RBC(1,1)' in text
     rebuilt = SurfaceRZFourier.from_input_file(filename, ntheta=8, nphi=9, close=False)
     for name in ('rc', 'zs', 'rs', 'zc'):
         value = getattr(surface, name)
@@ -1056,6 +1068,26 @@ def _sampled_circle(n=N):
     return jnp.stack([RADIUS * jnp.cos(2 * jnp.pi * t), RADIUS * jnp.sin(2 * jnp.pi * t), 0 * t], 1)[None]
 
 
+@pytest.mark.parametrize('discretized', [False, True])
+def test_biot_savart_accepts_a_singleton_current_scale(discretized):
+    from essos.coils import DiscretizedCoils
+
+    scale = jnp.array([CURRENT / 2])
+    bz = MU0 * CURRENT / (2 * RADIUS)
+    if discretized:
+        coils = DiscretizedCoils(_sampled_circle(), jnp.array([CURRENT]), currents_scale=scale)
+        bz *= np.sinc(2 / N)  # Central differences reduce the circle's tangent by this factor.
+    else:
+        curves = _circular_loop(RADIUS, CURRENT, N).curves
+        coils = Coils(curves, jnp.array([CURRENT]), currents_scale=scale)
+
+    field = BiotSavart(coils)
+    np.testing.assert_allclose(coils.dofs_currents, [2.0])
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, bz], rtol=1e-6)
+    coils.currents_scale = 2 * scale
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, 2 * bz], rtol=1e-6)
+
+
 def test_discretized_circle_has_the_exact_central_difference_length_curvature_and_axis_field():
     """Central differences of a circle sampled at N points, step h = 2 pi / N, are exact in closed form:
     |gamma'| = R N sin(h), |gamma''| = 4 R N^2 sin^2(h/2), so the length is R N sin(h) and the curvature
@@ -1120,3 +1152,44 @@ def test_time_dependent_field_validates_vector_potential_on_direct_and_nested_ca
         TimeDependentField([td_no_ind], lambda t: jnp.array([1.0 + t]))
     td_poincare = TimeDependentField([ext], lambda t: jnp.array([1.0 + 2.0 * t]), gauge="poincare")
     np.testing.assert_allclose(td_poincare.A(jnp.array([0.5, 0.0, 0.0]), 0.0), [0.0, 0.25, 0.0], atol=1e-14)
+
+
+def test_near_axis_field_uses_equilibrium_components():
+    from types import SimpleNamespace
+    from essos.dynamics import Tracing
+    from essos.fields import NearAxisField
+
+    # A circular axis with a radial normal and a vertical binormal gives an
+    # analytic Cartesian map, including beyond the first toroidal period.
+    phi = jnp.arange(8) * jnp.pi / 8
+    one, zero = jnp.ones_like(phi), jnp.zeros_like(phi)
+    qsc = SimpleNamespace(nfp=2, phi=phi, varphi=phi,
+                          X1c_untwisted=one, X1s_untwisted=zero,
+                          Y1c_untwisted=zero, Y1s_untwisted=one,
+                          Frenet_to_cylindrical_1_point=lambda p, x, y: (1 + x[0], y[0], p),
+                          B_covariant=lambda p: jnp.array([0., 0., (1 + p[0] * jnp.cos(p[1]))**2]),
+                          B_contravariant=lambda p: jnp.array([0., 0., 1.]),
+                          AbsB=lambda p: 1 + p[0] * jnp.cos(p[1]),
+                          jacobian=lambda p: p[0] * (1 + p[0] * jnp.cos(p[1])))
+    field = NearAxisField(qsc)
+    point = jnp.array([0.1, 0.7, 4.0])
+    r, theta, angle = point
+    R = 1 + r * jnp.cos(theta)
+    np.testing.assert_allclose(field.to_xyz(point), [R*jnp.cos(angle), R*jnp.sin(angle), r*jnp.sin(theta)])
+    np.testing.assert_allclose(jax.jit(field.B)(point), [-R*jnp.sin(angle), R*jnp.cos(angle), 0.])
+    np.testing.assert_allclose(field.B_covariant(point), [0., 0., R**2])
+    np.testing.assert_allclose(field.AbsB(point), R)
+    np.testing.assert_allclose(field.sqrtg(point), r * R)
+    with pytest.raises(ValueError, match="Cartesian"):
+        Tracing(field=field, model="FullOrbit")
+
+
+def test_near_axis_field_with_pyqsc():
+    near_axis = pytest.importorskip("pyqsc_jax.near_axis").near_axis
+    from essos.fields import NearAxisField
+
+    qsc = near_axis(rc=[1, 0.155, 0.0102], zs=[0, 0.154, 0.0111], etabar=0.64, nfp=2)
+    field = NearAxisField(qsc)
+    point = jnp.array([0.01, 0.4, 0.2])
+    np.testing.assert_allclose(jnp.linalg.norm(field.B(point)), qsc.AbsB(point), rtol=0.02)
+    np.testing.assert_allclose(field.gc_quantities(point)[1], qsc.B_contravariant(point))

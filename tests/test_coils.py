@@ -222,10 +222,6 @@ def test_curves_iter():
     for curve in curves:
         assert curve.curves.shape == (1, 3, 5)
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_two_coil_fields_share_jit_caches():
     """Coils carried its current scale as an array in pytree metadata, so the
     second BiotSavart traced under jit failed comparing it with the first."""
@@ -236,7 +232,7 @@ def test_two_coil_fields_share_jit_caches():
     first, second = BiotSavart(Coils.from_json(path)), BiotSavart(Coils.from_json(path))
     x = jnp.array([1.0, 0.1, 0.05])
     assert jnp.allclose(jax.jit(lambda p: first.AbsB(p))(x), jax.jit(lambda p: second.AbsB(p))(x))
-    assert isinstance(first.coils._tree_flatten()[1]["currents_scale"], float)
+    assert isinstance(first.coils._tree_flatten()[1][0], float)
 
 
 def test_curves_pytree_round_trips_placeholder_leaves():
@@ -370,3 +366,30 @@ def test_discretized_scale_fixed_is_a_constant_of_the_gradient():
     h = 1e-6
     fd = (loss(gamma + h * w, scale_fixed=scale) - loss(gamma - h * w, scale_fixed=scale)) / (2 * h)
     np.testing.assert_allclose(jnp.vdot(jax.grad(loss)(gamma), w), fd, rtol=1e-7)
+
+
+def test_jitted_coil_loss_gradient_reuses_cache_after_eager_call():
+    from essos.coils import CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    curves = CreateEquallySpacedCurves(1, 2, 1.7, 0.6, n_segments=16, nfp=1, stellsym=False)
+    point = jnp.array([1.4, 0.1, 0.2])
+    trace_count = 0
+
+    def loss(log_scale):
+        nonlocal trace_count
+        trace_count += 1
+        scale = jnp.exp(log_scale)
+        scaled_curves = Curves(curves.dofs * scale, n_segments=16, stellsym=False,
+                               scaling_factor=log_scale, scale_fixed=scale)
+        coils = Coils(scaled_curves, [1.0e5], currents_scale=scale * 1.0e5)
+        return jnp.sum(BiotSavart(coils).B(point) ** 2)
+
+    args = jnp.array([0.0, 0.1])
+    h = 1e-5
+    expected = [(loss(arg + h) - loss(arg - h)) / (2 * h) for arg in args]
+    trace_count = 0
+    gradient = jax.jit(jax.grad(loss))
+    for arg, derivative in zip(args, expected):
+        np.testing.assert_allclose(gradient(arg), derivative, rtol=1e-7)
+    assert trace_count == 1

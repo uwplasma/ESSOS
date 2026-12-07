@@ -1,8 +1,8 @@
 """Measure strong and weak scaling of tracing and of the coil objective, and draw the README figure.
 
-    python docs/scaling.py trace 4096      # one point: trace 4096 guiding centres, append it to docs/scaling.jsonl
-    python docs/scaling.py coil 16384      # one point: value and gradient of the coil objective on 16384 points
-    python docs/scaling.py                 # draw docs/readme_scaling.png from docs/scaling.jsonl
+    SCALING_WORKLOAD=trace SCALING_SIZE=4096 python docs/scaling.py   # one point: trace 4096 guiding centres, append it to docs/scaling.jsonl
+    SCALING_WORKLOAD=coil SCALING_SIZE=16384 python docs/scaling.py   # one point: value and gradient of the coil objective on 16384 points
+    python docs/scaling.py                                            # draw docs/readme_scaling.png from docs/scaling.jsonl
     pngquant --quality=80-95 --force --output docs/readme_scaling.png docs/readme_scaling.png   # 60 kB -> 18 kB
 
 Each point runs in its own process on the devices it sees (CUDA_VISIBLE_DEVICES, ESSOS_CPU_DEVICES). Under Slurm
@@ -25,6 +25,8 @@ from time import perf_counter
 HERE = Path(__file__).resolve().parent
 RECORDS = HERE / "scaling.jsonl"
 INPUTS = HERE.parent / "examples" / "input_files"
+WORKLOAD = os.environ.get("SCALING_WORKLOAD")  # "trace" or "coil" measures one point; None draws the figure
+SIZE = int(os.environ.get("SCALING_SIZE", "0"))  # guiding centres, or surface points of the coil objective
 
 
 def _peak_mib(jax):
@@ -82,7 +84,7 @@ def measure(workload, size):
     record = dict(workload=workload, size=size, devices=len(devices), tasks=tasks, task=task,
                   run=os.environ.get("SLURM_JOB_ID", "local") + "." + os.environ.get("SLURM_STEP_ID", "0"),
                   first_s=round(first, 3), time_s=round(min(times), 4), peak_mib=round(_peak_mib(jax)), machine=machine,
-                  commit=commit, jax=jax.__version__, command=f"python docs/scaling.py {workload} {size}")
+                  commit=commit, jax=jax.__version__, command=f"SCALING_WORKLOAD={workload} SCALING_SIZE={size} python docs/scaling.py")
     with open(RECORDS, "a") as f:
         f.write(json.dumps(record) + "\n")
     print(record)
@@ -140,5 +142,7 @@ def plot():
     fig.savefig(HERE / "readme_scaling.png", dpi=90)
 
 
-if __name__ == "__main__":
-    measure(sys.argv[1], int(sys.argv[2])) if len(sys.argv) > 2 else plot()
+if WORKLOAD:
+    measure(WORKLOAD, SIZE)
+else:
+    plot()

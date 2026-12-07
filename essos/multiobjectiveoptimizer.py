@@ -367,7 +367,7 @@ class MultiObjectiveOptimizer:
                 fig.add_trace(go.Parcoords(**{k: v for k, v in trj.items() if k != "type"}))
 
             fig.update_layout(
-                title_text=f"Parallel Coordinates — {name}" + (" (objective log10)" if logy else ""),
+                title_text=f"Parallel Coordinates for {name}" + (" (objective log10)" if logy else ""),
                 showlegend=False
             )
 

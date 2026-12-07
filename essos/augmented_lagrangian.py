@@ -105,9 +105,8 @@ class CompositeConstraint:
 class SelectiveConstraint:
     """Wraps a constraint with selective named dependencies, similar to custom_loss.
     
-    This allows constraints to only depend on a subset of the available degrees of freedom
-    by name, enabling combination of constraints with different argument requirements.
-    No need to specify indices - just the dependency names!
+    Each constraint names the degrees of freedom it needs. Constraints with
+    different argument lists can share the same optimization.
     
     Why filtering is necessary:
 

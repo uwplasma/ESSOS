@@ -828,6 +828,10 @@ class _EventSteps(PIDController):
             # rounding of t0: such a step is rejected and retried with the same dt until max_steps. Keep it, as 0.7.1 does.
             stuck = ~keep & (t1 - t0 <= self.dtmin + 8 * jnp.finfo(jnp.result_type(t1)).eps * jnp.abs(t1))
             keep, next_t0, next_t1 = keep | stuck, jnp.where(stuck, t1, next_t0), jnp.where(stuck, t1 + (next_t1 - next_t0), next_t1)
+        # An orbit that closes on a singularity of the field (a coil filament) shrinks its step until time cannot resolve
+        # it: stop it there, as a failure, instead of at max_steps. A zero or NaN step is also a stall.
+        stalled = ~(next_t1 - next_t0 > 8 * jnp.finfo(jnp.result_type(t1)).eps * jnp.abs(next_t0))
+        result = diffrax.RESULTS.where(stalled, diffrax.RESULTS.dt_min_reached, result)
         for g in self.events:
             a, b = lax.stop_gradient(g(y0)), lax.stop_gradient(g(y1))
             coarse = (a * b > 0) & (jnp.minimum(jnp.abs(a), jnp.abs(b)) > self.floor) & (jnp.abs(b - a) > 0.5 * jnp.minimum(jnp.abs(a), jnp.abs(b)))
@@ -1182,6 +1186,8 @@ class Tracing():
         # silently discarded.
         self.rejected_steps = 100 if rejected_steps is None else rejected_steps
 
+        if model and model.startswith("FullOrbit") and getattr(self.field, "coordinates", None) == "near-axis":
+            raise ValueError("Full orbits require a field defined at Cartesian points")
         self.model = model
         self.initial_conditions = initial_conditions
         self.times_to_trace = times_to_trace
@@ -1233,7 +1239,7 @@ class Tracing():
             raise ValueError("particle_batch_size must be a positive integer or None")
         self.particle_batch_size = None if particle_batch_size is None else int(particle_batch_size)
         # Diffrax's meter is an unordered callback, which the vmapped while loop of
-        # the VMEC segment path rejects; that path reports progress by batches only.
+        # the VMEC segment path rejects. The VMEC segment and Boris paths report batch progress.
         self.progress_meter = (TqdmProgressMeter() if self.progress and self.particle_batch_size is None
                                and not self._vmec_default else NoProgressMeter())
         # Diffrax solver to use for the adaptive integrators. If left as None,
@@ -1513,6 +1519,12 @@ class Tracing():
             place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)), PartitionSpec("dev"))
         else:
             place = self.devices[0]
+        report = self.progress and not traced
+        if report:
+            device = self.devices[0]
+            print(f"Tracing {n} particles with {self.model} on {count} {device.device_kind} device(s), "
+                  f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
+                  flush=True)
         solve = _batch_solver(self, place)
 
         def run(y0, keys):
@@ -1521,6 +1533,9 @@ class Tracing():
 
         if batch == n:
             result = run(y0, keys)
+            if report:
+                jax.block_until_ready(result)
+                print(f"{self.model}: traced {n}/{n} particles.", flush=True)
             # Sharded results meet the field's leaves afterwards; leaves committed to one device (a VMEX solve's)
             # cannot be combined with them, so gather on the first device, as for a single device.
             return tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result) if count > 1 else result
@@ -1529,12 +1544,14 @@ class Tracing():
         # on the host, so the result combines with arrays on any device.
         from tqdm.auto import tqdm
         results = []
-        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not self.progress) as bar:
+        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report) as bar:
             for start in range(0, n, batch):
                 index = np.minimum(np.arange(start, start + batch), n - 1)
                 done = min(batch, n - start)
                 result = run(y0[index], None if keys is None else keys[index])
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
+                if report and start == 0:
+                    print(f"{self.model}: first batch finished ({done}/{n} particles).", flush=True)
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
