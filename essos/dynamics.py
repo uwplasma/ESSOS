@@ -964,6 +964,8 @@ class Tracing():
         # silently discarded.
         self.rejected_steps = 100 if rejected_steps is None else rejected_steps
 
+        if model and model.startswith("FullOrbit") and getattr(self.field, "coordinates", None) == "near-axis":
+            raise ValueError("Full orbits require a field defined at Cartesian points")
         self.model = model
         self.initial_conditions = initial_conditions
         self.times_to_trace = times_to_trace
