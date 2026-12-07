@@ -4,7 +4,7 @@ import pytest
 import numpy as np
 from pathlib import Path
 from essos.coils import Coils, Curves
-from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS
+from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS, _biot_savart
 import jax
 import jax.numpy as jnp
 from jax import random, vmap
@@ -19,6 +19,40 @@ class MockCoils:
         self.gamma_dash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.gamma_dashdash = random.uniform(random.PRNGKey(0), (3, 3, 3))
         self.dofs_curves = random.uniform(random.PRNGKey(0), (3, 3, 3))
+
+def test_biot_savart_coil_chunks_match_direct_sum():
+    coils = MockCoils()  # 3 coils: chunks of 2 pad, 3 fit in one step, 8 shrink to 3, None is the backend default
+    point = jnp.array([0.3, -0.2, 0.5])
+    dif = point - coils.gamma
+    direct = 1e-7 * jnp.mean(jnp.einsum("i,iqk->qk", coils.currents, jnp.cross(coils.gamma_dash, dif)
+                                        / jnp.linalg.norm(dif, axis=-1, keepdims=True)**3), axis=0)
+    for chunk in (2, 3, 8, None):
+        assert jnp.allclose(_biot_savart(point, coils.gamma, coils.gamma_dash, coils.currents, chunk), direct, rtol=1e-12)
+
+def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
+    # Reverse mode runs through the checkpointed scan: chunks of 2 pad the last step, chunk 3 is a single step.
+    coils = MockCoils()
+    point = jnp.array([0.3, -0.2, 0.5])
+    def loss(gamma, gamma_dash, currents, chunk):
+        return jnp.sum(_biot_savart(point, gamma, gamma_dash, currents, chunk)**2)
+    args = (coils.gamma, coils.gamma_dash, coils.currents)
+    reference = jax.grad(loss, argnums=(0, 1, 2))(*args, 3)
+    for chunk in (1, 2):
+        for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
+            assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
+
+def test_biot_savart_coil_chunks_run_inside_shard_map():
+    # A user's shard_map over points: the chunk sum varies over the mesh axis, so the scan carry must too.
+    try:
+        from jax import shard_map
+    except ImportError:  # JAX < 0.7
+        from jax.experimental.shard_map import shard_map
+    from jax.sharding import Mesh, PartitionSpec as P
+    coils, mesh = MockCoils(), Mesh(np.asarray(jax.devices()), ("d",))
+    points = random.uniform(random.PRNGKey(1), (2 * len(jax.devices()), 3)) + 2.0
+    field = jax.vmap(lambda p: _biot_savart(p, coils.gamma, coils.gamma_dash, coils.currents, 2))
+    sharded = shard_map(field, mesh=mesh, in_specs=P("d"), out_specs=P("d"))
+    np.testing.assert_allclose(jax.jit(sharded)(points), field(points), rtol=1e-13)
 
 def test_biot_savart_initialization():
     coils = MockCoils()
@@ -99,6 +133,40 @@ def test_vmec_from_arrays_matches_wout_file():
     assert jnp.array_equal(vmap(rebuilt.AbsB)(points), vmap(vmec.AbsB)(points))
     assert jnp.array_equal(rebuilt.surface.gamma, vmec.surface.gamma)
 
+def test_vmec_guiding_center_quantities_are_fused_and_need_no_spline_solve():
+    vmec = Vmec(WOUT_FILE, ntheta=8, nphi=8)
+    for point in jnp.array([[1e-4, 0.4, 0.5], [0.7, 1.2, 0.2], [1.1, 3.0, 1.1]]):
+        separate = (vmec.B_covariant(point), vmec.B_contravariant(point), vmec.AbsB(point), vmec.dAbsB_by_dX(point),
+                    vmec.curl_b(point), vmec.kappa(point), vmec.sqrtg(point))
+        for fused, single in zip(vmec.gc_quantities(point), separate):
+            np.testing.assert_allclose(fused, single, rtol=1e-13, atol=1e-13 * float(jnp.max(jnp.abs(single))))
+    # The spline nodes are pytree leaves: traced tables are solved once per field, not in every evaluation.
+    assert "tridiagonal_solve" not in str(jax.make_jaxpr(lambda field: field.gc_quantities(point))(vmec))
+
+def test_vmec_static_key_compares_numpy_jax_and_list_mode_numbers_by_value():
+    from essos.fields import _VmecStatic
+    mode = [0, 1, 1]
+    keys = [_VmecStatic((("nfp", 2), ("xm", kind(mode))), ()) for kind in (np.asarray, jnp.asarray, list, tuple)]
+    assert all(key == keys[0] and hash(key) == hash(keys[0]) for key in keys)
+    assert keys[0] != _VmecStatic((("nfp", 2), ("xm", np.asarray([0, 1, 2]))), ())
+    assert keys[0] != _VmecStatic((("nfp", 2), ("xm", np.asarray([[0, 1, 1]]))), ())
+    assert _VmecStatic((("nfp", np.int64(2)),), ()) == _VmecStatic((("nfp", 2),), ())
+
+
+def test_vmec_with_numpy_mode_numbers_traces_twice_through_the_same_jit():
+    vmec = Vmec(WOUT_FILE, ntheta=8, nphi=8)
+
+    def build(scale):
+        arrays = {name: getattr(vmec, name) for name in VMEC_WOUT_ARRAYS}
+        arrays.update({name: np.asarray(arrays[name]) for name in ("xm", "xn", "xm_nyq", "xn_nyq")},
+                      bsupumnc=vmec.bsupumnc * scale, bsupvmnc=vmec.bsupvmnc * scale)  # |B| = sqrt(g_ij B^i B^j) is linear in B^contra
+        return Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, ntheta=8, nphi=8, **arrays)
+
+    absb = jax.jit(lambda field: field.AbsB(jnp.array([0.5, 0.3, 0.2])))
+    first, second = absb(build(1.0)), absb(build(1.1))
+    np.testing.assert_allclose(second, 1.1 * first, rtol=1e-10)
+
+
 def test_vmec_from_an_in_memory_wout_matches_the_file():
     from types import SimpleNamespace
     vmec = Vmec(WOUT_FILE)
@@ -119,7 +187,8 @@ def test_vmec_from_arrays_is_differentiable_in_the_coefficients():
 
     def AbsB_of_scale(scale):
         traced.append(scale)
-        return Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, **{**arrays, 'bmnc': arrays['bmnc']*scale}).AbsB(point)
+        return Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, **{**arrays, 'bsupumnc': arrays['bsupumnc']*scale,
+                                                            'bsupvmnc': arrays['bsupvmnc']*scale}).AbsB(point)
 
     evaluate = jax.jit(jax.value_and_grad(AbsB_of_scale))
     for scale in (1.0, 1.1):
@@ -127,10 +196,6 @@ def test_vmec_from_arrays_is_differentiable_in_the_coefficients():
         assert jnp.isclose(value, scale * vmec.AbsB(point))
         assert jnp.isclose(gradient, vmec.AbsB(point))
     assert len(traced) == 1
-
-if __name__ == "__main__":
-    pytest.main()
-
 
 def test_combined_field_sums_correctly():
     from essos.coils import Coils, CreateEquallySpacedCurves
@@ -150,6 +215,109 @@ def test_combined_field_requires_at_least_one_field():
 
     with pytest.raises(ValueError):
         CombinedField()
+
+
+def _two_vmec_parts():
+    """A wout and a copy with every Nyquist mode of its B tables reweighted: the sum is proportional to neither.
+
+    The copy is an algebraic test object, not an equilibrium (its B_i, B^i and |B| no longer obey B_i = g_ij B^j).
+    """
+    vmec = Vmec(WOUT_FILE)
+    arrays = {name: getattr(vmec, name) for name in VMEC_WOUT_ARRAYS}
+    weight = 1 + 0.5 * np.cos(np.asarray(vmec.xm_nyq) + 0.3 * np.asarray(vmec.xn_nyq))
+    for name in ("bsubsmns", "bsubumnc", "bsubvmnc", "bsupumnc", "bsupvmnc", "bmnc"):
+        arrays[name] = arrays[name] * weight
+    return vmec, Vmec.from_arrays(nfp=vmec.nfp, ns=vmec.ns, **arrays)
+
+
+COMBINED_POINTS = jnp.array([[0.5, 0.3, 0.2], [0.2, 1.0, 0.4], [0.8, 2.5, 1.1]])
+
+
+def test_combined_field_covariant_components_are_the_sum_of_its_parts():
+    """B_i is linear in the field, so B_i of a sum in one coordinate system is the sum over its parts."""
+    from essos.fields import CombinedField
+
+    parts = _two_vmec_parts()
+    combined = CombinedField(*parts)
+    for x in COMBINED_POINTS:
+        for name in ("B_covariant", "B_contravariant", "B"):
+            expected = sum(getattr(f, name)(x) for f in parts)
+            np.testing.assert_allclose(getattr(combined, name)(x), expected, rtol=1e-13, atol=1e-13 * jnp.linalg.norm(expected))
+
+
+def test_combined_field_curvature_is_that_of_the_sum_of_its_parts():
+    """kappa_i = b^j (d_j b_i - d_i b_j) with b_i = B_i/|B|, b^j = B^j/|B| (b . grad b = -b x curl b for b^2 = 1).
+
+    The reference sums the parts' B_i, B^i and Cartesian B (|B| = |sum B|, the norm CombinedField uses) and
+    differentiates by forward mode; it calls neither CombinedField nor curl b. Both sides are one expression
+    in a different order over sums of Nyquist modes in double precision: 1e-12 relative is rounding. The
+    approach follows pull request 129.
+    """
+    from essos.fields import CombinedField
+
+    parts = _two_vmec_parts()
+    combined = CombinedField(*parts)
+
+    def b(x, components):
+        B = (sum(f.B_covariant(x) for f in parts), sum(f.B_contravariant(x) for f in parts))[components]
+        return B / jnp.linalg.norm(sum(f.B(x) for f in parts))
+
+    def reference(x):
+        db_cov = jax.jacfwd(b)(x, 0)  # [i, j] = d_j b_i
+        return (db_cov - db_cov.T) @ b(x, 1)
+
+    compiled = jax.jit(lambda field, x: field.kappa(x))
+    for x in COMBINED_POINTS:
+        kappa = reference(x)
+        np.testing.assert_allclose(combined.kappa(x), kappa, rtol=1e-12, atol=1e-12 * jnp.linalg.norm(kappa))
+        np.testing.assert_allclose(compiled(combined, x), kappa, rtol=1e-12, atol=1e-12 * jnp.linalg.norm(kappa))
+
+
+def test_combined_field_covariant_gradient_is_the_sum_of_its_parts():
+    """d/d(bsubumnc of the first part) of a functional of B_i of the sum equals that through the first part alone."""
+    from essos.fields import CombinedField
+
+    parts = _two_vmec_parts()
+    x = COMBINED_POINTS[0]
+    other = parts[1].B_covariant(x)
+
+    def through_sum(first):
+        return jnp.sum(CombinedField(first, parts[1]).B_covariant(x) ** 2)
+
+    def by_hand(first):
+        return jnp.sum((first.B_covariant(x) + other) ** 2)
+
+    got, expected = jax.grad(through_sum)(parts[0]).bsubumnc, jax.grad(by_hand)(parts[0]).bsubumnc
+    np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12 * np.abs(expected).max())
+
+
+def test_combined_vmec_field_runs_through_the_guiding_centre_quantities():
+    """The tracers call dynamics._gc_quantities; a Vmec-only combination must go through it.
+
+    Tolerance: CombinedField keeps |B| = |sum B| (Cartesian), Vmec uses its bmnc table; on this wout the two
+    differ so that the curvature differs by up to 2.5e-3 relative (median 2.2e-4) on a 9x12x6 grid. 1e-2 bounds that spectral
+    difference, far below the O(1) error of a Cartesian B_i.
+    """
+    from essos.dynamics import _gc_quantities
+    from essos.fields import CombinedField
+
+    vmec = Vmec(WOUT_FILE)
+    for x in COMBINED_POINTS:
+        kappa = _gc_quantities(CombinedField(vmec), x)[5]
+        np.testing.assert_allclose(kappa, vmec.kappa(x), rtol=1e-2, atol=1e-2 * jnp.linalg.norm(vmec.kappa(x)))
+
+
+def test_combined_field_refuses_fields_in_different_coordinates():
+    """Coils live in Cartesian x, y, z and VMEC in (s, theta, phi): a sum of their components means nothing."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import CombinedField
+
+    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.3, n_segments=20, nfp=2, stellsym=True)
+    coils = BiotSavart(Coils(curves=curves, currents=[1e5] * 2))
+    with pytest.raises(ValueError, match="coordinates"):
+        CombinedField(coils, Vmec(WOUT_FILE))
+    with pytest.raises(ValueError, match="coordinates"):
+        CombinedField(CombinedField(Vmec(WOUT_FILE)), coils)
 
 
 
@@ -180,6 +348,42 @@ def test_vmec_fourier_modes_are_regular_on_the_axis():
     # tending to a constant (linear interpolation) or growing as 1/sqrt(s) (inconsistent B_s).
     current = [jnp.abs(on_circle(lambda p: vmec.sqrtg(p) * vmec.curl_B(p)[2], s)).max() for s in (1e-8, 1e-4)]
     assert current[0] < 0.5 * current[1]
+
+
+WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
+WOUT_QH_BETA = str(Path(WOUT_QA).parent / "wout_QH_simple_finite_scaled.nc")
+
+
+@pytest.mark.parametrize("wout, bmnc_bound", [(WOUT_QA, 1e-4), (WOUT_ARIES, 2.5e-4), (WOUT_QH_BETA, 1e-3)])
+def test_vmec_abs_b_and_b_covariant_come_from_the_metric_and_b_contravariant(wout, bmnc_bound):
+    """The guiding-centre equations conserve W = m v_par^2/2 + mu |B| (mu fixed) only if |B|^2 = B_cov.B^contra.
+    VMEC2000 low-pass filters B_u, B_v to the geometry spectrum before writing the wout (jxbforce.f), so bmnc, bsub and
+    bsup disagree by up to 1.3e-3 at the edge. B_cov is therefore g_ij B^j, with g_ij = e_i.e_j from the R, Z series,
+    and |B| = sqrt(B_cov.B^contra): an identity to rounding, B_i = e_i.B with e_i the columns of d(xyz)/d(s, theta,
+    phi). |B| then differs from bmnc by VMEC's own discretization, which depends on the equilibrium: on a 24 x 24 angle
+    grid at s = 1, at most 4.4e-5 (QA), 2.1e-4 (ARIES-CS) and 7.4e-4 (QH, 5% beta); 2.2e-5, 4.5e-5 and 5.0e-4 here."""
+    vmec = Vmec(wout, ntheta=8, nphi=8)
+    k1, k2, k3 = random.split(random.key(0), 3)
+    points = jnp.stack([jnp.r_[1e-4, 1.0, random.uniform(k1, (62,))], random.uniform(k2, (64,), maxval=2 * jnp.pi),
+                        random.uniform(k3, (64,), maxval=2 * jnp.pi)], axis=1)
+    B_contra, B_cov, AbsB = vmap(vmec.B_contravariant)(points), vmap(vmec.B_covariant)(points), vmap(vmec.AbsB)(points)
+    assert jnp.abs(1 - jnp.sum(B_cov * B_contra, axis=1) / AbsB**2).max() < 1e-13
+    e_dot_B = jnp.einsum('nki,nk->ni', vmap(jax.jacfwd(vmec.to_xyz))(points), vmap(vmec.B)(points))
+    np.testing.assert_allclose(B_cov, e_dot_B, rtol=0, atol=1e-12 * jnp.abs(B_cov).max())
+    bmnc = vmap(lambda p: vmec._nyquist_series(p)['bmnc'][0])(points)
+    assert jnp.abs(AbsB / bmnc - 1).max() < bmnc_bound
+
+
+@pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
+def test_vmec_curvature_is_that_of_the_traced_field(wout):
+    """kappa_i = e_i.(b.grad b) with b = B/|B| from the Cartesian Vmec.B (differential geometry, by automatic
+    differentiation). With B_cov from the filtered bsub tables kappa differed from it by up to 8% at s = 0.9."""
+    vmec = Vmec(wout, ntheta=8, nphi=8)
+    b = lambda p: vmec.B(p) / jnp.linalg.norm(vmec.B(p))  # noqa: E731
+    for point in (jnp.array([0.1, 0.3, 0.2]), jnp.array([0.5, 2.0, 1.0]), jnp.array([0.9, 4.0, 0.4])):
+        b_dot_grad_b = jax.jacfwd(b)(point) @ (vmec.B_contravariant(point) / vmec.AbsB(point))
+        expected = jax.jacfwd(vmec.to_xyz)(point).T @ b_dot_grad_b
+        np.testing.assert_allclose(vmec.kappa(point), expected, rtol=1e-10, atol=1e-10 * jnp.abs(expected).max())
 
 
 def test_vmec_radial_interpolation_keeps_grid_values_and_m0_modes():
@@ -222,7 +426,21 @@ def test_vmec_analytic_derivatives_match_automatic_differentiation():
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     for point in (jnp.array([0.3, 0.4, 0.5]), jnp.array([1e-3, 2.0, 1.0]), jnp.array([0.97, 5.0, 3.0])):
         assert jnp.allclose(vmec.dAbsB_by_dX(point), jax.grad(vmec.AbsB)(point), rtol=1e-12, atol=1e-12)
-        assert jnp.allclose(vmec.grad_B_covariant(point), jax.jacfwd(vmec.B_covariant)(point), rtol=1e-12, atol=1e-12)
+        expected = jax.jacfwd(vmec.B_covariant)(point)  # rounding, relative to the largest entry
+        np.testing.assert_allclose(vmec.grad_B_covariant(point), expected, rtol=0, atol=1e-11 * jnp.abs(expected).max())
+
+
+@pytest.mark.parametrize("make", [lambda: Vmec(WOUT_QA, ntheta=8, nphi=8),
+                                  lambda: Vmec.from_arrays(**_asymmetric_vmec_arrays(0.37, 2), ntheta=8, nphi=8)],
+                         ids=["QA", "asymmetric-nfp1"])
+def test_vmec_basis_derivatives_match_forward_mode(make):
+    """The analytic derivatives d_k e_i of the Jacobian columns, from the second derivatives of the R, Z series
+    (radially, of their spline), equal forward-mode differentiation of the first-derivative series to rounding."""
+    vmec = make()
+    for point in (jnp.array([1e-4, 2.3, 7.1]), jnp.array([0.5, -1.0, 0.4]), jnp.array([1.0, 5.0, -3.0])):
+        d_basis = vmec._basis(point)[1]
+        expected = jax.jacfwd(lambda p: vmec._basis(p)[0])(point)
+        np.testing.assert_allclose(d_basis, expected, rtol=0, atol=1e-14 * jnp.abs(expected).max())
 
 
 def test_vmec_cartesian_field_derivatives_match_the_spectral_field():
@@ -457,6 +675,9 @@ def test_biot_savart_circular_loop_current_and_radius_sensitivities():
         radius_tangent, expected_radius, rtol=2e-11, atol=radius_atol)
 
 
+NYQUIST_TABLES = ('bmnc', 'gmnc', 'bsubsmns', 'bsubumnc', 'bsubvmnc', 'bsupumnc', 'bsupvmnc')  # mode cutoff
+
+
 def _asymmetric_vmec_arrays(phase=0.0, ntor=0):
     """Circular surfaces and a covariant field equal to e_phi + 0.06 e_Z."""
     s = jnp.linspace(0, 1, 5)
@@ -489,7 +710,13 @@ def test_asymmetric_vmec_cartesian_field_and_coordinate_derivatives(ntor):
         np.testing.assert_allclose(shifted.B(point), jax.jacfwd(shifted.to_xyz)(point) @ shifted.B_contravariant(point),
                                    rtol=2e-11, atol=2e-11)
         np.testing.assert_allclose(shifted.dAbsB_by_dX(point), jax.grad(shifted.AbsB)(point), rtol=1e-11, atol=1e-11)
-        np.testing.assert_allclose(shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point), rtol=1e-11, atol=1e-11)
+        grad, jac = shifted.grad_B_covariant(point), jax.jacfwd(shifted.B_covariant)(point)
+        # d_s B_s is zero here and enters neither curl B nor grad |B| (B^s = 0); near the axis both paths return
+        # round-off of terms that grow as s^-3/2 (2e-5 at s = 1e-8). Every other entry keeps 1e-11.
+        exact = np.ones((3, 3), bool)
+        exact[0, 0] = False
+        np.testing.assert_allclose(grad[exact], jac[exact], rtol=1e-11, atol=1e-11)
+        np.testing.assert_allclose(grad[0, 0], jac[0, 0], rtol=0, atol=1e-11 + 1e-16 * float(point[0])**-1.5)
 
 
 def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
@@ -517,12 +744,12 @@ def test_asymmetric_vmec_partner_gradients_and_sine_only_cutoff():
     assert all(getattr(plain, k) is None for k in VMEC_WOUT_PARTNERS.values())
     assert len(jax.tree_util.tree_leaves(plain.surface)) == 2 and plain.surface.dofs.size == 4
     np.testing.assert_allclose(plain.B(point), evaluate(0.0)[:3], atol=2e-14)
-    for name in (*Vmec._NYQUIST, *[VMEC_WOUT_PARTNERS[name] for name in Vmec._NYQUIST]):
+    for name in (*NYQUIST_TABLES, *[VMEC_WOUT_PARTNERS[name] for name in NYQUIST_TABLES]):
         arrays[name] = arrays[name].at[:, 1].set(0.0)
     arrays['bmns'] = arrays['bmns'].at[1:, 1].set(0.75)
     field = Vmec.from_arrays(**arrays, ntheta=4, nphi=4, mode_tolerance=0.1)
     assert len(field.xm_nyq) == 2
-    assert float(field.AbsB(point)) > 5.0
+    assert float(field._nyquist_series(point)['bmnc'][0]) > 5.0
     with pytest.raises(ValueError, match='bmns must match'):
         Vmec.from_arrays(**{**arrays, 'bmns': jnp.zeros((2, 2))})
     with pytest.raises(TypeError, match='Unknown Fourier partner'):
@@ -711,7 +938,7 @@ def test_surface_vmec_export_preserves_multimode_geometry(tmp_path, asymmetric):
 def test_vmec_partner_cutoff_is_phase_invariant():
     from essos.fields import VMEC_WOUT_PARTNERS
     arrays = _asymmetric_vmec_arrays(.37)
-    for name in Vmec._NYQUIST:
+    for name in NYQUIST_TABLES:
         arrays[name] = arrays[name].at[:, 1].set(0.)
         arrays[VMEC_WOUT_PARTNERS[name]] = jnp.zeros_like(arrays[name])
     arrays['bmnc'] = arrays['bmnc'].at[:, 0].set(5.).at[:, 1].set(.005)
@@ -728,6 +955,26 @@ def test_vmec_partner_cutoff_is_phase_invariant():
     np.testing.assert_array_equal(Vmec.from_arrays(**arrays, mode_tolerance=.01).xm_nyq, [0, 1])
     arrays['bmns'] = jnp.zeros_like(arrays['bmns'])
     np.testing.assert_array_equal(Vmec.from_arrays(**arrays, mode_tolerance=.01).xm_nyq, [0])
+
+
+def test_evaluate_maps_single_point_methods_over_point_arrays():
+    from essos.coils import CreateEquallySpacedCurves
+    from essos.fields import CombinedField, evaluate
+
+    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.3, n_segments=20, nfp=2, stellsym=True)
+    coils = BiotSavart(Coils(curves=curves, currents=[1e5] * 2))
+    xyz = random.uniform(random.PRNGKey(1), (2, 4, 3), minval=-0.4, maxval=0.4) + jnp.array([0.8, 0.1, 0.0])
+    looped = jnp.array([[coils.B(p) for p in row] for row in xyz])
+    np.testing.assert_allclose(coils.evaluate(xyz), looped, rtol=1e-12)
+    assert coils.evaluate(xyz, "dB_by_dX").shape == (2, 4, 3, 3)
+    np.testing.assert_allclose(CombinedField(coils, coils).evaluate(xyz[0]), 2 * looped[0], rtol=1e-12)
+
+    vmec = Vmec(WOUT_FILE)  # not a MagneticField subclass: use the function
+    points = jnp.array([[0.3, 0.4, 0.5], [0.7, 1.2, 0.2], [0.9, 3.0, 1.1]])
+    np.testing.assert_allclose(evaluate(vmec, points, "AbsB"), jnp.array([vmec.AbsB(p) for p in points]),
+                               rtol=1e-12)
+    with pytest.raises(ValueError, match="shape"):
+        evaluate(coils, jnp.zeros((4, 2)))
 
 
 def test_half_grid_interpolation_keeps_its_slope_up_to_the_lcfs():
@@ -776,3 +1023,65 @@ def test_combined_field_fused_gc_quantities_match_generic_path():
         assert jnp.allclose(a, b, rtol=1e-9, atol=1e-12)
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(combined.gc_quantities(x), generic))
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(ext.gc_quantities(x), MagneticField.gc_quantities(ext, x)))
+
+
+# Circular loop of radius R and current I (Jackson, Classical Electrodynamics, 3rd ed., sec. 5.5; Smythe 1950, sec. 7.10).
+RADIUS, CURRENT, N = 1.3, 2.5e5, 64
+MU0 = 4e-7 * np.pi
+
+
+def _sampled_circle(n=N):
+    t = jnp.arange(n) / n
+    return jnp.stack([RADIUS * jnp.cos(2 * jnp.pi * t), RADIUS * jnp.sin(2 * jnp.pi * t), 0 * t], 1)[None]
+
+
+def test_discretized_circle_has_the_exact_central_difference_length_curvature_and_axis_field():
+    """Central differences of a circle sampled at N points, step h = 2 pi / N, are exact in closed form:
+    |gamma'| = R N sin(h), |gamma''| = 4 R N^2 sin^2(h/2), so the length is R N sin(h) and the curvature
+    1 / (R cos^2(h/2)). The Biot-Savart sum on the axis then equals the loop field mu0 I R^2 / (2 (R^2+z^2)^(3/2))
+    (Jackson eq. 5.40 limit) times N sin(h) / (2 pi). All three hold to rounding (1e-13 relative)."""
+    from essos.coils import DiscretizedCoils
+    coils = DiscretizedCoils(_sampled_circle(), jnp.array([CURRENT]))
+    h = 2 * np.pi / N
+    np.testing.assert_allclose(coils.length[0], RADIUS * N * np.sin(h), rtol=1e-13)
+    np.testing.assert_allclose(coils.curvature[0], 1 / (RADIUS * np.cos(h / 2) ** 2), rtol=1e-13)
+    field = BiotSavart(coils)
+    for z in (0.0, 0.4):
+        on_axis = MU0 * CURRENT * RADIUS**2 / (2 * (RADIUS**2 + z**2) ** 1.5)
+        np.testing.assert_allclose(field.B(jnp.array([0.0, 0.0, z])), [0.0, 0.0, on_axis * N * np.sin(h) / (2 * np.pi)],
+                                   rtol=1e-13, atol=1e-13 * on_axis)
+
+
+def test_fourier_circle_field_off_the_axis_matches_the_elliptic_integral_form():
+    """B_z and B_rho of a circular loop in closed form (Smythe 1950 section 7.10; they follow from A_phi, Jackson
+    eq. 5.37, by B = curl A) with m = 4 R rho / ((R + rho)^2 + z^2). The coil quadrature is the periodic
+    trapezoidal rule on an analytic integrand, which converges geometrically at a rate set by the distance to the
+    filament (Trefethen and Weideman, SIAM Review 56, 2014, Theorem 3.2); at N = 64 and a distance of at least
+    0.3 R the bound is below 1e-10, the tolerance. The length 2 pi R and curvature 1/R are exact for the Fourier
+    circle."""
+    from scipy.special import ellipe, ellipk
+    coils = _circular_loop(RADIUS, CURRENT, N)
+    np.testing.assert_allclose(coils.length, 2 * np.pi * RADIUS, rtol=1e-13)
+    np.testing.assert_allclose(coils.curvature, 1 / RADIUS, rtol=1e-12)
+    field, phi = BiotSavart(coils), 0.37
+    for rho, z in ((0.5, 0.3), (0.9, -0.2), (2.0, 0.7)):
+        a, d = np.hypot(RADIUS + rho, z), (RADIUS - rho) ** 2 + z**2
+        m = 4 * RADIUS * rho / a**2
+        Bz = MU0 * CURRENT / (2 * np.pi * a) * (ellipk(m) + (RADIUS**2 - rho**2 - z**2) / d * ellipe(m))
+        Brho = MU0 * CURRENT * z / (2 * np.pi * rho * a) * (-ellipk(m) + (RADIUS**2 + rho**2 + z**2) / d * ellipe(m))
+        expected = np.array([Brho * np.cos(phi), Brho * np.sin(phi), Bz])
+        B = field.B(jnp.array([rho * np.cos(phi), rho * np.sin(phi), z]))
+        np.testing.assert_allclose(B, expected, rtol=0, atol=1e-10 * np.abs(expected).max())
+
+
+def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
+    """The discrete Fourier transform of N equally spaced samples of R (cos, sin) is exact: the cos1 dof of x and
+    the sin1 dof of y equal R and every other dof is zero, to rounding (1e-14 R), on both the arclength resampling
+    path (equal chords, so the samples are kept) and the index path."""
+    from essos.coils import fit_dofs_from_coils
+    expected = np.zeros((1, 3, 5))
+    expected[0, 0, 2] = expected[0, 1, 1] = RADIUS
+    for uniform in (False, True):
+        dofs, resampled = fit_dofs_from_coils(_sampled_circle(), 2, N, assume_uniform=uniform)
+        np.testing.assert_allclose(dofs, expected, atol=1e-14 * RADIUS)
+        np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)

@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT coil geometry and Biot-Savart fields for several stellarators, in error and run time."""
 import os
 from time import time
 import jax.numpy as jnp

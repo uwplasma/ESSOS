@@ -1,16 +1,17 @@
+import math
 import jax
 
 # from build.lib.essos import coils
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
+import numpy as np
 from jax import jit, vmap
 from functools import partial
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart,BiotSavart_from_gamma
 from essos.surfaces import BdotN_over_B
-from essos.coils import Curves, Coils
 from essos.constants import mu_0
-from essos.coil_perturbation import perturb_curves, perturb_curves_systematic, perturb_curves_statistic
+from essos.coil_perturbation import perturb_curves_systematic, perturb_curves_statistic
 
 
 
@@ -50,12 +51,39 @@ def loss_r0_near_axis(field_nearaxis, r0_target=1.0):
 
 
 ##############################Particle confinement losses ##############################
+def _guiding_centre(field, particles, states, half_step=0.0):
+    """Guiding centre X = x - b x v / Omega, with Omega = q |B| / m, of full-orbit states (x, v).
+
+    The Boris pusher stores x_n with v_{n-1/2}, which differ in phase by half a step: ``half_step`` = dt / 2 moves x back
+    to x_{n-1/2}, where it is synchronous with v to second order (without it the guiding centre is off by
+    rho Omega dt / 2, 7 mm at 20 steps per gyration, in a direction that turns with the gyrophase).
+    """
+    def one(state):
+        x = state[:3] - half_step * state[3:]
+        B = field.B_contravariant(x)
+        return x - jnp.cross(B, state[3:]) * particles.mass / (particles.charge * jnp.dot(B, B))
+    return vmap(vmap(one))(states)
+
 def _orbit(field, particles, timestep=1.e-8, maxtime=1e-5, num_steps=300, trace_tolerance=1e-5,
            model='GuidingCenterAdaptative', boundary=None):
-    """Trace and return xyz, the cylindrical radius and the offsets (R, Z) from the axis."""
-    xyz = Tracing(field=field, model=model, particles=particles, maxtime=maxtime, timestep=timestep,
-                  times_to_trace=num_steps, atol=trace_tolerance, rtol=trace_tolerance,
-                  boundary=boundary).trajectories[:, :, :3]
+    """Trace and return xyz, the cylindrical radius and the offsets (R, Z) from the axis.
+
+    A full-orbit model returns the guiding centres of its states: the gyration of the particle, a gyroradius
+    (4.7 cm for 3.5 MeV alphas in 5.7 T) that depends on the gyrophase and the step, is not a drift.
+    """
+    states = Tracing(field=field, model=model, particles=particles, maxtime=maxtime, timestep=timestep,
+                     times_to_trace=num_steps, atol=trace_tolerance, rtol=trace_tolerance,
+                     boundary=boundary).trajectories
+    xyz = states[:, :, :3]
+    if model.startswith('FullOrbit'):
+        half_step = 0.0
+        if model == 'FullOrbit_Boris':  # Tracing shortens the step so that a whole number of steps fits between saves
+            half_step = maxtime / (num_steps - 1) / max(1, math.ceil(maxtime / ((num_steps - 1) * timestep) - 1e-9)) / 2
+        xyz = _guiding_centre(field, particles, states, half_step)
+        # The Boris pusher reads the launch velocity as v_{-1/2}, which moves the guiding centre of the orbit off the
+        # launch point by rho Omega dt / 2 (7 mm at 20 steps per gyration), in a gyrophase-dependent direction: that
+        # offset is not a drift, and a distance to the axis would count it. The drift is the displacement from the start.
+        xyz = xyz - xyz[:, :1] + particles.initial_xyz[:, None]
     fac_xy = jnp.sqrt(jnp.square(xyz[:, :, 0]) + jnp.square(xyz[:, :, 1]))
     return xyz, fac_xy, fac_xy - field.r_axis + 1.e-12, xyz[:, :, 2] - field.z_axis + 1.e-12
 
@@ -77,7 +105,9 @@ def loss_particle_alpha_drift(field, particles, **trace):
     _, _, dR, dZ = _orbit(field, particles, **trace)
     return jnp.sum(jnp.square(_mean_step(jnp.arctan2(dZ, dR))))
 
-def loss_particle_gammac(field, particles, **trace):
+def loss_particle_drift_angle(field, particles, **trace):
+    """Largest angle, in units of pi/2, between a guiding centre's mean drift in the (R, Z) plane about the
+    axis and the poloidal direction: 0 for a closed poloidal orbit, 1 for a purely radial drift."""
     _, _, dR, dZ = _orbit(field, particles, **trace)
     return jnp.max(2. / jnp.pi * jnp.absolute(jnp.arctan2(_mean_step(_r_cross(dR, dZ)), _mean_step(jnp.arctan2(dZ, dR)))))
 
@@ -93,6 +123,24 @@ def loss_particle_Br(field, particles, **trace):
            + B[:, :, 1] * (dR * xyz[:, :, 1] / (r_cross * fac_xy + 1.e-12)) + B[:, :, 2] * (dZ / (r_cross + 1.e-12)))
     return jnp.sum(jnp.abs(B_r))
 
+def alpha_loss_objective(loss_times, tmax=0.1, tau=0.1, target=0.02, eps=1 / 25000):
+    """Alpha-loss objective of Landreman et al., Nucl. Fusion (2026), arXiv:2606.19523, Eqs. (8)-(9).
+
+    A particle lost at ``t`` (``loss_times``: ``-1`` confined, ``NaN`` failed, both not lost) removes
+    ``exp(-t / tau)`` of its birth energy; ``L(t)`` is the sum over all particles divided by their number.
+    Returns ``-log10(t_M)`` if ``L`` reaches ``target`` at ``t_M <= tmax``, otherwise
+    ``log10(L(tmax) + eps) - log10(tmax) - log10(target + eps)``; the two agree at ``L(tmax) = target``.
+    Differentiable in ``loss_times`` only: loss times read off saved states carry no gradient with respect to
+    the field, so this objective suits derivative-free optimization. A loss at ``t = 0`` gives ``inf``.
+    """
+    t = jnp.asarray(loss_times, dtype=float)
+    t = jnp.sort(jnp.where((t >= 0) & (t <= tmax), t, jnp.inf))
+    L = jnp.cumsum(jnp.where(jnp.isfinite(t), jnp.exp(-t / tau), 0.0)) / t.size
+    t_M = t[jnp.argmax(L >= target)]
+    return jnp.where(L[-1] >= target, -jnp.log10(jnp.where(L[-1] >= target, t_M, 1.0)),
+                     jnp.log10(L[-1] + eps) - jnp.log10(tmax) - jnp.log10(target + eps))
+
+
 def loss_particle_iota(field, particles, target_iota=0.41, **trace):
     xyz, fac_xy, dR, dZ = _orbit(field, particles, **trace)
     den = jnp.square(dR) + jnp.square(dZ) + 1.e-12
@@ -107,7 +155,7 @@ def loss_particle_iota(field, particles, target_iota=0.41, **trace):
 @partial(jit, static_argnames=['npoints'])
 def normB_axis(field, npoints=15):
     R_axis=field.r_axis
-    phi_array = jnp.linspace(0, 2 * jnp.pi, npoints)
+    phi_array = jnp.linspace(0, 2 * jnp.pi, npoints, endpoint=False)
     B_axis = vmap(lambda phi: field.AbsB(jnp.array([R_axis * jnp.cos(phi), R_axis * jnp.sin(phi), 0])))(phi_array)
     return B_axis
 
@@ -171,12 +219,31 @@ def constraint_bdotn_stochastic(field, surface, sampler, keys, target_tol=1.0e-6
 
 @partial(jit, static_argnames=['max_coil_length'])
 def loss_coil_length(coils, max_coil_length=0):
-    return jnp.square(coils.length/max_coil_length - 1)
+    """Two-sided target sum((L/L0 - 1)^2), as in SIMSOPT; L0 <= 0 disables it."""
+    if max_coil_length <= 0:
+        return jnp.zeros(())
+    return jnp.sum(jnp.square(coils.length/max_coil_length - 1))
 
 @partial(jit, static_argnames=['max_coil_curvature'])
 def loss_coil_curvature(coils, max_coil_curvature=0):
     pointwise_curvature_loss = jnp.square(jnp.maximum(coils.curvature-max_coil_curvature, 0))
-    return jnp.mean(pointwise_curvature_loss*jnp.linalg.norm(coils.gamma_dash, axis=-1), axis=1)
+    return jnp.sum(jnp.mean(pointwise_curvature_loss*jnp.linalg.norm(coils.gamma_dash, axis=-1), axis=1))
+
+def _n_base(coils):
+    """Number of base coils: the others are their images under the nfp rotations and the stellarator flip."""
+    return max(1, len(coils.gamma) // (getattr(coils, "nfp", 1) * (1 + getattr(coils, "stellsym", False))))
+
+def _symmetry_pairs(coils):
+    """Pairs (i, j != i) with i a base coil, and the factor that turns their sum into the sum over all pairs i < j.
+
+    The coils are the images of the base coils under the nfp rotations and the stellarator flip, which act
+    freely on the coils and preserve distances, so every pair term of a base coil repeats 2 nfp times."""
+    n, n_base = len(coils.gamma), _n_base(coils)
+    if 2 * n_base >= n:  # nfp (1 + stellsym) <= 2: (base, any) would be as many pairs as i < j, or more
+        return jnp.triu_indices(n, k=1), 1.0
+    i, j = np.repeat(np.arange(n_base), n), np.tile(np.arange(n), n_base)
+    keep = i != j
+    return (i[keep], j[keep]), 0.5 * n / n_base
 
 def compute_candidates(coils, min_separation):
     centers = coils.curves.curves[:, :, 0]
@@ -189,6 +256,11 @@ def compute_candidates(coils, min_separation):
     mask = centers_dists <= min_separation + radii[i_vals] + radii[j_vals]
 
     return i_vals[mask], j_vals[mask]
+
+
+def _map_blocks(fn, *blocks):
+    """``fn`` over the leading axis of ``blocks``, 64 at a time and checkpointed, so reverse mode keeps no per-block residuals."""
+    return jax.lax.map(jax.checkpoint(lambda xs: fn(*xs), prevent_cse=False), blocks, batch_size=64)
 
 
 # Blockwise, memory-efficient coil separation loss
@@ -204,8 +276,9 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
     Returns:
         Scalar loss (sum over all coil pairs)
     """
+    weight = 1.0
     if candidates is None:
-        candidates = jnp.triu_indices(len(coils), k=1)
+        candidates, weight = _symmetry_pairs(coils)
 
     def pair_loss(i, j):
         gamma_i = coils.gamma[i]
@@ -235,12 +308,12 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
             )
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
         norm = gamma_i.shape[0] * gamma_j.shape[0]
         return total / norm
 
-    losses = jax.vmap(pair_loss)(*candidates)
-    return jnp.sum(losses)
+    losses = _map_blocks(pair_loss, *candidates)
+    return weight * jnp.sum(losses)
 
 # Blockwise, memory-efficient coil-surface distance loss
 @partial(jit, static_argnames=["min_distance", "block_size"])
@@ -258,7 +331,6 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
         Scalar loss (sum over all relevant coil-surface pairs)
     """
     n_coils = coils.gamma.shape[0]
-    n_points_coil = coils.gamma.shape[1]
     surface_points = surface.gamma.reshape(-1, 3)
     n_points_surface = surface_points.shape[0]
 
@@ -274,7 +346,6 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
         gamma_i = coils.gamma[idx]
         gamma_dash_i = coils.gamma_dash[idx]
         gamma_dash_norm = jnp.linalg.norm(gamma_dash_i, axis=1)
-        n_points = gamma_i.shape[0]
 
         # If block_size is None, use full vmap (no chunking)
         use_block_size = min(n_points_surface, n_points_surface if block_size is None else block_size)
@@ -291,137 +362,161 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
             weighted_penalty = jnp.square(penalty_block) * gamma_dash_norm[:, None] * block_valid[None, :]
             return jnp.sum(weighted_penalty)
 
-        total = jnp.sum(jax.vmap(block_sum)(surface_point_blocks, valid_blocks))
+        total = jnp.sum(_map_blocks(block_sum, surface_point_blocks, valid_blocks))
         norm = gamma_i.shape[0] * n_points_surface
         return total / norm
 
-    losses = jax.vmap(single_coil_loss)(unique_coil_indices)
+    losses = _map_blocks(single_coil_loss, unique_coil_indices)
     return jnp.sum(losses)
 
 
-# Blockwise vmap linking number loss (memory efficient, fully differentiable)
+def _polyline_pairs(kernel, reduce, neutral, gamma, candidates, block_size):
+    """``reduce`` of ``kernel(p0, p1, q0, q1)`` over the segments of the closed polylines through gamma,
+    for each candidate pair (i, j); the segments of j are taken ``block_size`` at a time."""
+    ends = jnp.roll(gamma, -1, axis=1)
+    n = gamma.shape[1]
+    size = n if block_size is None else min(n, block_size)
+    n_blocks = -(-n // size)
+    blocks = lambda x: jnp.pad(x, ((0, n_blocks * size - n), (0, 0))).reshape(n_blocks, size, 3)
+    valid = (jnp.arange(n_blocks * size) < n).reshape(n_blocks, size)
+
+    def pair(i, j):
+        p0, p1 = gamma[i][:, None], ends[i][:, None]
+        block = lambda q0, q1, ok: reduce(jnp.where(ok, kernel(p0, p1, q0, q1), neutral))
+        return reduce(_map_blocks(block, blocks(gamma[j]), blocks(ends[j]), valid))
+
+    return _map_blocks(pair, *candidates)
+
+
+def _dot(a, b):
+    return jnp.sum(a * b, axis=-1)
+
+
+def _segment_distance_squared(p0, p1, q0, q1):
+    """Squared distance between the segments p0-p1 and q0-q1 (Ericson, Real-Time Collision Detection, 5.1.9)."""
+    u, v, w = p1 - p0, q1 - q0, p0 - q0
+    a, b, c, d, e = _dot(u, u), _dot(u, v), _dot(v, v), _dot(u, w), _dot(v, w)
+    a_, c_ = jnp.where(a > 0, a, 1.0), jnp.where(c > 0, c, 1.0)
+    den = a * c - b * b
+    skew = den > 1e-14 * a * c  # else parallel: start from s = 0, or a point q0 = q1: closest s directly
+    s = jnp.where(skew, jnp.clip((b * e - c * d) / jnp.where(skew, den, 1.0), 0, 1), jnp.where(c > 0, 0.0, jnp.clip(-d / a_, 0, 1)))
+    t = (b * s + e) / c_
+    s = jnp.where(t < 0, jnp.clip(-d / a_, 0, 1), jnp.where(t > 1, jnp.clip((b - d) / a_, 0, 1), s))
+    t = jnp.clip(t, 0, 1)
+    return _dot(*(2 * [w + s[..., None] * u - t[..., None] * v]))
+
+
+def _segment_linking(p0, p1, q0, q1):
+    """Gauss integral of segment k of p with segment l of q, for p0 the whole polyline p (axis 0): the solid angle
+    of the difference quadrilateral a, b, c, d over 4 pi (Klenin and Langowski 2000), exact at any separation.
+    Each triangle's half angle is the argument of its Van Oosterom-Strackee (1983) number den + i num; the
+    quadrilateral's is the argument of their product, in (-pi, pi) for two skew segments."""
+    a, b = q0 - p0, q1 - p0  # from vertex k to the ends of segment l; rolled along k, from vertex k + 1
+    na, nb = jnp.linalg.norm(a, axis=-1), jnp.linalg.norm(b, axis=-1)
+    d, c, nd, nc, ba_next = (jnp.roll(x, -1, axis=0) for x in (a, b, na, nb, _dot(a, b)))
+    ac = _dot(a, c)
+    num1, num2 = _dot(a, jnp.cross(b, c)), _dot(a, jnp.cross(c, d))
+    den1 = na * nb * nc + _dot(a, b) * nc + ac * nb + _dot(b, c) * na
+    den2 = na * nc * nd + ac * nd + _dot(a, d) * nc + ba_next * na
+    return jnp.arctan2(num1 * den2 + num2 * den1, den1 * den2 - num1 * num2) / (2 * jnp.pi)
+
+
+@partial(jit, static_argnames=["block_size"])
+def coil_separation(coils, candidates=None, block_size=None):
+    """Minimum distance between two coils, exact between the closed polylines through coils.gamma, so a
+    crossing between quadrature points gives 0. Differentiable almost everywhere."""
+    if candidates is None:
+        candidates, _ = _symmetry_pairs(coils)
+    d2 = jnp.min(_polyline_pairs(_segment_distance_squared, jnp.min, jnp.inf, coils.gamma, candidates, block_size))
+    return jnp.where(d2 > 0, jnp.sqrt(jnp.where(d2 > 0, d2, 1.0)), 0.0)  # gradient 0, not NaN, where coils touch
+
+
+# Sum over coil pairs of |linking number|, exact for the closed polylines through coils.gamma at any separation
+# (the Gauss integral of each segment pair is a solid angle), rounded per pair; topological, so its gradient is zero.
 @partial(jit, static_argnames=["block_size"])
 def loss_linkingnumber(coils, candidates=None, block_size=None):
+    weight = 1.0
     if candidates is None:
-        candidates = jnp.triu_indices(len(coils), k=1)
-    dphi = coils.curves.quadpoints[1] - coils.curves.quadpoints[0]
-
-    def pair_linking(i, j):
-        gamma_i = coils.gamma[i]
-        gamma_dash_i = coils.gamma_dash[i]
-        gamma_j = coils.gamma[j]
-        gamma_dash_j = coils.gamma_dash[j]
-        n_points = gamma_j.shape[0]
-
-        # If block_size is None, use full vmap (no chunking)
-        use_block_size = min(n_points, n_points if block_size is None else block_size)
-        n_blocks = (n_points + use_block_size - 1) // use_block_size
-        padded_points = n_blocks * use_block_size
-        pad_width = padded_points - n_points
-
-        gamma_j_blocks = jnp.pad(gamma_j, ((0, pad_width), (0, 0))).reshape(n_blocks, use_block_size, 3)
-        gamma_dash_j_blocks = jnp.pad(gamma_dash_j, ((0, pad_width), (0, 0))).reshape(n_blocks, use_block_size, 3)
-        valid_blocks = (jnp.arange(padded_points) < n_points).reshape(n_blocks, use_block_size)
-
-        def block_sum(block_gamma_j, block_gamma_dash_j, block_valid):
-            def integrand(r2, dr2):
-                diff = gamma_i - r2
-                cross = jnp.cross(gamma_dash_i, dr2)
-                norm = jnp.linalg.norm(diff, axis=1)
-                return jnp.sum(diff * cross, axis=1) / (norm**3 + 1e-12)
-
-            block_vals = jax.vmap(integrand, in_axes=(0, 0))(block_gamma_j, block_gamma_dash_j)
-            return jnp.sum(block_vals * block_valid[:, None])
-
-        total = jnp.sum(jax.vmap(block_sum)(gamma_j_blocks, gamma_dash_j_blocks, valid_blocks))
-        linking = total * (dphi ** 2) / (4 * jnp.pi)
-        return jnp.abs(linking)
-
-    losses = jax.vmap(pair_linking)(*candidates)
-    return jnp.sum(losses)
+        candidates, weight = _symmetry_pairs(coils)
+    links = _polyline_pairs(_segment_linking, jnp.sum, 0.0, jax.lax.stop_gradient(coils.gamma), candidates, block_size)
+    return weight * jnp.sum(jnp.round(jnp.abs(links)))
 
 
+@partial(jit, static_argnames=["block_size"])
+def coil_force_density(coils, conductor_radius=None, block_size=None):
+    """Lorentz force per unit length I t x B (N/m) on the base coils, shape (base coils, points, 3).
+
+    B is the field of the other coils plus, if ``conductor_radius`` (m) is given, the self field of a circular
+    conductor of that radius, regularized with delta = a^2 / sqrt(e) (Hurwitz, Landreman and Antonsen,
+    arXiv:2310.09313), as in SIMSOPT. Every other coil carries a rotated or flipped copy of a base coil's force."""
+    n_coils, n_base = coils.gamma.shape[0], _n_base(coils)
+    others = jnp.array([[j for j in range(n_coils) if j != i] for i in range(n_base)], dtype=jnp.int32)
+    def one(i):
+        gamma, dash, current = coils.gamma[i], coils.gamma_dash[i], coils.currents[i]
+        o = others[i]
+        mutual = BiotSavart_from_gamma(coils.gamma[o], coils.gamma_dash[o], coils.gamma_dashdash[o], coils.currents[o])
+        n = gamma.shape[0]
+        size = n if block_size is None else min(n, block_size)
+        n_blocks = -(-n // size)
+        blocks = jnp.pad(gamma, ((0, n_blocks * size - n), (0, 0))).reshape(n_blocks, size, 3)
+        B = _map_blocks(jax.vmap(mutual.B), blocks).reshape(-1, 3)[:n]
+        if conductor_radius is not None:
+            B = B + B_regularized_pure(gamma, dash, coils.gamma_dashdash[i], coils.curves.quadpoints, current,
+                                       regularization_circ(conductor_radius))
+        return jnp.cross(current * dash / jnp.linalg.norm(dash, axis=1)[:, None], B)
+
+    return jax.vmap(one)(jnp.arange(n_base))
 
 
-#  Lorentz force loss: accepts Coils object, keyword args, JAX-friendly
 @partial(jit, static_argnames=["p", "threshold", "block_size"])
 def loss_lorentz_force_coils(coils, p=1, threshold=0.5e6, block_size=None, conductor_radius=None):
-    """
-    Loss function penalizing Lorentz force on coils using Landreman-Hurwitz method.
-
-    Matches SIMSOPT's ``LpCurveForce``::
+    """Pointwise force penalty, SIMSOPT's ``LpCurveForce`` summed over all coils (units (N/m)^p)::
 
         J = (1/p) sum_i (1/L_i) int max(|dF_i/dl| - F_0, 0)^p dl_i
 
-    so it is independent of the quadrature resolution. The self-force uses the
-    regularized self field of a circular conductor of radius ``a``
-    (``delta = a**2 / sqrt(e)``; Hurwitz, Landreman & Antonsen,
-    arXiv:2310.09313).
-
-    Args:
-        coils: Coils object (with gamma, gamma_dash, gamma_dashdash, currents, quadpoints)
-        p: Power for penalty (default 1)
-        threshold: Force threshold F_0 in N/m (default 0.5e6)
-        block_size: Block size for memory efficiency. If None, uses full vmap (no chunking)
-        conductor_radius: Radius of the conductor cross-section in meters
-            (required: the self-force depends logarithmically on it).
-    Returns:
-        Scalar loss (sum over all coils)
-    """
+    with the force per unit length of :func:`coil_force_density`; ``threshold`` F_0 is in N/m and
+    ``conductor_radius`` in m (required: the self-force depends logarithmically on it)."""
     if conductor_radius is None:
         raise ValueError("loss_lorentz_force_coils needs conductor_radius (the coil cross-section radius in m)")
-    n_coils = coils.gamma.shape[0]
-    indices = jnp.arange(n_coils)
-    other_indices = jnp.array([
-        [j for j in range(n_coils) if j != i]
-        for i in range(n_coils)
-    ], dtype=jnp.int32)
-
-    def single_coil_loss(idx):
-        gamma_i = coils.gamma[idx]
-        gamma_dash_i = coils.gamma_dash[idx]
-        gamma_dashdash_i = coils.gamma_dashdash[idx]
-        current_i = coils.currents[idx]
-        quadpoints = coils.curves.quadpoints
-        regularization = regularization_circ(conductor_radius)
-        other_idx = other_indices[idx]
-        gamma_others = coils.gamma[other_idx]
-        gamma_dash_others = coils.gamma_dash[other_idx]
-        gamma_dashdash_others = coils.gamma_dashdash[other_idx]
-        currents_others = coils.currents[other_idx]
-        biot_savart = BiotSavart_from_gamma(gamma_others, gamma_dash_others, gamma_dashdash_others, currents_others)
-        n_points = gamma_i.shape[0]
-        use_block_size = min(n_points, n_points if block_size is None else block_size)
-        n_blocks = (n_points + use_block_size - 1) // use_block_size
-        padded_points = n_blocks * use_block_size
-        pad_width = padded_points - n_points
-
-        gamma_i_blocks = jnp.pad(gamma_i, ((0, pad_width), (0, 0))).reshape(n_blocks, use_block_size, 3)
-        valid_blocks = (jnp.arange(padded_points) < n_points).reshape(n_blocks, use_block_size)
-
-        def block_field(block_gamma_i, block_valid):
-            block_B = jax.vmap(biot_savart.B)(block_gamma_i)
-            return block_B * block_valid[:, None]
-
-        block_B_mutual = jax.vmap(block_field)(gamma_i_blocks, valid_blocks).reshape(padded_points, 3)[:n_points]
-        block_gammadash_norm = jnp.linalg.norm(gamma_dash_i, axis=1)
-        block_tangent = gamma_dash_i / block_gammadash_norm[:, None]
-        block_B_self = B_regularized_pure(
-            gamma_i, gamma_dash_i, gamma_dashdash_i,
-            quadpoints, current_i, regularization
-        )
-        block_force = jnp.cross(current_i * block_tangent, block_B_self + block_B_mutual)
-        block_force_norm = jnp.linalg.norm(block_force, axis=1)
-        # Uniform quadrature on [0, 1): int f dl = mean(f |gamma'|), L = mean(|gamma'|).
-        integral = jnp.mean(jnp.maximum(block_force_norm - threshold, 0) ** p * block_gammadash_norm)
-        return integral / jnp.mean(block_gammadash_norm) / p
-
-    penalties = jax.vmap(single_coil_loss)(indices)
-    return jnp.sum(penalties)
+    force = jnp.linalg.norm(coil_force_density(coils, conductor_radius, block_size), axis=-1)
+    dl = jnp.linalg.norm(coils.gamma_dash[:_n_base(coils)], axis=-1)
+    # Uniform quadrature on [0, 1): int f dl = mean(f |gamma'|), L = mean(|gamma'|).
+    penalties = jnp.mean(jnp.maximum(force - threshold, 0) ** p * dl, axis=1) / jnp.mean(dl, axis=1) / p
+    return coils.gamma.shape[0] / _n_base(coils) * jnp.sum(penalties)
 
 
+@partial(jit, static_argnames=["block_size"])
+def coil_net_force_torque(coils, block_size=None):
+    """Net force (N) and net torque about the coil centroid (N m) on each base coil, each of shape (base coils, 3):
+    the integrals of dF/dl and (x - x_c) x dF/dl along the coil (SIMSOPT's ``SquaredMeanForce``/``Torque`` square
+    and sum them). Only the other coils contribute: a coil's self force integrates to zero."""
+    f = coil_force_density(coils, block_size=block_size)
+    gamma, dl = coils.gamma[:f.shape[0]], jnp.linalg.norm(coils.gamma_dash[:f.shape[0]], axis=-1)[..., None]
+    center = jnp.sum(gamma * dl, axis=1, keepdims=True) / jnp.sum(dl, axis=1, keepdims=True)
+    return jnp.mean(f * dl, axis=1), jnp.mean(jnp.cross(gamma - center, f) * dl, axis=1)
 
 
+@jit
+def loss_arclength_variation(coils):
+    """Sum over coils of the variance of ``|gamma'|`` along the coil (m^2), SIMSOPT's ``ArclengthVariation`` with
+    ``nintervals="full"``: zero for a uniform parametrization, which keeps the quadrature points evenly spread."""
+    return jnp.sum(jnp.var(jnp.linalg.norm(coils.gamma_dash, axis=-1), axis=1))
+
+
+@partial(jit, static_argnames=["threshold"])
+def loss_mean_squared_curvature(coils, threshold=0.0):
+    """Sum over coils of max(<kappa^2> - threshold, 0)^2 / 2, with <kappa^2> = int kappa^2 dl / L (1/m^2) the mean
+    squared curvature, as SIMSOPT's ``QuadraticPenalty(MeanSquaredCurvature, threshold, "max")``."""
+    dl = jnp.linalg.norm(coils.gamma_dash, axis=-1)
+    msc = jnp.mean(coils.curvature ** 2 * dl, axis=1) / jnp.mean(dl, axis=1)
+    return 0.5 * jnp.sum(jnp.maximum(msc - threshold, 0) ** 2)
+
+
+def coil_surface_distance(coils, surface):
+    """Minimum distance (m) between the coil quadrature points and the surface points."""
+    points = surface.gamma.reshape(-1, 3)
+    d2 = jax.lax.map(lambda c: jnp.min(jnp.sum((c[:, None] - points[None]) ** 2, axis=-1)), coils.gamma)
+    return jnp.sqrt(jnp.min(d2))
 
 
 def B_regularized_singularity_term(rc_prime, rc_prime_prime, regularization):
@@ -497,3 +592,180 @@ def rectangular_xsection_delta(a, b):
 
 
 #######################  SURFACE GEOMETRY LOSSES ##########################
+
+
+####################### COILS FOR A VMEC BOUNDARY ##########################
+def _wout_axis(vmec, n=16):
+    phi = jnp.linspace(0, 2 * jnp.pi / vmec.nfp, n, endpoint=False)
+    return jnp.stack([0 * phi, 0 * phi, phi], axis=1)  # (s, theta, phi) on the magnetic axis
+
+
+def currents_for_wout(coils, vmec):
+    """``coils`` with their currents scaled so that the toroidal mean of ``|B|`` on the wout axis is the equilibrium's.
+    The normal field on the boundary does not depend on this scale, the forces do (quadratically)."""
+    from essos.coils import Coils
+    axis = _wout_axis(vmec)
+    B_axis = jnp.mean(vmap(vmec.AbsB)(axis))
+    B_coils = jnp.mean(vmap(BiotSavart(coils).AbsB)(vmap(vmec.to_xyz)(axis)))
+    return Coils(curves=coils.curves, currents=coils.dofs_currents_raw * B_axis / B_coils)
+
+
+def coil_summary(coils, vmec, conductor_radius):
+    """Figures of merit of ``coils`` for the boundary of ``vmec``: mean and max ``|B.n|/|B|`` on a 48 x 48 nfp grid of
+    the boundary, the on-axis ``|B|``, and per base coil the length, maximum curvature, current, maximum force per unit
+    length (circular conductor of radius ``conductor_radius``), net force and net torque, then the exact minimum
+    coil-coil distance, the minimum coil-boundary distance and the linking number. SI units throughout."""
+    from essos.surfaces import SurfaceRZFourier
+    boundary = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=48, nphi=48 * vmec.nfp)
+    bn = np.abs(np.asarray(BdotN_over_B(boundary, BiotSavart(coils))))
+    n = len(coils.dofs_currents)  # the first n coils are the base coils
+    force, torque = coil_net_force_torque(coils)
+    return {"mean_abs_B_dot_n_over_B": float(bn.mean()), "max_abs_B_dot_n_over_B": float(bn.max()),
+            "on_axis_B_T": float(jnp.mean(vmap(vmec.AbsB)(_wout_axis(vmec)))),
+            "lengths_m": np.asarray(coils.length)[:n].tolist(),
+            "max_curvatures_per_m": np.max(np.asarray(coils.curvature), axis=1)[:n].tolist(),
+            "currents_A": np.asarray(coils.currents)[:n].tolist(),
+            "max_forces_per_m": np.max(np.linalg.norm(coil_force_density(coils, conductor_radius), axis=-1),
+                                       axis=1).tolist(),
+            "net_forces_N": np.linalg.norm(force, axis=-1).tolist(),
+            "net_torques_N_m": np.linalg.norm(torque, axis=-1).tolist(),
+            "min_coil_coil_distance_m": float(coil_separation(coils)),
+            "min_coil_boundary_distance_m": float(coil_surface_distance(coils, boundary)),
+            "linking_number": int(round(float(loss_linkingnumber(coils))))}
+
+
+def print_coil_summary(summary):
+    """The figures of merit of :func:`coil_summary`, one per line."""
+    s, M = summary, 1e6
+    print(f"|B.n|/|B| on the boundary: mean {s['mean_abs_B_dot_n_over_B']:.2e}, max {s['max_abs_B_dot_n_over_B']:.2e}")
+    print(f"coil lengths: {', '.join(f'{x:.2f}' for x in s['lengths_m'])} m")
+    print(f"max curvature: {max(s['max_curvatures_per_m']):.3f} 1/m")
+    print(f"coil-coil distance (exact): {s['min_coil_coil_distance_m']:.3f} m")
+    print(f"coil-boundary distance: {s['min_coil_boundary_distance_m']:.3f} m")
+    print(f"linking number: {s['linking_number']}")
+    print(f"max force: {max(s['max_forces_per_m']) / M:.3f} MN/m, max net force {max(s['net_forces_N']) / M:.2f} MN, "
+          f"max net torque {max(s['net_torques_N_m']) / M:.2f} MN m, currents up to "
+          f"{max(map(abs, s['currents_A'])) / M:.2f} MA for on-axis |B| {s['on_axis_B_T']:.3g} T")
+
+
+def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=100, major_radius_m=None,
+                            minor_radius_m=None, max_length_m=None, max_curvature_per_m=None,
+                            min_coil_distance_m=None, min_surface_distance_m=None, max_force_per_m=None,
+                            max_net_force_N=None, max_net_torque_N_m=None, conductor_radius_m=None,
+                            length_weight=1.0, curvature_weight=1.0, coil_distance_weight=1.0,
+                            surface_distance_weight=1.0, arclength_weight=0.0, force_weight=0.0,
+                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=200):
+    """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
+
+    ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
+    ``segments`` points start as circles of ``major_radius_m`` and ``minor_radius_m`` and are repeated by the field
+    periods and stellarator symmetry; their currents are those of :func:`currents_for_wout`. Length above
+    ``max_length_m``, curvature above ``max_curvature_per_m``, coil-coil distance below ``min_coil_distance_m``,
+    coil-boundary distance below ``min_surface_distance_m``, the variance of the arclength element ``|gamma'|`` along
+    each coil, the force per unit length above ``max_force_per_m`` (with the self force of a circular conductor of
+    radius ``conductor_radius_m``) and the net force and torque on a coil above ``max_net_force_N`` and
+    ``max_net_torque_N_m`` are penalized, each dimensionless and zero once met and weighted by its
+    ``*_weight`` (0 turns it off); each penalty acts 5% inside its limit, since a quadratic penalty leaves a small
+    violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its
+    gradient. Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2,
+    length 3 pi times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and
+    with the magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
+
+    ``summary`` holds ``inputs`` with every default resolved, ``evaluations`` and ``iterations``, the objective at the
+    start and end (``loss_initial``, ``loss_final``, ``loss_terms_final``), the figures of merit of
+    :func:`coil_summary` and ``history``: the terms at every iteration. Raises RuntimeError if the objective or the
+    dofs become non-finite.
+    """
+    import os
+
+    from scipy.optimize import minimize
+
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import Vmec
+    from essos.losses import custom_loss
+    from essos.surfaces import SurfaceRZFourier
+
+    vmec = Vmec(wout) if isinstance(wout, (str, os.PathLike)) else wout
+    R = float(vmec.rmnc[-1, 0])
+    B_axis = float(jnp.mean(vmap(vmec.AbsB)(_wout_axis(vmec))))
+    minor = R / 2 if minor_radius_m is None else minor_radius_m
+    length, curvature = (3 * np.pi * minor if max_length_m is None else max_length_m,
+                         5 / R if max_curvature_per_m is None else max_curvature_per_m)
+    d_coils, d_surface = (R / 10 if min_coil_distance_m is None else min_coil_distance_m,
+                          0.3 * R if min_surface_distance_m is None else min_surface_distance_m)
+    radius = R / 20 if conductor_radius_m is None else conductor_radius_m
+    P = B_axis**2 / (2 * mu_0)
+    force = P * R if max_force_per_m is None else max_force_per_m
+    net_force = P * R**2 if max_net_force_N is None else max_net_force_N
+    net_torque = P * R**3 / 10 if max_net_torque_N_m is None else max_net_torque_N_m
+    major = R if major_radius_m is None else major_radius_m
+    surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
+    torus = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30 * vmec.nfp)
+    curves = CreateEquallySpacedCurves(coils_per_half_period, order, major, minor, n_segments=segments,
+                                       nfp=vmec.nfp, stellsym=True)
+
+    # A quadratic penalty leaves a small violation at its optimum: each acts 5% inside its limit so the limit holds.
+    lo, hi = 0.95, 1.05
+    L0, k0, dc, ds, f0, F0, T0 = (lo * length, lo * curvature, hi * d_coils, hi * d_surface, lo * force, lo * net_force,
+                                  lo * net_torque)
+
+    def terms(field, surface, torus):
+        c = field.coils
+        mean = jnp.mean(c.length)
+        on = lambda weight, term: weight * term() if weight else jnp.zeros(())  # skip the terms turned off
+        out = [jnp.mean(jnp.abs(BdotN_over_B(surface, field))),
+               on(length_weight, lambda: jnp.mean(jnp.maximum(0, c.length / L0 - 1) ** 2)),
+               on(curvature_weight, lambda: loss_coil_curvature(c, k0) / (k0**2 * mean * len(c.length))),
+               on(coil_distance_weight, lambda: loss_coil_separation(c, dc) / (dc * mean) ** 2),
+               on(surface_distance_weight, lambda: loss_coil_surface_distance(c, torus, ds) / (ds**2 * mean)),
+               on(arclength_weight, lambda: loss_arclength_variation(c) / (mean**2 * len(c.length))),
+               *[jnp.zeros(())] * 3]
+        if force_weight > 0:  # the forces need the physical currents
+            f = jnp.linalg.norm(coil_force_density(currents_for_wout(c, vmec), radius), axis=-1) / f0
+            dl = jnp.linalg.norm(c.gamma_dash[:f.shape[0]], axis=-1)
+            out[-3] = force_weight * jnp.mean(jnp.mean(jnp.maximum(f - 1, 0) ** 2 * dl, axis=1) / jnp.mean(dl, axis=1))
+        if net_force_weight > 0 or net_torque_weight > 0:
+            F, T = coil_net_force_torque(currents_for_wout(c, vmec))
+            hinge = lambda x, x0: jnp.mean(jnp.maximum(jnp.linalg.norm(x, axis=-1) / x0 - 1, 0) ** 2)
+            out[-2], out[-1] = net_force_weight * hinge(F, F0), net_torque_weight * hinge(T, T0)
+        return jnp.stack(out)
+
+    loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
+                       torus=torus)
+    loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * coils_per_half_period))}
+
+    def total(x):
+        t = terms(loss.dofs_to_pytree(x)["field"], surface, torus)
+        return jnp.sum(t), t
+
+    value_and_grad, last = jax.jit(jax.value_and_grad(total, has_aux=True)), {}
+
+    def fun(x):  # the terms of the last evaluation are those of the accepted point when the callback runs
+        (value, last["terms"]), grad = value_and_grad(jnp.asarray(x))
+        return float(value), np.asarray(grad)
+
+    fun(loss.starting_dofs)
+    history = [np.asarray(last["terms"])]
+    result = minimize(fun, loss.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": max_evaluations},
+                      callback=lambda x: history.append(np.asarray(last["terms"])))
+    if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
+        raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
+                           f"{result.message}")
+    coils = currents_for_wout(loss.dofs_to_pytree(result.x)["field"].coils, vmec)
+    history = np.asarray(history)
+    names = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance",
+             "arclength variation", "force", "net force", "net torque")
+    return coils, {
+        "inputs": {"coils_per_half_period": coils_per_half_period, "order": order, "segments": segments,
+                   "major_radius_m": major, "minor_radius_m": minor, "max_length_m": length,
+                   "max_curvature_per_m": curvature, "min_coil_distance_m": d_coils,
+                   "min_surface_distance_m": d_surface, "max_force_per_m": force, "max_net_force_N": net_force,
+                   "max_net_torque_N_m": net_torque, "conductor_radius_m": radius,
+                   "length_weight": length_weight, "curvature_weight": curvature_weight,
+                   "coil_distance_weight": coil_distance_weight, "surface_distance_weight": surface_distance_weight,
+                   "arclength_weight": arclength_weight, "force_weight": force_weight,
+                   "net_force_weight": net_force_weight, "net_torque_weight": net_torque_weight,
+                   "max_evaluations": max_evaluations},
+        "evaluations": int(result.nfev), "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
+        "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
+        **coil_summary(coils, vmec, radius), "history": history}

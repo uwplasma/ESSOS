@@ -4,10 +4,9 @@ A stellarator-symmetric shell of point dipoles (a stand-in for a permanent-
 magnet array) is added to the Landreman-Paul QA coils. Every evaluation of
 the direct field sums over all coil segments and dipoles; the interpolated
 field reads a 4x4x4 spline stencil, so tracing cost no longer grows with the
-number of magnets. Usage: python trace_particles_interpolated_dipoles.py [ndipoles] [nparticles] [grid] [tmax]
+number of magnets.
 """
 import os
-import sys
 from time import time
 import jax
 import jax.numpy as jnp
@@ -19,8 +18,12 @@ from essos.dynamics import Particles, Tracing
 from essos.fields import BiotSavart, CombinedField, InterpolatedField, MagneticField
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 
-args = sys.argv[1:] + ["4000", "32", "48", "2e-5"][len(sys.argv) - 1:]
-ndipoles, nparticles, grid, tmax, energy = int(args[0]), int(args[1]), int(args[2]), float(args[3]), 5000 * ONE_EV
+NDIPOLES = 4000  # point dipoles in the shell (about; symmetric images included)
+NPARTICLES = 32  # alpha guiding centres on the outboard midplane, R = 1.16 to 1.26 m
+GRID = 48  # interpolation nodes per direction (R, Z; 2 * GRID in phi)
+TMAX = 2e-5  # tracing time [s]
+ENERGY = 5000 * ONE_EV  # alpha energy [J]
+
 input_dir = os.path.join(os.path.dirname(__file__), '..', 'input_files')
 coils = Coils.from_json(os.path.join(input_dir, 'ESSOS_biot_savart_LandremanPaulQA.json'))
 wout = SurfaceRZFourier.from_wout_file(os.path.join(input_dir, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc'))
@@ -57,9 +60,9 @@ normal, pos = np.array(shell.unitnormal).reshape(-1, 3), np.array(shell.gamma).r
 normal *= np.sign(normal[0] @ pos[0])  # outward: the first point is on the outboard midplane
 pos = pos + 0.15 * normal
 ph = np.arctan2(pos[:, 1], pos[:, 0])
-keep = rng.permutation(np.flatnonzero((ph > 0) & (ph < np.pi / nfp)))[:ndipoles // (2 * nfp)]
+keep = rng.permutation(np.flatnonzero((ph > 0) & (ph < np.pi / nfp)))[:NDIPOLES // (2 * nfp)]
 pos, normal = pos[keep], normal[keep]
-mom = 2e3 / max(ndipoles, 1) * (normal + 0.3 * rng.normal(size=pos.shape))
+mom = 2e3 / max(NDIPOLES, 1) * (normal + 0.3 * rng.normal(size=pos.shape))
 # Stellarator symmetry: x -> (x, -y, -z), and the moment (like the coil current) m -> (-mx, my, mz).
 pos, mom = np.r_[pos, pos * [1, -1, -1]], np.r_[mom, mom * [-1, 1, 1]]
 angles = 2 * np.pi * np.arange(nfp) / nfp
@@ -68,10 +71,10 @@ pos, mom = (np.concatenate([x @ r.T for r in rotations]) for x in (pos, mom))
 field = CombinedField(BiotSavart(coils), Dipoles(jnp.array(pos), jnp.array(mom)))
 
 time0 = time()
-interp = InterpolatedField(field, R=(0.58, 1.33), Z=(-0.42, 0.42), nr=grid, nz=grid, nphi=2 * grid, nfp=nfp,
+interp = InterpolatedField(field, R=(0.58, 1.33), Z=(-0.42, 0.42), nr=GRID, nz=GRID, nphi=2 * GRID, nfp=nfp,
                            stellsym=True)
 interp.coefficients.block_until_ready()
-print(f"{len(pos)} dipoles; tabulated {grid}x{grid}x{grid + 1} nodes in {time() - time0:.2f} s "
+print(f"{len(pos)} dipoles; tabulated {GRID}x{GRID}x{GRID + 1} nodes in {time() - time0:.2f} s "
       f"on {jax.devices()[0].platform}")
 
 points = jnp.array(boundary.gamma.reshape(-1, 3)[::4])
@@ -84,21 +87,21 @@ for name, f in (("direct", field), ("interpolated", interp)):
 B0, B1 = vmap(field.B)(points), vmap(interp.B)(points)
 print(f"max |B_interp - B|/|B| = {float(jnp.max(jnp.linalg.norm(B1 - B0, axis=1) / jnp.linalg.norm(B0, axis=1))):.2e}")
 
-R0 = jnp.linspace(1.16, 1.26, nparticles)
+R0 = jnp.linspace(1.16, 1.26, NPARTICLES)
 particles = Particles(initial_xyz=jnp.stack([R0, 0 * R0, 0 * R0], 1), mass=ALPHA_PARTICLE_MASS,
-                      charge=ALPHA_PARTICLE_CHARGE, energy=energy)
+                      charge=ALPHA_PARTICLE_CHARGE, energy=ENERGY)
 traces = {}
 for name, f in (("direct", field), ("interpolated", interp)):
     time0 = time()
-    traces[name] = tracing = Tracing(field=f, model='GuidingCenterAdaptative', particles=particles, maxtime=tmax,
+    traces[name] = tracing = Tracing(field=f, model='GuidingCenterAdaptative', particles=particles, maxtime=TMAX,
                                      times_to_trace=200, atol=1e-8, rtol=1e-8,
                                      condition=lambda t, y, args, **kwargs: classifier.evaluate_xyz(y[:3]))
     tracing.trajectories.block_until_ready()
-    tracing.lost_times = tracing.loss_fraction(classifier)[2]
-    print(f"GC tracing of {nparticles} particles, {name}: {time() - time0:.2f} s, "
-          f"loss fraction {float(jnp.mean(tracing.lost_times > 0)):.3f}")
-lost = (traces["direct"].lost_times > 0) | (traces["interpolated"].lost_times > 0)
-final = [traces[name].trajectories[~lost, -1, :3] for name in ("direct", "interpolated")]
+    fractions, _, tracing.lost_times = tracing.loss_fraction(classifier)  # lost_times: -1 confined, NaN failed
+    print(f"GC tracing of {NPARTICLES} particles, {name}: {time() - time0:.2f} s, "
+          f"loss fraction {float(fractions[-1]):.3f}")
+confined = (traces["direct"].lost_times == -1) & (traces["interpolated"].lost_times == -1)
+final = [traces[name].trajectories[confined, -1, :3] for name in ("direct", "interpolated")]
 deviation = jnp.linalg.norm(final[0] - final[1], axis=1)
-print(f"final-position deviation of the {int((~lost).sum())} confined orbits after {tmax:.0e} s: "
+print(f"final-position deviation of the {int(confined.sum())} confined orbits after {TMAX:.0e} s: "
       f"median {float(jnp.median(deviation)):.2e} m, max {float(jnp.max(deviation)):.2e} m")

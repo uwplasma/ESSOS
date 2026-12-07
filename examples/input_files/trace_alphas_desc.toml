@@ -1,0 +1,10 @@
+# 3.52 MeV alphas born at random on the surface s = 0.25 (normalized toroidal flux) of a DESC equilibrium, the same
+# reactor-scale QA as in trace_alphas_vmec.toml, traced for 1 ms; a GVEC state file is read in the same way.
+[field]
+wout = "desc_LandremanPaul2021_QA_reactorScale_lowres.h5"
+scale_to_aries_cs = true   # <B> and a are computed from the tables; this equilibrium is of ARIES-CS size already
+
+[trace]
+s = 0.25
+particles = 100
+time_s = 1e-3
