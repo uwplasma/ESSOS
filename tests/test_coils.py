@@ -23,9 +23,11 @@ def test_curves_initialization():
 
 def test_curve_and_coil_dof_names_follow_flattened_dofs():
     curves = Curves(jnp.zeros((2, 3, 5)), stellsym=False)
-    assert curves.dof_names[:7] == (
-        "coil[0].x0", "coil[0].xs(1)", "coil[0].xc(1)",
-        "coil[0].xs(2)", "coil[0].xc(2)", "coil[0].y0", "coil[0].ys(1)")
+    assert curves.dof_names[:15] == (
+        "coil[0].xc(0)", "coil[0].xs(1)", "coil[0].xc(1)", "coil[0].xs(2)", "coil[0].xc(2)",
+        "coil[0].yc(0)", "coil[0].ys(1)", "coil[0].yc(1)", "coil[0].ys(2)", "coil[0].yc(2)",
+        "coil[0].zc(0)", "coil[0].zs(1)", "coil[0].zc(1)", "coil[0].zs(2)", "coil[0].zc(2)",
+    )
     assert len(curves.dof_names) == curves.dofs.size
     coils = Coils(curves, jnp.array([1.0, 2.0]))
     assert coils.dof_names[-2:] == ("coil[0].current", "coil[1].current")
@@ -79,13 +81,13 @@ def test_optimize_selected_coil_dofs_example():
 
 def test_free_dofs_select_coefficients_in_requested_order():
     coils = Coils(Curves(jnp.arange(18.).reshape(2, 3, 3)), [1., 2.])
-    names = ("coil[1].ys(1)", "coil[0].xc(1)")
+    names = ("coil[1].ys(1)", "coil[0].xc(1)", "coil[1].zc(0)")
     start, rebuild = coils.free_dofs(*names)
-    np.testing.assert_array_equal(start, [13., 2.])
+    np.testing.assert_array_equal(start, [13., 2., 15.])
     expected = np.asarray(coils.dofs).copy()
-    expected[[13, 2]] = [-1., -2.]
-    np.testing.assert_array_equal(rebuild([-1., -2.]).dofs, expected)
-    with pytest.raises(ValueError, match="2 free DOF values"):
+    expected[[13, 2, 15]] = [-1., -2., -3.]
+    np.testing.assert_array_equal(rebuild([-1., -2., -3.]).dofs, expected)
+    with pytest.raises(ValueError, match="3 free DOF values"):
         rebuild([1.])
     with pytest.raises(ValueError, match="must be unique"):
         coils.free_dofs(names[0], names[0])

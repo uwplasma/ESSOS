@@ -30,6 +30,15 @@ coefficients = jnp.array([[[0, 0, coil_radius], [0, coil_radius, 0], [0, 0, 0]]]
 curves = Curves(coefficients, n_segments=n_segments, stellsym=False)
 coils = Coils(curves, [initial_coil_current])
 
+# Use print(coils.dof_names) to list the selectable variables for this coil set.
+# This order-one case has coil[0].xc(0), coil[0].yc(0), and coil[0].zc(0)
+# for the center, coil[0].xs(1), coil[0].ys(1), and coil[0].zs(1) for sin(t),
+# coil[0].xc(1), coil[0].yc(1), and coil[0].zc(1) for cos(t), and coil[0].current.
+# The first x harmonic (x1) splits into xc(1) * cos(t) and xs(1) * sin(t).
+# Add either name in the TOML file or uncomment its line here.
+# free_dofs = [*free_dofs, "coil[0].xc(1)"]  # Vary the x radius.
+# free_dofs = [*free_dofs, "coil[0].xs(1)"]  # Vary the x harmonic's phase and amplitude.
+
 # Give the optimizer only the named variables. The rebuild function inserts
 # each trial value into the original coil, preserving all other coefficients.
 initial_dofs, rebuild_coils = coils.free_dofs(*free_dofs)
