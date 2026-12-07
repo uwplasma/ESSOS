@@ -208,7 +208,7 @@ strike a wall or come back
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a
 `booz_xform` spectrum, with fixed-step or adaptive Dormand-Prince stepping and
-optional collisions; the alpha-loss comparison below uses it
+optional collisions
 ([Boozer tracing](docs/howto/trace-alphas.md#boozer-coordinates)).
 
 ### Collisions
@@ -239,25 +239,27 @@ the Python examples.
 
 ### Alpha-particle confinement
 
-<!-- Alpha-particle confinement: fusion-weighted births and an updated cross-code table are being added. -->
+ESSOS, FIRM3D, SIMPLE, SIMSOPT and DESC trace the same 256 collisionless 3.5 MeV
+alpha births per equilibrium, near `s = 0.5` with uniform Boozer angles and
+pitch. Each run follows the particles for up to 10 ms and counts losses at
+`s = 1`. The measurements use one A100 and 32 CPU cores per job and include
+field setup and diagnostics. Each code uses its own integrator, field
+representation and diagnostic sampling. SIMSOPT uses the corrected Boozer
+flux sign, and SIMPLE uses its canonical-flux field (type 0) for the tokamak.
 
-256 collisionless 3.5 MeV alphas per equilibrium, started at `s = 0.5` with
-uniform Boozer angles and pitch, traced for 10 ms and lost at `s = 1`, in the
-Landreman-Paul QA reactor-scale `wout`, the ARIES-CS `n3are` `wout`, and W7-X
-scaled to the same minor radius (1.70 m) and volume-averaged `|B|` (5.86 T).
-Apple M4, 8 CPU cores per code, compilation and set-up excluded; ± is the
-binomial standard error. Run with
-[`examples/cross_code_benchmark/benchmark.py`](examples/cross_code_benchmark/benchmark.py);
-the [validation page](docs/reference/validation.md) has the full table with
-DESC, the energy errors and the settings.
+![Wall times for five codes on a circular tokamak and a QA stellarator. Timings are from repeat calls except for the first DESC tokamak call.](docs/readme_matched_benchmark.webp)
 
-![Alpha losses against time in three equilibria](docs/cross_code_losses.png)
+All five codes agree on all 256 circular-tokamak fates, including the same 13
+losses. ESSOS takes 13.5 s on repeat. DESC takes 1,011 s on its first call and
+its repeat times out. In the Landreman-Paul quasi-axisymmetric (QA) stellarator,
+ESSOS takes 24.3 s on repeat, matches 252 of the 253 fates shared by SIMPLE and
+FIRM3D, and reports a maximum relative energy error of 6.4 × 10⁻⁷.
 
-| Equilibrium | ESSOS `trace_boozer` | SIMPLE | FIRM3D | SIMSOPT |
-|---|---|---|---|---|
-| QA | 7.0 ± 1.6% in 19 s | 7.0 ± 1.6% in 17 s | 7.4 ± 1.6% in 48 s | 8.2 ± 1.7% in 17 s |
-| ARIES-CS | 22.7 ± 2.6% in 36 s | 23.4 ± 2.6% in 24 s | 21.5 ± 2.6% in 146 s | 23.8 ± 2.7% in 64 s |
-| W7-X | 25.8 ± 2.7% in 26 s | 27.3 ± 2.8% in 191 s | 27.0 ± 2.8% in 191 s | 28.9 ± 2.8% in 111 s |
+Use the [matched benchmark driver](examples/cross_code_benchmark/matched.py)
+to repeat the comparison and `python docs/plot_matched_benchmark.py` to redraw
+the figure from the [recorded measurements](https://github.com/uwplasma/ESSOS/pull/351).
+The [validation page](docs/reference/validation.md) also reports a CPU
+comparison of alpha losses over time.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
