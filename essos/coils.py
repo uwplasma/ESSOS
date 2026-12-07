@@ -568,13 +568,18 @@ def _concrete_scale(scale):
         return 1.0
 
 
+def _scalar_current_scale(scale):
+    """Treat a length-one array as a scalar while preserving JAX tracing."""
+    return scale[0] if getattr(scale, "shape", ()) == (1,) else scale
+
+
 def _initialize_currents_scale(currents, currents_scale):
     """Return a fixed current scale for normalized current dofs."""
     if currents_scale is None:
         with jax.ensure_compile_time_eval():
             scale = jnp.mean(jnp.abs(jnp.atleast_1d(jax.lax.stop_gradient(jnp.asarray(currents)))))
             return _concrete_scale(jnp.where(scale > 0, scale, 1.0))  # all-zero currents: dofs_currents = 0, not 0/0
-    return currents_scale
+    return _scalar_current_scale(currents_scale)
 
 def _normalize_base_currents(currents, curves):
     """Return base currents as a 1D array matching the number of base curves."""
@@ -680,6 +685,7 @@ class Coils:
     
     @currents_scale.setter
     def currents_scale(self, new_currents_scale):
+        new_currents_scale = _scalar_current_scale(new_currents_scale)
         self._dofs_currents_raw = self.dofs_currents * new_currents_scale
         self._currents_scale = new_currents_scale
         self._currents = None
@@ -1382,6 +1388,7 @@ class DiscretizedCoils:
     
     @currents_scale.setter
     def currents_scale(self, new_currents_scale):
+        new_currents_scale = _scalar_current_scale(new_currents_scale)
         self._dofs_currents_raw = self.dofs_currents * new_currents_scale
         self._currents_scale = new_currents_scale
         self._currents = None

@@ -1035,6 +1035,26 @@ def _sampled_circle(n=N):
     return jnp.stack([RADIUS * jnp.cos(2 * jnp.pi * t), RADIUS * jnp.sin(2 * jnp.pi * t), 0 * t], 1)[None]
 
 
+@pytest.mark.parametrize('discretized', [False, True])
+def test_biot_savart_accepts_a_singleton_current_scale(discretized):
+    from essos.coils import DiscretizedCoils
+
+    scale = jnp.array([CURRENT / 2])
+    bz = MU0 * CURRENT / (2 * RADIUS)
+    if discretized:
+        coils = DiscretizedCoils(_sampled_circle(), jnp.array([CURRENT]), currents_scale=scale)
+        bz *= np.sinc(2 / N)  # Central differences reduce the circle's tangent by this factor.
+    else:
+        curves = _circular_loop(RADIUS, CURRENT, N).curves
+        coils = Coils(curves, jnp.array([CURRENT]), currents_scale=scale)
+
+    field = BiotSavart(coils)
+    np.testing.assert_allclose(coils.dofs_currents, [2.0])
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, bz], rtol=1e-6)
+    coils.currents_scale = 2 * scale
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, 2 * bz], rtol=1e-6)
+
+
 def test_discretized_circle_has_the_exact_central_difference_length_curvature_and_axis_field():
     """Central differences of a circle sampled at N points, step h = 2 pi / N, are exact in closed form:
     |gamma'| = R N sin(h), |gamma''| = 4 R N^2 sin^2(h/2), so the length is R N sin(h) and the curvature
