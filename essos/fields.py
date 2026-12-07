@@ -8,6 +8,7 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
+from solvax import certified_root
 from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B", chunk_size=None):
@@ -816,11 +817,14 @@ class Vmec():
     def flux_coordinates(self, xyz):
         """Invert :meth:`to_xyz`: a Cartesian point to (s, theta, phi), and the residual [m].
 
-        Newton iterations in (sqrt(s) cos theta, sqrt(s) sin theta), which is
-        regular on the axis, from the nearest of 12 x 32 nodes of the
-        cross-section at the point's phi. Points outside the LCFS return
-        s > 1 only as far as the extrapolated geometry allows; check the
-        residual.
+        Projected Newton iterations use (sqrt(s) cos theta, sqrt(s) sin theta)
+        and start from the nearest of 12 x 32 cross-section nodes. Check the
+        residual for clipped estimates, which have s <= 1 even outside the LCFS.
+        The implicit derivative of (s, theta) requires an interior root with
+        max R-Z error within 128 machine epsilons of the local half-width.
+        Clipped or unresolved estimates and the axis (where theta is undefined)
+        have zero (s, theta) derivatives. The residual is a diagnostic with
+        zero derivative. Phi remains the Cartesian azimuth.
         """
         R, Z = jnp.hypot(xyz[0], xyz[1]), xyz[2]
         phi = jnp.mod(jnp.arctan2(xyz[1], xyz[0]), 2 * jnp.pi)
@@ -830,27 +834,44 @@ class Vmec():
             p = self.to_xyz(jnp.array([x[0]**2 + x[1]**2, jnp.arctan2(x[1], x[0]), phi]))
             return jnp.array([jnp.hypot(p[0], p[1]), p[2]])
 
-        # The iterations run on constants. Differentiating them gives NaN once a step is exactly zero (the norm of
-        # the step); the converged point is differentiated by one more Newton step instead, whose value is exactly 0.
-        phi0, target0 = lax.stop_gradient((phi, target))
-        rho, theta = [a.ravel() for a in jnp.meshgrid(jnp.linspace(0.08, 1.0, 12),
-                                                     jnp.linspace(0, 2 * jnp.pi, 32, endpoint=False))]
-        seeds = jnp.stack([rho * jnp.cos(theta), rho * jnp.sin(theta)], 1)
-        x = seeds[jnp.argmin(jnp.sum((vmap(lambda x: rz(x, phi0))(seeds) - target0)**2, 1))]
+        def residual_at(x):
+            return rz(x, phi) - target
+
+        rho, theta = jnp.meshgrid(jnp.linspace(0.08, 1.0, 12), jnp.linspace(0, 2 * jnp.pi, 32, endpoint=False))
+        seeds = jnp.stack([rho * jnp.cos(theta), rho * jnp.sin(theta)], -1).reshape(-1, 2)
+        seed_rz = lax.stop_gradient(vmap(lambda x: rz(x, phi))(seeds))
+        seed_errors = seed_rz - lax.stop_gradient(target)
+        x = seeds[jnp.argmin(jnp.sum(seed_errors**2, axis=1))]
 
         def newton(x, _):
-            dx = jnp.linalg.solve(jacfwd(rz)(x, phi0), rz(x, phi0) - target0)
-            x = x - dx * jnp.minimum(1.0, 0.1 / (jnp.linalg.norm(dx) + 1e-300))
+            error = residual_at(x)
+            dx = jnp.linalg.solve(jacfwd(residual_at)(x), error)
+            next_x = x - dx * jnp.minimum(1.0, 0.1 / (jnp.linalg.norm(dx) + 1e-300))
             # Stay in s <= 1: beyond it the extrapolated map can fold back over the plasma.
-            return x / jnp.maximum(1.0, jnp.linalg.norm(x)), None
+            projected = next_x / jnp.maximum(1.0, jnp.linalg.norm(next_x))
+            return jnp.where(jnp.any(error), projected, x), None
 
         x, _ = lax.scan(newton, x, None, length=40)
-        x = lax.stop_gradient(x)  # reverse mode through the iterations is NaN once a step is exactly 0
-        step = jnp.linalg.solve(jacfwd(rz)(x, phi), rz(x, phi) - target)
-        residual = jnp.linalg.norm(rz(x, phi0) - target0)
-        x = x + (lax.stop_gradient(step) - step)
-        s = x[0]**2 + x[1]**2
-        return jnp.array([s, jnp.mod(jnp.arctan2(x[1], x[0]), 2 * jnp.pi), phi]), residual
+        x = lax.stop_gradient(x)
+        error = lax.stop_gradient(residual_at(x))
+        half_width = jnp.max(jnp.ptp(seed_rz.reshape(32, 12, 2)[:, -1], axis=0)) / 2
+        eps = jnp.finfo(x.dtype).eps
+        tol = 128 * eps * half_width
+        radius2 = x @ x
+        interior = ((32 * eps)**2 < radius2) & (radius2 < 1 - 32 * eps) & (jnp.max(jnp.abs(error)) <= tol)
+
+        # An inactive lane uses a constant identity equation so its transpose cannot send NaNs into a shared field.
+        start = jnp.where(interior, x, jnp.array([0.5, 0.0]))
+
+        def root_residual(u):
+            return jnp.where(interior, residual_at(u), u - start)
+
+        def polar(u):
+            return jnp.array([u[0]**2 + u[1]**2, jnp.mod(jnp.arctan2(u[1], u[0]), 2 * jnp.pi)])
+
+        root = certified_root(root_residual, start, solver=lambda _, u: u, tol=jnp.where(interior, tol, 0))
+        s_theta = jnp.where(interior, polar(root.root), lax.stop_gradient(polar(x)))
+        return jnp.append(s_theta, phi), jnp.linalg.norm(error)
 
 @tree_util.register_static
 class NearAxisField(MagneticField):

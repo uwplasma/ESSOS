@@ -745,6 +745,52 @@ def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
     np.testing.assert_allclose(jax.vmap(vmec.flux_coordinates)(xyz)[0], points, atol=1e-10)
 
 
+def test_vmec_certifies_flux_inverse_derivatives_only_in_the_interior():
+    def shaped(phase):
+        arrays = _asymmetric_vmec_arrays(phase, ntor=2)
+        arrays['rmnc'] = arrays['rmnc'].at[:, 0].add(jnp.linspace(0, 0.12, arrays['ns']))
+        arrays['zmns'] *= 1.4
+        arrays['zmnc'] *= 1.4
+        return Vmec.from_arrays(**arrays, ntheta=4, nphi=4)
+
+    phase = 0.37
+    field = shaped(phase)
+    points = jnp.array([[0.35, 1.1, 0.2], [1e-8, 1.1, 0.2], [0.0, 1.1, 0.2], [1.0, 1.1, 0.2]])
+    xyz = jax.vmap(field.to_xyz)(points)
+    xyz = jnp.concatenate([xyz, (xyz[3] + 0.05 * (xyz[3] - xyz[2]))[None]])
+    assert field.boundary_distance(xyz[-1]) < 0
+
+    @jax.jit
+    def inverse(phase, xyz):
+        return jax.vmap(shaped(phase).flux_coordinates)(xyz)
+
+    direction = jnp.broadcast_to(jnp.array([0.2, -0.3, 0.4]), xyz.shape)
+    (flux, residual), (tangent, dr) = jax.jvp(inverse, (phase, xyz), (0.3, direction))
+    np.testing.assert_allclose(flux[:2], points[:2], atol=1e-10)
+    np.testing.assert_allclose(jax.vmap(field.to_xyz)(flux[:4]), xyz[:4], atol=1e-13)
+    np.testing.assert_allclose(residual[:4], 0, atol=1e-13)
+    np.testing.assert_allclose(flux[-1, 0], 1, atol=1e-14)
+    np.testing.assert_allclose(residual[-1], jnp.linalg.norm(field.to_xyz(flux[-1]) - xyz[-1]), rtol=1e-12)
+    assert residual[-1] > 0.01
+    np.testing.assert_array_equal(tangent[2:, :2], 0)
+    np.testing.assert_array_equal(dr, 0)
+
+    # At s=1e-8 use a perturbation much smaller than the distance to the axis.
+    h = 1e-8
+    plus = inverse(phase + 0.3 * h, xyz + h * direction)[0]
+    minus = inverse(phase - 0.3 * h, xyz - h * direction)[0]
+    fd = (plus - minus) / (2 * h)
+    np.testing.assert_allclose(tangent[:2], fd[:2], rtol=3e-6, atol=3e-8)
+    np.testing.assert_allclose(tangent[2:, 2], fd[2:, 2], atol=3e-8)
+
+    # Unused clipped lanes must not pollute the cotangent for the shared VMEC geometry.
+    _, pullback = jax.vjp(inverse, phase, xyz)
+    weights = jnp.zeros_like(flux).at[:2].set(jnp.array([[0.4, -0.1, 0.2], [0.3, 2e-4, -0.4]]))
+    dphase, dxyz = pullback((weights, jnp.ones_like(residual)))
+    np.testing.assert_array_equal(dxyz[2:], 0)
+    np.testing.assert_allclose(dphase * 0.3 + jnp.vdot(dxyz, direction), jnp.vdot(weights, fd), rtol=3e-6, atol=3e-8)
+
+
 def test_asymmetric_vmec_partner_gradients_and_sine_only_cutoff():
     point = jnp.array([0.35, 0.7, 0.25])
     def evaluate(phase):
