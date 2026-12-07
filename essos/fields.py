@@ -903,7 +903,7 @@ class NearAxisField(MagneticField):
     """A first-order near-axis field from pyQSC_JAX, in its Boozer coordinates (r, theta, varphi).
 
     ``qsc`` is a ``pyqsc_jax.near_axis.near_axis``. Its covariant and
-    contravariant components, |B| and Jacobian are used as they are, so
+    contravariant components, ``|B|`` and Jacobian are used as they are, so
     guiding centers and field lines follow the expansion exactly. ``to_xyz``
     places a point at r X n + r Y b off the axis in its Frenet frame at the
     axis angle phi0(varphi); it is first order in r like the field, so the
