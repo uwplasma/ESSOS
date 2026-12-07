@@ -98,7 +98,7 @@ def surface_objectives(winding_surface, plasma_surface):
 
 
 if __name__ == "__main__":
-    print("Loading QA boundary and fitting a normal offset", flush=True)
+    print("Loading QA boundary and fitting a normal offset")
     plasma_surface = SurfaceRZFourier.from_wout_file(
         WOUT, s=1, ntheta=PLASMA_NTHETA, nphi=PLASMA_NPHI, close=False)
     winding_surface = copy(plasma_surface)
@@ -115,8 +115,7 @@ if __name__ == "__main__":
     bounds = [(float(value - COEFFICIENT_STEP_BOUND), float(value + COEFFICIENT_STEP_BOUND))
               for value in start]
     spectrum0, volume0, spectral0, clearance0, _ = surface_objectives(winding_surface, plasma_surface)
-    print(f"Optimizing {start.size} Fourier coefficients. Initial soft clearance {clearance0:.3f} m",
-          flush=True)
+    print(f"Optimizing {start.size} Fourier coefficients. Initial soft clearance {clearance0:.3f} m")
 
     def loss(active_dofs):
         candidate = copy(winding_surface)
@@ -131,13 +130,13 @@ if __name__ == "__main__":
     value_and_grad = jax.jit(jax.value_and_grad(loss))
 
     def report_step(intermediate_result):
-        print(f"Accepted objective {intermediate_result.fun:.6e}", flush=True)
+        print(f"Accepted objective {intermediate_result.fun:.6e}")
 
     result = minimize(value_and_grad, start, method="L-BFGS-B", jac=True, bounds=bounds,
                       callback=report_step, options={"maxiter": MAXITER})
     winding_surface.dofs = initial_dofs.at[active_indices].set(result.x)
     spectrum, volume, _, clearance, _ = surface_objectives(winding_surface, plasma_surface)
-    print(f"Optimizer after {result.nit} iterations: {result.message}", flush=True)
-    print(f"Inverse spectral entropy {spectrum0:.6f} to {spectrum:.6f}", flush=True)
-    print(f"Enclosed volume {volume0:.3f} to {volume:.3f} m³", flush=True)
-    print(f"Soft clearance {clearance0:.3f} to {clearance:.3f} m", flush=True)
+    print(f"Optimizer after {result.nit} iterations: {result.message}")
+    print(f"Inverse spectral entropy {spectrum0:.6f} to {spectrum:.6f}")
+    print(f"Enclosed volume {volume0:.3f} to {volume:.3f} m³")
+    print(f"Soft clearance {clearance0:.3f} to {clearance:.3f} m")
