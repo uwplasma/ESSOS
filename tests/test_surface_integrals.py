@@ -3,12 +3,24 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
 from essos.surfaces import SurfaceRZFourier
 
 RC = jnp.array([1., .05, .01, .02, .03, .3, .04, -.02])
 ZS = jnp.array([0., .04, .01, -.01, .02, .3, .03, .01])
 
+
+@pytest.mark.parametrize("name", ["mpol", "ntor"])
+@pytest.mark.parametrize("value", [2.9, 2.0, True, np.bool_(False)])
+def test_surface_mode_limits_reject_nonintegers(name, value):
+    modes = {"mpol": 0, "ntor": 0, name: value}
+    with pytest.raises(TypeError, match=rf"{name} must be a non-negative integer"):
+        SurfaceRZFourier(jnp.array([1.0]), jnp.array([0.0]), nfp=1, **modes)
+
+
+def test_surface_mode_limits_accept_integer_scalars():
+    surface = SurfaceRZFourier(RC, ZS, nfp=3, mpol=np.int64(1), ntor=jnp.int32(2))
+    assert type(surface.mpol) is int and surface.mpol == 1
+    assert type(surface.ntor) is int and surface.ntor == 2
 
 @pytest.mark.parametrize("close", [False, True])
 def test_circular_torus_volume_and_area(close):
@@ -135,11 +147,14 @@ def test_field_on_surface_in_chunks_and_over_devices_matches_one_vmap(monkeypatc
     for mesh in meshes:
         monkeypatch.setattr(surfaces, "_device_mesh", lambda: mesh)
         surfaces.B_on_surface.clear_cache()
-        for chunk in (None, 7):
+        for chunk in (None, np.int64(7), jnp.int32(7)):
             got = lambda d: surfaces.B_on_surface(s, BiotSavart(coils.with_dofs(d)), chunk)
             np.testing.assert_allclose(got(coils.dofs), ref, rtol=1e-13, atol=1e-13 * float(jnp.abs(ref).max()))
             np.testing.assert_allclose(jax.grad(lambda d: loss(got(d)))(coils.dofs), gref, rtol=1e-10,
                                        atol=1e-12 * float(jnp.abs(gref).max()))
+        for chunk in (2.9, 7.0, True, np.bool_(False)):
+            with pytest.raises(TypeError, match="chunk_size must be a non-negative integer"):
+                surfaces.B_on_surface(s, BiotSavart(coils), chunk)
 
 
 def test_points_per_chunk_override_coil_free_fields_and_equal_chunks(monkeypatch):
