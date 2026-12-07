@@ -23,7 +23,7 @@ def _points(n=100, seed=0):
 
 
 def test_nodes_symmetry_and_save_load(field, tmp_path):
-    full = InterpolatedField(field, nr=8, nz=8, nphi=12, **BOX)
+    full = InterpolatedField(field, nr=8, nz=8, nphi=12, stellsym=False, **BOX)
     half = InterpolatedField(field, nr=8, nz=8, nphi=12, stellsym=True, **BOX)
     np.testing.assert_allclose(half.table, full.table, atol=1e-12)
     grid = np.meshgrid(np.arange(12) * np.pi / 12, np.linspace(-0.3, 0.3, 8), np.linspace(1.35, 2.05, 8), indexing="ij")
@@ -35,6 +35,14 @@ def test_nodes_symmetry_and_save_load(field, tmp_path):
         np.testing.assert_allclose(InterpolatedField.load(tmp_path / name).coefficients, full.coefficients, atol=1e-12)
     with pytest.raises(ValueError):
         InterpolatedField(field, R=(1.4, 2.0), Z=(-0.2, 0.3), nphi=12, stellsym=True)
+
+
+def test_stellsym_only_when_declared(field):
+    c = jnp.array([1.9 * np.cos(0.4), 1.9 * np.sin(0.4), 0.1])  # a 5 cm, 1e-4 T bump breaks the symmetry locally
+    bump = lambda xyz: vmap(field.B)(xyz) + 1e-4 * jnp.exp(-jnp.sum((xyz - c)**2, -1) / 0.05**2)[:, None] * jnp.array([1., 0., 0.])
+    assert InterpolatedField(field, nr=6, nz=6, nphi=8, **BOX).stellsym
+    assert not InterpolatedField(bump, nr=6, nz=6, nphi=8, **BOX).stellsym
+    assert not InterpolatedField(field, nr=6, nz=6, nphi=7, **BOX).stellsym  # odd nphi: full period
 
 
 def test_convergence_div_curl_and_fused_quantities(field):
@@ -59,7 +67,9 @@ def test_pytree_grad_and_tracing(field):
     f = InterpolatedField(field, nr=24, nz=24, nphi=48, stellsym=True, **BOX)
     leaves, tree = jax.tree_util.tree_flatten(f)
     point = jnp.array([1.7, 0.1, 0.05])
-    assert jax.jit(lambda g: g.AbsB(point))(jax.tree_util.tree_unflatten(tree, leaves)) == f.AbsB(point)
+    # rtol, not ==: two compilations of the same sum may round differently (1 ulp on GPU with JAX 0.8.2)
+    np.testing.assert_allclose(jax.jit(lambda g: g.AbsB(point))(jax.tree_util.tree_unflatten(tree, leaves)), f.AbsB(point),
+                               rtol=1e-15)
     assert jnp.all(jnp.isfinite(jax.grad(lambda g: g.AbsB(point))(f).table))
     # births committed to one device while the orbits are split over several
     births = jax.device_put(jnp.array([[1.75, 0.0, 0.0], [1.8, 0.0, 0.0]]), jax.devices()[0])

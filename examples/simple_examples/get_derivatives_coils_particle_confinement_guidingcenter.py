@@ -1,3 +1,4 @@
+"""Compute the gradient of a total coil loss (length, curvature, on-axis B) with respect to the coil DOFs."""
 
 import os
 from jax import vmap
@@ -49,8 +50,9 @@ total_loss.dependencies = {"field": field}
 
 ## Take the gradients
 params = total_loss.starting_dofs
+print("Evaluating the confinement loss. The first trace may compile.", flush=True)
 loss = total_loss(params)
+print(f"Loss evaluated ({float(loss):.2e}). Starting the coil gradient.", flush=True)
 gradients = total_loss.grad(params)
 
-print('Objective function: {:.2E}'.format(loss))
-print('Gradients (derivative of objective function with respect to coils): ',gradients)
+print('Gradients (derivative of objective function with respect to coils): ',gradients, flush=True)

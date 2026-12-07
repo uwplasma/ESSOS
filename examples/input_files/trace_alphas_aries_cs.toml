@@ -1,0 +1,10 @@
+# The QH wout is scaled to ARIES-CS size first (volume-rms |B| 5.8646 T, minor radius 1.7044 m), as vmex --trace
+# does; 3.52 MeV alphas are born on the surface s = 0.25 and traced for 1 ms.
+[field]
+wout = "wout_QH_simple_scaled.nc"
+scale_to_aries_cs = true   # the default with a wout: ARIES-CS size (a = 1.7044 m, <B> = 5.8646 T)
+
+[trace]
+s = 0.25
+particles = 100
+time_s = 1e-3
