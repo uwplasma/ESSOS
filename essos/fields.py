@@ -954,6 +954,9 @@ class NearAxisField(MagneticField):
     def B(self, points):
         return jacfwd(self.to_xyz)(points) @ self.B_contravariant(points)
 
+    def B_xyz(self, xyz):
+        raise NotImplementedError("The near-axis field has no inverse Cartesian coordinate map")
+
 
 def _unflatten_near_axis(nfp, children):  # a pytree, so the expansion can be traced and differentiated
     field = NearAxisField.__new__(NearAxisField)
@@ -1108,10 +1111,6 @@ class CombinedField(MagneticField):
     @jit
     def B_covariant(self, points):
         return self._sum("B_covariant", points)
-
-    @jit
-    def B_covariant(self, points):
-        return sum(field.B_covariant(points) for field in self.fields)
 
     @jit
     def B_contravariant(self, points):

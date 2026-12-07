@@ -1,7 +1,6 @@
 import os
 import numpy as np
 import pytest
-import numpy as np
 from pathlib import Path
 from essos.coils import Coils, Curves
 from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS, _biot_savart
@@ -1003,8 +1002,11 @@ def test_full_orbits_in_toroidal_fields_trace_in_the_cartesian_view():
     vmec = Vmec(WOUT_FILE)
     x0 = jnp.array([[0.3, 0.2, 0.1], [0.5, 1.0, 0.4]])
     particles = Particles(initial_xyz=x0, field=vmec)
+    # A caller may specify the Cartesian start independently of its guiding center.
+    particles.initial_xyz_fullorbit = particles.initial_xyz_fullorbit.at[:, 2].add(0.01)
     tracing = Tracing(field=vmec, model="FullOrbit_Boris", particles=particles, maxtime=1e-7, timestep=1e-10,
                       times_to_trace=10)
+    np.testing.assert_allclose(tracing.initial_conditions[:, :3], particles.initial_xyz_fullorbit)
     xyz = tracing.trajectories[:, :, :3]
     # The orbits start one gyroradius off their guiding centers, given in (s, theta, phi), and stay near them.
     assert jnp.all(jnp.linalg.norm(xyz[:, 0] - vmap(vmec.to_xyz)(x0), axis=1) < 0.2)
@@ -1024,7 +1026,7 @@ def test_evaluate_maps_single_point_methods_over_point_arrays():
     assert coils.evaluate(xyz, "dB_by_dX").shape == (2, 4, 3, 3)
     np.testing.assert_allclose(CombinedField(coils, coils).evaluate(xyz[0]), 2 * looped[0], rtol=1e-12)
 
-    vmec = Vmec(WOUT_FILE)  # not a MagneticField subclass: use the function
+    vmec = Vmec(WOUT_FILE)
     points = jnp.array([[0.3, 0.4, 0.5], [0.7, 1.2, 0.2], [0.9, 3.0, 1.1]])
     np.testing.assert_allclose(evaluate(vmec, points, "AbsB"), jnp.array([vmec.AbsB(p) for p in points]),
                                rtol=1e-12)
@@ -1140,3 +1142,45 @@ def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
         dofs, resampled = fit_dofs_from_coils(_sampled_circle(), 2, N, assume_uniform=uniform)
         np.testing.assert_allclose(dofs, expected, atol=1e-14 * RADIUS)
         np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)
+
+
+def test_near_axis_adapter_on_a_circular_axis():
+    from collections import namedtuple
+    from essos.dynamics import Tracing
+    from essos.fields import NearAxisField
+
+    # Circular axis with radial normal, vertical binormal and unit angular velocity.
+    class Circle(namedtuple("Circle", "phi varphi R0 Z0 normal_R normal_phi normal_z "
+                            "binormal_R binormal_phi binormal_z X1c_untwisted X1s_untwisted "
+                            "Y1c_untwisted Y1s_untwisted")):
+        nfp = 3
+
+        def B_contravariant(self, p):
+            return jnp.array([0., 0., 1.])
+
+        def AbsB(self, p):
+            return 1. + p[0] * jnp.cos(p[1])
+
+        def B_covariant(self, p):
+            return self.B_contravariant(p) * self.AbsB(p)**2
+
+        def jacobian(self, p):
+            return p[0] * self.AbsB(p)
+
+    phi = jnp.arange(8) * (2 * jnp.pi / 24)
+    one, zero = jnp.ones_like(phi), jnp.zeros_like(phi)
+    field = NearAxisField(Circle(phi, phi, one, zero, one, zero, zero, zero, zero, one,
+                                 one, zero, zero, one))
+    p = jnp.array([0.2, 0.6, 2.5])  # beyond the first field period
+    r, theta, angle = p
+    R = 1. + r * jnp.cos(theta)
+    np.testing.assert_allclose(field.to_xyz(p), [R*jnp.cos(angle), R*jnp.sin(angle), r*jnp.sin(theta)], rtol=1e-6)
+    np.testing.assert_allclose(field.B(p), [-R*jnp.sin(angle), R*jnp.cos(angle), 0.], rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(field.B_covariant(p), [0., 0., R**2])
+    np.testing.assert_allclose(field.AbsB(p), R)
+    np.testing.assert_allclose(field.sqrtg(p), r * R)
+    with pytest.raises(NotImplementedError, match="inverse Cartesian"):
+        field.cartesian().B(field.to_xyz(p))
+    for model, adapter in [("FullOrbit", field), ("FullOrbit_Boris", 2. * field)]:
+        with pytest.raises(ValueError, match="full orbits need B at Cartesian points"):
+            Tracing(field=adapter, model=model)

@@ -45,7 +45,10 @@ def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, ch
     returned state is the requested point for either sign of the charge.
     """
     def compute_orbit_params(xyz, vpar):
-        Bs = field.B_contravariant(xyz)
+        if is_toroidal(field):
+            Bs, xyz = field.B(xyz), field.to_xyz(xyz)
+        else:
+            Bs = field.B_contravariant(xyz)
         AbsBs = jnp.linalg.norm(Bs)
         eB = Bs / AbsBs
         p1 = eB
@@ -962,11 +965,11 @@ class Tracing():
             # Full orbits move in Cartesian space: trace them in the Cartesian view of the field, from the
             # Cartesian position of each guiding center given in (s, theta, phi), up to the boundary s = 1.
             toroidal, particles = field, copy.copy(particles)
-            particles.initial_xyz = vmap(field.to_xyz)(particles.initial_xyz)
+            if particles.initial_xyz_fullorbit is None:
+                particles.to_full_orbit(toroidal)
             field = field.cartesian()
-            particles.to_full_orbit(field)
             if condition is None and stopping_criteria is None:
-                condition = lambda t, y, args, **kwargs: 1.0 - toroidal.flux_coordinates(y[:3])[0][0]
+                condition = lambda t, y, args, **kwargs: toroidal.boundary_distance(y[:3])
         if isinstance(field, Coils):
             self.field = BiotSavart(field)
         else:
