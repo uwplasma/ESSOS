@@ -215,9 +215,7 @@ the Python examples.
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
 
-### Tracing benchmarks
-
-ESSOS agrees with other stellarator codes such as SIMPLE, FIRM3D, SIMSOPT, and DESC on particle and field-line tracing benchmarks.
+ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
 
 ### Differentiability
 
