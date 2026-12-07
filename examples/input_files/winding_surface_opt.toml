@@ -1,0 +1,16 @@
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+plasma_ntheta = 24
+plasma_nphi = 24
+winding_ntheta = 24
+winding_nphi = 24
+svd_weight = 1.0
+volume_weight = 0.02
+spectral_weight = 0.02
+distance_weight = 10.0
+minimum_distance_m = 0.06
+distance_wall_scale_m = 0.01
+sharpness_per_m = 300.0
+maxiter = 100
+active_mpol = 2
+active_ntor = 2
+coefficient_step_bound = 0.04
