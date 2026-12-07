@@ -47,10 +47,10 @@ def loss(values):
     return jnp.mean((bz / target_bz - 1)**2)
 
 
-print(f"Optimizing {', '.join(FREE_DOFS)}", flush=True)
+print(f"Optimizing {', '.join(FREE_DOFS)}")
 value_and_grad = jax.jit(jax.value_and_grad(loss))
 initial_loss, _ = value_and_grad(start)
 result = minimize(value_and_grad, start, jac=True, method="L-BFGS-B", options={"gtol": 1e-9})
 optimized = rebuild(result.x)
-print(f"Mean squared relative field error {initial_loss:.3e} to {result.fun:.3e}", flush=True)
-print(f"Fitted axial position {optimized.gamma[0, 0, 2]:.6f} m, current {optimized.currents[0]:.2f} A", flush=True)
+print(f"Mean squared relative field error {initial_loss:.3e} to {result.fun:.3e}")
+print(f"Fitted axial position {optimized.gamma[0, 0, 2]:.6f} m, current {optimized.currents[0]:.2f} A")
