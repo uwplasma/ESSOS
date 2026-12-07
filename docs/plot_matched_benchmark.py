@@ -26,7 +26,7 @@ REPEAT = "#12696D"
 FIRST = "#9A4915"
 OUTPUT = Path(__file__).with_name("readme_matched_benchmark.webp")
 
-print("Plotting matched alpha benchmark timings", flush=True)
+print("Plotting matched alpha benchmark timings")
 fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.45), facecolor="white")
 fig.subplots_adjust(left=0.10, right=0.98, bottom=0.28, top=0.76, wspace=0.35)
 
@@ -58,4 +58,4 @@ fig.legend(
 )
 fig.savefig(OUTPUT, dpi=160, pil_kwargs={"lossless": True, "method": 6})
 plt.close(fig)
-print(f"Wrote {OUTPUT.name}", flush=True)
+print(f"Wrote {OUTPUT.name}")

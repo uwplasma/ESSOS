@@ -28,7 +28,7 @@ BIRTH_FILE = OUTPUT / f"{WOUT.stem}-births.npz"
 
 OUTPUT.mkdir(parents=True, exist_ok=True)
 bench.WOUT = WOUT
-print(f"{TRACER} {WOUT.name} {PARTICLES} alpha particles", flush=True)
+print(f"{TRACER} {WOUT.name} {PARTICLES} alpha particles")
 if TRACER == "births":
     from netCDF4 import Dataset
 
@@ -46,7 +46,7 @@ if TRACER == "births":
     energy = 3.5e6 * constants.ONE_EV
     np.savez(BIRTH_FILE, births=births, theta_v=theta, phi_v=phi, speed=np.sqrt(2*energy/mass),
              tmax=TMAX, seed=SEED, consts=(mass, constants.ALPHA_PARTICLE_CHARGE, energy), wout=str(WOUT))
-    print(f"Wrote {PARTICLES} matched births", flush=True)
+    print(f"Wrote {PARTICLES} matched births")
 else:
     with np.load(BIRTH_FILE) as data:
         births, speed, consts = data["births"], float(data["speed"]), data["consts"]
@@ -63,9 +63,9 @@ else:
         import jax
         if jax.devices()[0].platform != DESC_DEVICE:
             raise RuntimeError(f"DESC requested {DESC_DEVICE}, found {jax.devices()}")
-        print(f"DESC using {jax.devices()[0].device_kind}", flush=True)
+        print(f"DESC using {jax.devices()[0].device_kind}")
     for phase in ("cold", "warm"):
-        print(f"{TRACER} {phase} starting field setup and trace", flush=True)
+        print(f"{TRACER} {phase} starting field setup and trace")
         diagnostics = {}
         start = perf_counter()
         if TRACER == "ESSOS":
@@ -98,4 +98,4 @@ else:
                    particles=PARTICLES, lost=int(lost.sum()), loss_fraction=float(lost.sum() / resolved) if resolved else None,
                    max_energy_error=error, lost_indices=np.flatnonzero(lost).tolist(), **diagnostics)
         (OUTPUT / f"{WOUT.stem}-{TRACER}-{phase}.json").write_text(json.dumps(row, allow_nan=False) + "\n")
-        print(f"{TRACER} {phase} {wall:.3f} s, {lost.sum()}/{PARTICLES} lost", flush=True)
+        print(f"{TRACER} {phase} {wall:.3f} s, {lost.sum()}/{PARTICLES} lost")

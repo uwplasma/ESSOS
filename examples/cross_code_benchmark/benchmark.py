@@ -172,8 +172,8 @@ def run_essos(births, speed, tmax, consts, *, warmup=True, diagnostics=None):
         trace_boozer(field, *births.T, **kw, progress=False)  # compile
     start = time.perf_counter()
     if diagnostics is not None:
-        print(f"ESSOS starting trace on {jax.devices()[0].device_kind}", flush=True)
-        kw["progress"] = lambda done, total: print(f"ESSOS saved intervals {done}/{total}", flush=True)
+        print(f"ESSOS starting trace on {jax.devices()[0].device_kind}")
+        kw["progress"] = lambda done, total: print(f"ESSOS saved intervals {done}/{total}")
     res = trace_boozer(field, *births.T, **kw)
     run = time.perf_counter() - start
     if diagnostics is None and res.failed.any():
@@ -266,7 +266,7 @@ def run_boozer_code(code, births, speed, tmax, consts, cores, *, diagnostics=Non
         psi0 = float(_FIELD["field"].psi0)
         diagnostics.update(psi0=psi0, vmec_psi0=expected,
                            flux_sign_matches=bool(np.sign(psi0) == np.sign(expected)))
-        print(f"{code} Boozer flux factor {psi0:.8g}, VMEC reference {expected:.8g}", flush=True)
+        print(f"{code} Boozer flux factor {psi0:.8g}, VMEC reference {expected:.8g}")
     stz, vpar = births[:, :3], births[:, 3] * speed
     _boozer_chunk((stz[:1], vpar[:1], 1e-7, *consts, False))  # build interpolation tables
     chunks = np.array_split(np.arange(len(births)), cores)
@@ -278,7 +278,7 @@ def run_boozer_code(code, births, speed, tmax, consts, cores, *, diagnostics=Non
         for result in pool.imap(_boozer_chunk, jobs, chunksize=1):
             out.append(result)
             if diagnostics is not None:
-                print(f"{code} finished chunk {len(out)}/{len(jobs)}", flush=True)
+                print(f"{code} finished chunk {len(out)}/{len(jobs)}")
     loss, energy = out[:cores], out[cores:]
     if diagnostics is not None:
         diagnostics["pitch_drift"] = max(o[3] for o in energy)
@@ -304,7 +304,7 @@ def run_simple(simple_x, births, theta_v, phi_v, tmax, cores, consts, *, diagnos
                                  env=dict(os.environ, OMP_NUM_THREADS=str(cores)),
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if process.returncode:
-            print(process.stdout, flush=True)
+            print(process.stdout)
             process.check_returncode()
         log = process.stdout
         codes = np.loadtxt(tmp / "orbit_exit_code.dat")
@@ -419,7 +419,7 @@ def _desc_worker(tmp, *, warmup=True):
         with Dataset(str(d["wout"])) as ds:
             m = min(m, int(ds["mpol"][:]) - 1)
             n = min(n, int(ds["ntor"][:]))
-    print(f"DESC fitting VMEC spectrum with L=24, M={m}, N={n}", flush=True)
+    print(f"DESC fitting VMEC spectrum with L=24, M={m}, N={n}")
     eq = VMECIO.load(str(d["wout"]), L=24, M=m, N=n)
     b, mass, speed = d["births"], float(d["consts"][0]), float(d["speed"])
     # VMECIO.load reverses the poloidal angle.
@@ -432,7 +432,7 @@ def _desc_worker(tmp, *, warmup=True):
         trace_particles(eq, ini, model, ts * 1e-6, **kw)  # compile
     start = time.perf_counter()
     if not warmup:
-        print(f"DESC starting trace on {jax.devices()[0].device_kind}", flush=True)
+        print(f"DESC starting trace on {jax.devices()[0].device_kind}")
     from diffrax import RESULTS
 
     x, v, (_, _, result) = trace_particles(eq, ini, model, ts, return_aux=True, **kw)

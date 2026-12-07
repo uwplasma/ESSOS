@@ -33,7 +33,7 @@ bench.WOUT = WOUT
 OUTPUT.mkdir(parents=True, exist_ok=True)
 angles = np.linspace(0, 2 * np.pi, SAMPLES)
 for phase in ("cold", "warm"):
-    print(f"{TRACER} {phase} tracing field line at s={s:g}", flush=True)
+    print(f"{TRACER} {phase} tracing field line at s={s:g}")
     start = perf_counter()
     if TRACER == "SIMPLE":
         method = "sampled VMEC field line"
@@ -93,4 +93,4 @@ for phase in ("cold", "warm"):
     row = dict(code=TRACER, phase=phase, method=method, wall_s=wall, iota=winding,
                reference=iota, error=abs(winding - iota), surface=s, samples=len(phi))
     (OUTPUT / f"fieldline-{TRACER}-{phase}.json").write_text(json.dumps(row, allow_nan=False) + "\n")
-    print(f"{TRACER} {phase} winding {winding:.9f}, VMEC {iota:.9f}, {wall:.3f} s", flush=True)
+    print(f"{TRACER} {phase} winding {winding:.9f}, VMEC {iota:.9f}, {wall:.3f} s")
