@@ -1,5 +1,6 @@
 import os
 from functools import lru_cache, partial
+from operator import index
 import numpy as np
 import jax
 import jax.numpy as jnp
@@ -15,6 +16,19 @@ def _cacheable(*values):
     """Return false for values created while an outer JAX transform is tracing."""
     return not any(isinstance(leaf, jax.core.Tracer)
                    for leaf in tree_util.tree_leaves(values))
+
+
+def _nonnegative_index(value, name):
+    message = f"{name} must be a non-negative integer"
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(message)
+    try:
+        value = index(value)
+    except TypeError as exc:
+        raise TypeError(message) from exc
+    if value < 0:
+        raise ValueError(message)
+    return value
 
 
 @jit
@@ -81,7 +95,6 @@ def _points_per_chunk(field, n_points):
     return -(-n_points // -(-n_points // most))  # equal chunks
 
 
-@partial(jit, static_argnames=["chunk_size"])
 def B_on_surface(surface, field, chunk_size=None):
     """``field.B`` at every point of ``surface``, shape ``(nphi, ntheta, 3)``.
 
@@ -89,6 +102,13 @@ def B_on_surface(surface, field, chunk_size=None):
     from the free device memory, see ``ESSOS_SURFACE_CHUNK``), each chunk recomputed in reverse mode, so memory
     stays bounded on large surfaces and coil sets.
     """
+    if chunk_size is not None:
+        chunk_size = _nonnegative_index(chunk_size, "chunk_size")
+    return _B_on_surface(surface, field, chunk_size)
+
+
+@partial(jit, static_argnames=["chunk_size"])
+def _B_on_surface(surface, field, chunk_size):
     points = surface.gamma.reshape(-1, 3)
     chunk = chunk_size or _points_per_chunk(field, len(points))
     mesh = _device_mesh()
@@ -97,6 +117,9 @@ def B_on_surface(surface, field, chunk_size=None):
     else:
         B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
     return B.reshape(surface.nphi, surface.ntheta, 3)
+
+
+B_on_surface.clear_cache = _B_on_surface.clear_cache
 
 
 @jit
@@ -215,8 +238,8 @@ class SurfaceRZFourier:
         """
 
         assert isinstance(nfp, int) and nfp > 0, "nfp must be a positive integer."
-        assert isinstance(mpol, int) and mpol >= 0, "mpol must be a non-negative integer."
-        assert isinstance(ntor, int) and ntor >= 0, "ntor must be a non-negative integer."
+        mpol = _nonnegative_index(mpol, "mpol")
+        ntor = _nonnegative_index(ntor, "ntor")
         assert isinstance(ntheta, int) and ntheta > 0, "ntheta must be a positive integer."
         assert isinstance(nphi, int) and nphi > 0, "nphi must be a positive integer."
         assert isinstance(close, bool), "close must be a boolean."
