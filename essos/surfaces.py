@@ -840,10 +840,9 @@ class SurfaceRZFourier:
         """
         families = {'RBC': self.rc, 'ZBS': self.zs, 'RBS': self.rs, 'ZBC': self.zc}
         asym = self.rs is not None or self.zc is not None
-        solver_mpol = self.mpol + 2 if mpol is None else mpol
-        solver_ntor = self.ntor + 2 if ntor is None else ntor
-        if (not isinstance(solver_mpol, (int, np.integer)) or solver_mpol <= self.mpol or
-                not isinstance(solver_ntor, (int, np.integer)) or solver_ntor < self.ntor):
+        solver_mpol = self.mpol + 2 if mpol is None else _nonnegative_index(mpol, 'mpol')
+        solver_ntor = self.ntor + 2 if ntor is None else _nonnegative_index(ntor, 'ntor')
+        if solver_mpol <= self.mpol or solver_ntor < self.ntor:
             raise ValueError('Solver MPOL/NTOR must retain all surface modes')
         lines = ['&INDATA', f'LASYM = .{str(asym).upper()}.', f'NFP = {self.nfp}',
                  f'MPOL = {solver_mpol}', f'NTOR = {solver_ntor}',
