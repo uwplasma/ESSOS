@@ -1188,7 +1188,7 @@ def fit_dofs_from_coils(
     Fourier dofs ``(Ncoils, 3, 2*order+1)`` and resampled points ``(Ncoils, n_segments, 3)`` of coil curves.
 
     ``coils_gamma`` is an ``(Ncoils, M, 3)`` array. If ``M != n_segments``, the curves are subsampled
-    uniformly in index space with ``assume_uniform=True``, else resampled in arclength (slower, accurate).
+    uniformly in index space with ``assume_uniform=True``, else resampled in arclength.
     """
     Ncoils, M, _ = coils_gamma.shape
     if assume_uniform:

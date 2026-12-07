@@ -1,9 +1,9 @@
 """Coil optimization 3 of 4: example 2 plus arclength variation and the force between coils.
 
-The arclength variation (SIMSOPT's ``ArclengthVariation``) keeps the quadrature points evenly spread along each coil,
+The arclength variation term keeps the quadrature points evenly spread along each coil,
 so the discretized length, curvature and force stay accurate. The force per unit length I t x B on each coil, from
 the other coils and its own regularized self field (Hurwitz, Landreman and Antonsen, arXiv:2310.09313; a circular
-conductor of radius CONDUCTOR_RADIUS), is penalized above MAX_FORCE, as SIMSOPT's ``LpCurveForce`` with p = 2.
+conductor of radius CONDUCTOR_RADIUS), incurs a quadratic penalty above MAX_FORCE.
 Forces need physical currents: they are scaled in the loss so that the on-axis |B| is the equilibrium's.
 Same physics as ``examples/input_files/optimize_coils_3_forces.toml``.
 """

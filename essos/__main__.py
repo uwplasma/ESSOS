@@ -101,7 +101,7 @@ SCHEMA = {
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
         "scale_to_aries_cs": Key("flag", Derived("true; false with coils"), "",
-                                 "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; "
+                                 "scale the wout to ARIES-CS size (<B> 5.8646 T, a 1.7044 m); "
                                  "true with coils is an error"),
     },
     "optimize": {

@@ -1,8 +1,7 @@
 """VMEC mgrid read/write helpers for ESSOS coil fields.
 
-The writer mirrors the SIMSOPT ``MagneticField.to_mgrid`` convention:
-fields are evaluated on a cylindrical tensor grid with layout
-``(nphi, nz, nr)`` and written to VMEC/MAKEGRID-compatible NetCDF files.
+The writer evaluates fields on a cylindrical tensor grid with layout
+``(nphi, nz, nr)`` and writes VMEC/MAKEGRID-compatible NetCDF files.
 """
 
 from __future__ import annotations

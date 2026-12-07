@@ -26,8 +26,8 @@ Jacobian of $\mathbf B$ per point.
 
 ## Chunking
 
-The sum over coils is a `lax.scan` over chunks of coils: 8 per step on a CPU,
-where small temporaries are faster, and all at once on a GPU. Each step is
+The sum over coils is a `lax.scan` over chunks of coils, with 8 per step on
+a CPU and all at once on a GPU. Each step is
 checkpointed, so only chunk x quadrature temporaries are alive, also in reverse
 mode.
 
@@ -45,11 +45,5 @@ points at once.
 Cartesian field on a cylindrical grid and evaluates $\mathbf B$,
 $d\mathbf B/d\mathbf x$ and the guiding-centre terms from a tricubic B-spline,
 under `jit` and `grad`; it saves to `.npz` or MGRID. Coils built with
-`stellsym=True` are tabulated on half a period. On a CPU it is faster than
-Biot-Savart for long traces: for 3.5 MeV alphas in a reactor-size QA (16 coils
-of 75 segments) a 32^3 table took about 2 CPU-s to build and tracing on one CPU
-device about 180 ms per particle against 450 ms with Biot-Savart. The energy
-error does not measure the interpolation error; trace again on a 1.5 times
-finer grid and compare orbits (end points differed from Biot-Savart by about
-1e-2, 1e-3 and 1e-4 m at 24^3, 32^3 and 48^3). On an A4000 GPU direct
-Biot-Savart was faster.
+`stellsym=True` are tabulated on half a period. To check interpolation
+accuracy, refine the grid and check that the trajectories converge.

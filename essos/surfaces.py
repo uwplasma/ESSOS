@@ -168,7 +168,7 @@ def _squared_flux_normalized(surface, field):
                  _surface_mean(surface, jnp.sum(B_on_surface(surface, field)**2, axis=2) * surface.area_element)
 
 def SquaredFlux(surface, field, definition='local'):
-    """Squared normal field on ``surface``, as SIMSOPT's ``SquaredFlux``.
+    """Squared normal field on ``surface``.
 
     ``'quadratic flux'``: (1/2) int (B.n)^2 dS, in T^2 m^2.
     ``'local'``: (1/2) int (B.n)^2 / ``|B|^2`` dS, in m^2.

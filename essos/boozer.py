@@ -150,9 +150,8 @@ class BoozerField(eqx.Module):
     def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1, with_K=False):
         """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
 
-        A transform that has not been run takes one jitted, batched pass over every
-        surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
-        faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
+        If no transform is available, evaluate it in one jitted batch across
+        all surfaces, with ``magnetic_only`` when ``booz_xform_jax`` offers it.
         ``with_K`` adds the finite-beta ``K`` of :func:`k_harmonics`, which needs ``booz.run()``.
         """
         if with_K and getattr(booz, "bmnc_b", None) is None:
@@ -207,7 +206,7 @@ def k_harmonics(booz, psi0):
     """Harmonics ``(kmnc, kmns)`` of ``K = B . dr/dpsi`` on the surfaces of a run ``booz``, ``psi = psi0 s``.
 
     ``K = (g_{psi zeta} + iota g_{psi theta}) / sqrt(g)`` with ``sqrt(g) = (G + iota I) / B^2`` and
-    positions ``(R, zeta - nu, Z)`` (SIMSOPT ``BoozerRadialInterpolant.compute_K``); ``d/ds`` of each
+    positions ``(R, zeta - nu, Z)``; ``d/ds`` of each
     harmonic divided by ``sqrt(s)^min(m, 1)`` is a cubic spline in ``sqrt(s)``.
     """
     from scipy.interpolate import CubicSpline
@@ -635,12 +634,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     stopped particles are dropped and the survivors rebalanced over the devices
     whenever that shrinks the batch (sizes rounded up to 3 significant bits). ``compact=False`` skips the host
     synchronizations and extra compiled batch sizes.
-    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and
-    ``"rk4"``. For an energy error near 1e-6 the lower orders are cheaper: 3.5 MeV alphas over 1 ms
-    reach it with ``"dopri5"`` at 0.4-0.5x the CPU time of ``"dopri8"`` (QA at the default step: 5.7e-7 against
-    3.6e-7; ARIES-CS at half of it: 8.8e-7 against 1.8e-7), and ``"rk4"`` at half the default step is
-    between the two. In W7-X (standard configuration) the default step leaves 3.4e-4 with ``"dopri8"``, ``"dopri5"`` at
-    half the step costs the same for 3.6e-4, and ``"adaptive"`` reaches 3.3e-7 at 5.4x the time of ``"dopri8"``.
+    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and ``"rk4"``.
     Refine timestep and modes to check loss labels and bounce phase.
     ``"adaptive"`` (Dopri5) and ``"adaptive8"`` (Dopri8) control each particle's step so the embedded error
     stays below ``tolerance`` (in ``sqrt(s)`` and ``zeta`` units and relative to the
