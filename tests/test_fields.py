@@ -564,11 +564,14 @@ def test_surface_from_input_file_matches_the_wout_boundary():
 
     input_file = WOUT_QA.replace("wout_LandremanPaul2021_QA_reactorScale_lowres.nc",
                                  "input.LandremanPaul2021_QA_reactorScale_lowres")
-    surface = SurfaceRZFourier.from_input_file(input_file, ntheta=8, nphi=8, close=False)
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8, close=False)
-    # MPOL = 5 in the input means poloidal modes m = 0..4, as in VMEC
+    wout_surface = vmec.surface
+    # The input contains m=5 boundary coefficients. The solver retained m=0..4.
+    surface = SurfaceRZFourier.from_input_file(
+        input_file, ntheta=8, nphi=8, close=False, mpol=wout_surface.mpol, ntor=wout_surface.ntor,
+    )
     assert (surface.nfp, surface.mpol, surface.ntor) == (2, 4, 5)
-    assert jnp.abs(surface.gamma - vmec.surface.gamma).max() < 2e-3
+    assert jnp.abs(surface.gamma - wout_surface.gamma).max() < 2e-3
 
 
 def _circular_loop(radius=1.3, current=2.5e5, n_segments=64):
