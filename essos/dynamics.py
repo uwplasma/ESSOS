@@ -1,4 +1,3 @@
-import copy
 import os
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -26,7 +25,7 @@ import optimistix as optx
 import equinox.internal as eqxi
 from essos import tasks
 from essos.coils import Coils
-from essos.fields import BiotSavart, ExternalField, MagneticField, NearAxisField, is_toroidal
+from essos.fields import BiotSavart, ExternalField, MagneticField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT
@@ -45,10 +44,7 @@ def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, ch
     returned state is the requested point for either sign of the charge.
     """
     def compute_orbit_params(xyz, vpar):
-        if is_toroidal(field):
-            Bs, xyz = field.B(xyz), field.to_xyz(xyz)
-        else:
-            Bs = field.B_contravariant(xyz)
+        Bs = field.B_contravariant(xyz)
         AbsBs = jnp.linalg.norm(Bs)
         eB = Bs / AbsBs
         p1 = eB
@@ -959,17 +955,6 @@ class Tracing():
         else:
             self.electric_field=electric_field
 
-        if model is not None and model.startswith('FullOrbit') and isinstance(getattr(field, "fields", (field,))[0], NearAxisField):
-            raise ValueError("full orbits need B at Cartesian points, which a near-axis field does not invert to")
-        if model is not None and model.startswith('FullOrbit') and is_toroidal(field):
-            # Full orbits move in Cartesian space: trace them in the Cartesian view of the field, from the
-            # Cartesian position of each guiding center given in (s, theta, phi), up to the boundary s = 1.
-            toroidal, particles = field, copy.copy(particles)
-            if particles.initial_xyz_fullorbit is None:
-                particles.to_full_orbit(toroidal)
-            field = field.cartesian()
-            if condition is None and stopping_criteria is None:
-                condition = lambda t, y, args, **kwargs: toroidal.boundary_distance(y[:3])
         if isinstance(field, Coils):
             self.field = BiotSavart(field)
         else:
@@ -979,6 +964,8 @@ class Tracing():
         # silently discarded.
         self.rejected_steps = 100 if rejected_steps is None else rejected_steps
 
+        if model and model.startswith("FullOrbit") and getattr(self.field, "coordinates", None) == "near-axis":
+            raise ValueError("Full orbits require a field defined at Cartesian points")
         self.model = model
         self.initial_conditions = initial_conditions
         self.times_to_trace = times_to_trace
@@ -992,7 +979,7 @@ class Tracing():
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the
         # magnetic axis; see _axis_regular.
-        self._axis_regular = is_toroidal(field) and model in _VMEC_GUIDING_CENTER_MODELS
+        self._axis_regular = isinstance(field, Vmec) and model in _VMEC_GUIDING_CENTER_MODELS
         # Without a user condition, VMEC guiding centers stop at the exact LCFS
         # crossing, report non-finite steps, and continue outside in
         # exterior_field up to the wall when one is given; see _vmec_orbit.
@@ -1043,7 +1030,7 @@ class Tracing():
         self.solver = solver
         if condition is None:
             self.condition = _never
-            if is_toroidal(field):
+            if isinstance(field, Vmec):
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
             elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
@@ -1157,7 +1144,7 @@ class Tracing():
         
         use_boundary = (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) \
             and isinstance(boundary, SurfaceClassifier)
-        if is_toroidal(field) or use_boundary:
+        if isinstance(field, Vmec) or use_boundary:
             result = self.loss_fraction(boundary if use_boundary else None)
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]
             if len(result) > 3:
@@ -1322,7 +1309,7 @@ class Tracing():
         if self._axis_regular:
             size = n + 1 + int(flag)
             angles = (2, size - 1 - int(flag))  # phi and Theta, before any failure flag
-        elif self.model == 'FieldLineToroidal' or (is_toroidal(self.field)
+        elif self.model == 'FieldLineToroidal' or (isinstance(self.field, Vmec)
                 and self.model in ('FieldLineAdaptative', 'FieldLineArclength')):
             size, angles = n + int(flag), (1, 2)
         elif jnp.ndim(self.rtol) == jnp.ndim(self.atol) == 0:

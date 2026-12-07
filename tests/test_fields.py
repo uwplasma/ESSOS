@@ -1,6 +1,7 @@
 import os
 import numpy as np
 import pytest
+import numpy as np
 from pathlib import Path
 from essos.coils import Coils, Curves
 from essos.fields import BiotSavart, Vmec, VMEC_WOUT_ARRAYS, _biot_savart
@@ -858,7 +859,7 @@ def test_asymmetric_surface_sparse_input_coefficients(tmp_path):
                         'ZBS(0,1)=.8, ZBS(-1,0)=-.1, ZBS(1,0)=.2, '
                         'RBS(-1,1)=.2, RBS(-1,0)=.4, RBS(1,0)=.5, '
                         'ZBC(0,0)=.1, ZBC(-1,0)=.2, ZBC(1,0)=.1 /')
-    surface = SurfaceRZFourier.from_input_file(filename, ntheta=5, nphi=7, close=False)
+    surface = SurfaceRZFourier.from_input_file(filename, ntheta=5, nphi=7, close=False, mpol=1, ntor=1)
     np.testing.assert_allclose(surface.rc, [3, .3, 0, 0, .7], atol=1e-14)
     np.testing.assert_allclose(surface.zs, [0, .3, 0, .8, 0], atol=1e-14)
     np.testing.assert_allclose(surface.rs, [0, .1, .2, 0, 0], atol=1e-14)
@@ -880,11 +881,11 @@ def test_asymmetric_surface_sparse_input_coefficients(tmp_path):
     assert (symmetric.nfp, symmetric.mpol, symmetric.ntor) == (1, 1, 0)
     filename.write_text('&INDATA RBC(0,0)=3 /')
     default = SurfaceRZFourier.from_input_file(filename)
-    assert (default.nfp, default.mpol, default.ntor) == (1, 5, 0)
-    np.testing.assert_array_equal(default.zs, np.zeros(6))
+    assert (default.nfp, default.mpol, default.ntor) == (1, 0, 0)
+    np.testing.assert_array_equal(default.zs, np.zeros(1))
     filename.write_text('&INDATA MPOL=0, NTOR=0 /')
-    with pytest.raises(ValueError, match='MPOL >= 1'):
-        SurfaceRZFourier.from_input_file(filename)
+    with pytest.raises(ValueError, match='mpol must be a non-negative integer'):
+        SurfaceRZFourier.from_input_file(filename, mpol=-1)
 
 
 @pytest.mark.parametrize('phase', [0.0, 0.37])
@@ -922,7 +923,7 @@ def test_surface_vmec_export_preserves_multimode_geometry(tmp_path, asymmetric):
     surface.to_vmec(filename)
     text = filename.read_text()
     assert f'LASYM = .{str(asymmetric).upper()}.' in text
-    assert 'MPOL = 3' in text and 'NTOR = 1' in text and 'RBC(1,1)' in text
+    assert 'MPOL = 4' in text and 'NTOR = 3' in text and 'RBC(1,1)' in text
     rebuilt = SurfaceRZFourier.from_input_file(filename, ntheta=8, nphi=9, close=False)
     for name in ('rc', 'zs', 'rs', 'zc'):
         value = getattr(surface, name)
@@ -956,64 +957,6 @@ def test_vmec_partner_cutoff_is_phase_invariant():
     np.testing.assert_array_equal(Vmec.from_arrays(**arrays, mode_tolerance=.01).xm_nyq, [0])
 
 
-def _coil_field():
-    from essos.coils import Coils, CreateEquallySpacedCurves
-    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.3, n_segments=20, nfp=2, stellsym=True)
-    return BiotSavart(Coils(curves=curves, currents=[1e5] * 2))
-
-
-def test_toroidal_boundary_from_to_xyz_matches_the_vmec_series():
-    from essos.fields import ToroidalField
-    vmec = Vmec(WOUT_FILE)
-    theta = jnp.linspace(0, 2 * jnp.pi, 7)
-    for generic, analytic in zip(ToroidalField._boundary_rz(vmec, theta, 0.3), vmec._boundary_rz(theta, 0.3)):
-        assert jnp.allclose(generic, analytic, rtol=1e-10, atol=1e-10)
-
-
-def test_field_algebra_and_comparison():
-    from essos.fields import CombinedField
-    coils = _coil_field()
-    p = jnp.array([[0.9, 0.2, 0.1], [0.1, 1.1, -0.05]])
-    B = vmap(coils.B)(p)
-    total = sum([coils, 2. * coils])
-    assert isinstance(total, CombinedField) and len(total.fields) == 2
-    assert jnp.allclose(vmap(total.B)(p), 3 * B)
-    assert jnp.allclose(vmap((2. * coils - coils + coils).B)(p), 2 * B)
-    assert len((coils + coils + coils).fields) == 3  # nested sums are flattened
-    assert jnp.allclose(jax.jit(vmap((0.5 * total).B))(p), 1.5 * B)  # weights survive the pytree round trip
-    assert jnp.allclose(coils.compare(coils, p), 0.)
-    assert jnp.allclose(total.compare(coils, p), 2. / 3.)  # |3B - B| / |3B|
-
-
-def test_near_axis_field_is_consistent_to_first_order():
-    pytest.importorskip("pyqsc_jax")
-    from pyqsc_jax.near_axis import near_axis
-    from essos.fields import NearAxisField
-    field = NearAxisField(near_axis(rc=[1, 0.155, 0.0102], zs=[0, 0.154, 0.0111], etabar=0.64, nfp=2, nphi=61))
-    errors = []
-    for r in (0.02, 0.08):
-        p = jnp.stack([jnp.full(32, r), jnp.linspace(0, 6.28, 32), jnp.linspace(0, 6.28, 32)], 1)
-        errors.append(jnp.max(jnp.abs(jnp.linalg.norm(vmap(field.B)(p), axis=1) / vmap(field.AbsB)(p) - 1)))
-    assert errors[1] < 0.1 and errors[1] > errors[0]  # first order: the mismatch grows with r
-
-
-def test_full_orbits_in_toroidal_fields_trace_in_the_cartesian_view():
-    from essos.dynamics import Tracing, Particles
-    vmec = Vmec(WOUT_FILE)
-    x0 = jnp.array([[0.3, 0.2, 0.1], [0.5, 1.0, 0.4]])
-    particles = Particles(initial_xyz=x0, field=vmec)
-    # A caller may specify the Cartesian start independently of its guiding center.
-    particles.initial_xyz_fullorbit = particles.initial_xyz_fullorbit.at[:, 2].add(0.01)
-    tracing = Tracing(field=vmec, model="FullOrbit_Boris", particles=particles, maxtime=1e-7, timestep=1e-10,
-                      times_to_trace=10)
-    np.testing.assert_allclose(tracing.initial_conditions[:, :3], particles.initial_xyz_fullorbit)
-    xyz = tracing.trajectories[:, :, :3]
-    # The orbits start one gyroradius off their guiding centers, given in (s, theta, phi), and stay near them.
-    assert jnp.all(jnp.linalg.norm(xyz[:, 0] - vmap(vmec.to_xyz)(x0), axis=1) < 0.2)
-    energy = tracing.energy()
-    assert jnp.allclose(energy[:, -1], energy[:, 0], rtol=1e-6)
-
-
 def test_evaluate_maps_single_point_methods_over_point_arrays():
     from essos.coils import CreateEquallySpacedCurves
     from essos.fields import CombinedField, evaluate
@@ -1026,7 +969,7 @@ def test_evaluate_maps_single_point_methods_over_point_arrays():
     assert coils.evaluate(xyz, "dB_by_dX").shape == (2, 4, 3, 3)
     np.testing.assert_allclose(CombinedField(coils, coils).evaluate(xyz[0]), 2 * looped[0], rtol=1e-12)
 
-    vmec = Vmec(WOUT_FILE)
+    vmec = Vmec(WOUT_FILE)  # not a MagneticField subclass: use the function
     points = jnp.array([[0.3, 0.4, 0.5], [0.7, 1.2, 0.2], [0.9, 3.0, 1.1]])
     np.testing.assert_allclose(evaluate(vmec, points, "AbsB"), jnp.array([vmec.AbsB(p) for p in points]),
                                rtol=1e-12)
@@ -1092,6 +1035,26 @@ def _sampled_circle(n=N):
     return jnp.stack([RADIUS * jnp.cos(2 * jnp.pi * t), RADIUS * jnp.sin(2 * jnp.pi * t), 0 * t], 1)[None]
 
 
+@pytest.mark.parametrize('discretized', [False, True])
+def test_biot_savart_accepts_a_singleton_current_scale(discretized):
+    from essos.coils import DiscretizedCoils
+
+    scale = jnp.array([CURRENT / 2])
+    bz = MU0 * CURRENT / (2 * RADIUS)
+    if discretized:
+        coils = DiscretizedCoils(_sampled_circle(), jnp.array([CURRENT]), currents_scale=scale)
+        bz *= np.sinc(2 / N)  # Central differences reduce the circle's tangent by this factor.
+    else:
+        curves = _circular_loop(RADIUS, CURRENT, N).curves
+        coils = Coils(curves, jnp.array([CURRENT]), currents_scale=scale)
+
+    field = BiotSavart(coils)
+    np.testing.assert_allclose(coils.dofs_currents, [2.0])
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, bz], rtol=1e-6)
+    coils.currents_scale = 2 * scale
+    np.testing.assert_allclose(field.B(jnp.zeros(3)), [0, 0, 2 * bz], rtol=1e-6)
+
+
 def test_discretized_circle_has_the_exact_central_difference_length_curvature_and_axis_field():
     """Central differences of a circle sampled at N points, step h = 2 pi / N, are exact in closed form:
     |gamma'| = R N sin(h), |gamma''| = 4 R N^2 sin^2(h/2), so the length is R N sin(h) and the curvature
@@ -1144,43 +1107,42 @@ def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
         np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)
 
 
-def test_near_axis_adapter_on_a_circular_axis():
-    from collections import namedtuple
+def test_near_axis_field_uses_equilibrium_components():
+    from types import SimpleNamespace
     from essos.dynamics import Tracing
     from essos.fields import NearAxisField
 
-    # Circular axis with radial normal, vertical binormal and unit angular velocity.
-    class Circle(namedtuple("Circle", "phi varphi R0 Z0 normal_R normal_phi normal_z "
-                            "binormal_R binormal_phi binormal_z X1c_untwisted X1s_untwisted "
-                            "Y1c_untwisted Y1s_untwisted")):
-        nfp = 3
-
-        def B_contravariant(self, p):
-            return jnp.array([0., 0., 1.])
-
-        def AbsB(self, p):
-            return 1. + p[0] * jnp.cos(p[1])
-
-        def B_covariant(self, p):
-            return self.B_contravariant(p) * self.AbsB(p)**2
-
-        def jacobian(self, p):
-            return p[0] * self.AbsB(p)
-
-    phi = jnp.arange(8) * (2 * jnp.pi / 24)
+    # A circular axis with a radial normal and a vertical binormal gives an
+    # analytic Cartesian map, including beyond the first toroidal period.
+    phi = jnp.arange(8) * jnp.pi / 8
     one, zero = jnp.ones_like(phi), jnp.zeros_like(phi)
-    field = NearAxisField(Circle(phi, phi, one, zero, one, zero, zero, zero, zero, one,
-                                 one, zero, zero, one))
-    p = jnp.array([0.2, 0.6, 2.5])  # beyond the first field period
-    r, theta, angle = p
-    R = 1. + r * jnp.cos(theta)
-    np.testing.assert_allclose(field.to_xyz(p), [R*jnp.cos(angle), R*jnp.sin(angle), r*jnp.sin(theta)], rtol=1e-6)
-    np.testing.assert_allclose(field.B(p), [-R*jnp.sin(angle), R*jnp.cos(angle), 0.], rtol=1e-6, atol=1e-7)
-    np.testing.assert_allclose(field.B_covariant(p), [0., 0., R**2])
-    np.testing.assert_allclose(field.AbsB(p), R)
-    np.testing.assert_allclose(field.sqrtg(p), r * R)
-    with pytest.raises(NotImplementedError, match="inverse Cartesian"):
-        field.cartesian().B(field.to_xyz(p))
-    for model, adapter in [("FullOrbit", field), ("FullOrbit_Boris", 2. * field)]:
-        with pytest.raises(ValueError, match="full orbits need B at Cartesian points"):
-            Tracing(field=adapter, model=model)
+    qsc = SimpleNamespace(nfp=2, phi=phi, varphi=phi,
+                          X1c_untwisted=one, X1s_untwisted=zero,
+                          Y1c_untwisted=zero, Y1s_untwisted=one,
+                          Frenet_to_cylindrical_1_point=lambda p, x, y: (1 + x[0], y[0], p),
+                          B_covariant=lambda p: jnp.array([0., 0., (1 + p[0] * jnp.cos(p[1]))**2]),
+                          B_contravariant=lambda p: jnp.array([0., 0., 1.]),
+                          AbsB=lambda p: 1 + p[0] * jnp.cos(p[1]),
+                          jacobian=lambda p: p[0] * (1 + p[0] * jnp.cos(p[1])))
+    field = NearAxisField(qsc)
+    point = jnp.array([0.1, 0.7, 4.0])
+    r, theta, angle = point
+    R = 1 + r * jnp.cos(theta)
+    np.testing.assert_allclose(field.to_xyz(point), [R*jnp.cos(angle), R*jnp.sin(angle), r*jnp.sin(theta)])
+    np.testing.assert_allclose(jax.jit(field.B)(point), [-R*jnp.sin(angle), R*jnp.cos(angle), 0.])
+    np.testing.assert_allclose(field.B_covariant(point), [0., 0., R**2])
+    np.testing.assert_allclose(field.AbsB(point), R)
+    np.testing.assert_allclose(field.sqrtg(point), r * R)
+    with pytest.raises(ValueError, match="Cartesian"):
+        Tracing(field=field, model="FullOrbit")
+
+
+def test_near_axis_field_with_pyqsc():
+    near_axis = pytest.importorskip("pyqsc_jax.near_axis").near_axis
+    from essos.fields import NearAxisField
+
+    qsc = near_axis(rc=[1, 0.155, 0.0102], zs=[0, 0.154, 0.0111], etabar=0.64, nfp=2)
+    field = NearAxisField(qsc)
+    point = jnp.array([0.01, 0.4, 0.2])
+    np.testing.assert_allclose(jnp.linalg.norm(field.B(point)), qsc.AbsB(point), rtol=0.02)
+    np.testing.assert_allclose(field.gc_quantities(point)[1], qsc.B_contravariant(point))

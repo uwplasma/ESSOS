@@ -41,25 +41,14 @@ def evaluate(field, points, quantity="B", chunk_size=None):
 
 
 class MagneticField():
-    """Base class of the magnetic fields.
-
-    A field is evaluated one point at a time in its own coordinates (vmap
-    over points). The defaults describe Cartesian coordinates: ``to_xyz`` is
-    the identity, ``sqrtg = 1`` and ``B`` is the Cartesian vector, so a
-    Cartesian field only defines ``B``. Fields in other coordinates override
-    ``to_xyz``, ``sqrtg``, ``B_covariant`` and ``B_contravariant`` and keep
-    ``B`` Cartesian; derivatives and guiding-center quantities follow here.
-
-    Fields combine as vectors: ``f + g``, ``f - g`` and ``2.0 * f`` are
-    :class:`CombinedField`. :meth:`B_xyz` evaluates any field at a Cartesian
-    point and :meth:`compare` measures two fields at the same physical points.
-    """
-
     coordinates = "cartesian"
+
+    def __init__(self):
+        pass
 
     @jit
     def sqrtg(self, points):
-        return 1.
+        raise NotImplementedError("sqrtg method not implemented")
 
     @jit
     def B(self, points):
@@ -125,45 +114,7 @@ class MagneticField():
 
     @jit
     def to_xyz(self, points):
-        return points
-
-    @jit
-    def B_xyz(self, xyz):
-        """Cartesian B at the Cartesian point ``xyz``."""
-        return self.B(xyz)
-
-    @jit
-    def compare(self, other, points):
-        """Relative difference ``|B - B_other| / |B|`` at ``points`` (n, 3) in this field's coordinates.
-
-        ``other`` is evaluated with :meth:`B_xyz` at the same physical points,
-        so the two fields may use different coordinates.
-        """
-        def difference(point):
-            B = self.B(point)
-            return jnp.linalg.norm(B - other.B_xyz(self.to_xyz(point))) / jnp.linalg.norm(B)
-        return vmap(difference)(points)
-
-    def cartesian(self):
-        """This field in Cartesian coordinates, B(x) = :meth:`B_xyz`: the field full orbits move in."""
-        return ExternalField(lambda xyz: vmap(self.B_xyz)(xyz))
-
-    def __add__(self, other):
-        return CombinedField(self, other)
-
-    def __radd__(self, other):  # sum() starts from 0
-        return self if isinstance(other, (int, float)) and other == 0 else CombinedField(other, self)
-
-    def __mul__(self, scale):
-        return CombinedField(self, weights=(scale,))
-
-    __rmul__ = __mul__
-
-    def __neg__(self):
-        return -1. * self
-
-    def __sub__(self, other):
-        return self + (-other)
+        raise NotImplementedError("to_xyz method not implemented")
 
     def evaluate(self, points, quantity="B", chunk_size=None):
         """``quantity`` at every point of a ``(..., 3)`` array; see :func:`evaluate`."""
@@ -231,6 +182,10 @@ class BiotSavart(MagneticField):
         self.coils.dofs = new_dofs
 
     @jit
+    def sqrtg(self, points):
+        return 1.
+    
+    @jit
     def gc_quantities(self, points):
         """Guiding-center field quantities from one pass over the coils.
 
@@ -287,6 +242,9 @@ class BiotSavart(MagneticField):
             self._z_axis = jnp.mean(vmap(lambda dofs: dofs[2, 0])(self.coils.dofs_curves))
         return self._z_axis    
 
+    @jit
+    def to_xyz(self, points):
+        return points
     
     def _tree_flatten(self):
         children = (self.coils,)
@@ -462,112 +420,7 @@ VMEC_WOUT_PARTNERS = {'rmnc': 'rmns', 'zmns': 'zmnc', 'bmnc': 'bmns', 'gmnc': 'g
                       'bsubsmns': 'bsubsmnc', 'bsubumnc': 'bsubumns', 'bsubvmnc': 'bsubvmns',
                       'bsupumnc': 'bsupumns', 'bsupvmnc': 'bsupvmns'}
 
-class ToroidalField(MagneticField):
-    """A field in the toroidal coordinates (s, theta, phi) of a bounded plasma.
-
-    s in [0, 1] labels the surfaces, zero on the magnetic axis and one on the
-    boundary, theta is a poloidal angle and phi the cylindrical toroidal
-    angle, both in radians. Subclasses give ``to_xyz``, ``sqrtg``, ``B``,
-    ``B_covariant``, ``B_contravariant`` and the minor radius ``Aminor_p``.
-    This class inverts ``to_xyz`` and measures the distance to the boundary,
-    which the tracer uses to stop or continue orbits there.
-    """
-
-    @jit
-    def B_xyz(self, xyz):
-        return self.B(self.flux_coordinates(xyz)[0])
-
-    def _boundary_rz(self, theta, phi):
-        """R, Z of the boundary and their first two theta derivatives, on a theta array."""
-        def rz(t):
-            p = self.to_xyz(jnp.array([1., t, phi]))
-            return jnp.array([jnp.hypot(p[0], p[1]), p[2]])
-        def d(f):
-            return lambda t: jax.jvp(f, (t,), (jnp.ones_like(t),))[1]
-        values = vmap(lambda t: jnp.stack([rz(t), d(rz)(t), d(d(rz))(t)]))(jnp.ravel(theta))
-        return tuple(values[:, i, j].reshape(jnp.shape(theta)) for i in range(3) for j in range(2))
-
-    def _minor_radius(self):
-        """Radius of the circle with the mean area of the boundary cross-sections of one field period."""
-        theta = jnp.linspace(0, 2 * jnp.pi, 128, endpoint=False)
-        R, Z, dR, dZ = vmap(lambda phi: jnp.stack(self._boundary_rz(theta, phi)[:4]), out_axes=1)(
-            jnp.linspace(0, 2 * jnp.pi / self.nfp, 8, endpoint=False))
-        return jnp.sqrt(jnp.abs(jnp.mean(R * dZ - Z * dR)))
-
-    @jit
-    def boundary_distance(self, xyz):
-        """Signed distance [m] from a Cartesian point to the LCFS, in its phi = const plane.
-
-        Positive inside. The nearest point of the LCFS cross-section is found
-        on 64 poloidal nodes and refined by Newton iterations in theta, so the
-        distance is smooth and exact to rounding near the surface: its zero
-        is the LCFS of :meth:`to_xyz` at s = 1.
-        """
-        R, Z, phi = jnp.hypot(xyz[0], xyz[1]), xyz[2], jnp.arctan2(xyz[1], xyz[0])
-        grid = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)
-        Rb, Zb = self._boundary_rz(grid, phi)[:2]
-        theta = grid[jnp.argmin((R - Rb)**2 + (Z - Zb)**2)]
-
-        def newton(theta, _):
-            Rb, Zb, dR, dZ, d2R, d2Z = self._boundary_rz(theta, phi)
-            slope = -(R - Rb) * dR - (Z - Zb) * dZ
-            curvature = dR**2 + dZ**2 - (R - Rb) * d2R - (Z - Zb) * d2Z
-            return theta - slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2), None
-
-        theta, _ = lax.scan(newton, theta, None, length=4)
-        Rb, Zb, dR, dZ = self._boundary_rz(theta, phi)[:4]
-        # VMEC's theta runs either way round; the sign of the enclosed area fixes the outward normal.
-        with jax.ensure_compile_time_eval():
-            Rc, _, _, dZc = self._boundary_rz(grid, 0.0)[:4]
-            orientation = jnp.sign(jnp.sum(Rc * dZc))
-        outward = orientation * ((R - Rb) * dZ - (Z - Zb) * dR)
-        return -jnp.sign(outward) * jnp.hypot(R - Rb, Z - Zb)
-
-    @jit
-    def flux_coordinates(self, xyz):
-        """Invert :meth:`to_xyz`: a Cartesian point to (s, theta, phi), and the residual [m].
-
-        Newton iterations in (sqrt(s) cos theta, sqrt(s) sin theta), which is
-        regular on the axis. They start from the point's angle about the axis
-        (measured from theta = 0, in the sense theta turns) and its distance
-        from the axis relative to the boundary's in that direction. Points
-        outside the LCFS return s > 1 only as far as the extrapolated geometry
-        allows; check the residual.
-        """
-        R, Z = jnp.hypot(xyz[0], xyz[1]), xyz[2]
-        phi = jnp.mod(jnp.arctan2(xyz[1], xyz[0]), 2 * jnp.pi)
-        target = jnp.array([R, Z])
-        # The iterations run on constants. Differentiating them gives NaN once a step is exactly zero (the norm of
-        # the step); the converged point is differentiated by one more Newton step instead, whose value is exactly 0.
-        phi0, target0 = lax.stop_gradient((phi, target))
-
-        def rz(x, phi):
-            p = self.to_xyz(jnp.array([x[0]**2 + x[1]**2, jnp.arctan2(x[1], x[0]), phi]))
-            return jnp.array([jnp.hypot(p[0], p[1]), p[2]])
-
-        def angle(v):
-            return jnp.arctan2(v[1], v[0])
-        axis, start, quarter = rz(jnp.zeros(2), phi0), rz(jnp.array([0.5, 0.]), phi0), rz(jnp.array([0., 0.5]), phi0)
-        sense = jnp.sign(jnp.sin(angle(quarter - axis) - angle(start - axis)))
-        theta = sense * (angle(target0 - axis) - angle(start - axis))
-        direction = jnp.array([jnp.cos(theta), jnp.sin(theta)])
-        x = direction * jnp.clip(jnp.linalg.norm(target0 - axis) / jnp.linalg.norm(rz(direction, phi0) - axis), 0.0, 1.0)
-
-        def newton(x, _):
-            dx = jnp.linalg.solve(jacfwd(rz)(x, phi0), rz(x, phi0) - target0)
-            x = x - dx * jnp.minimum(1.0, 0.3 / (jnp.linalg.norm(dx) + 1e-300))
-            # Stay in s <= 1: beyond it the extrapolated map can fold back over the plasma.
-            return x / jnp.maximum(1.0, jnp.linalg.norm(x)), None
-
-        x, _ = lax.scan(newton, x, None, length=12)
-        x = lax.stop_gradient(x)
-        step = jnp.linalg.solve(jacfwd(rz)(x, phi), rz(x, phi) - target)
-        residual = jnp.linalg.norm(rz(x, phi0) - target0)
-        x = x + (lax.stop_gradient(step) - step)
-        s = x[0]**2 + x[1]**2
-        return jnp.array([s, jnp.mod(jnp.arctan2(x[1], x[0]), 2 * jnp.pi), phi]), residual
-
-class Vmec(ToroidalField):
+class Vmec():
     """VMEC equilibrium, including asymmetric Fourier partners, from a wout file, an
     in-memory wout object with the wout variable names (e.g. a VMEX ``WoutData``;
     no file is written and gradients flow) or live arrays (:meth:`from_arrays`).
@@ -871,6 +724,12 @@ class Vmec(ToroidalField):
         return self._covariant(points)[2]
     
     @partial(jit, static_argnames=['self'])
+    def dB_by_dX(self, points):
+        return jacfwd(self.B)(points)
+
+
+    
+    @partial(jit, static_argnames=['self'])
     def dAbsB_by_dX(self, points):
         return self._covariant(points)[3]
     
@@ -878,6 +737,31 @@ class Vmec(ToroidalField):
     def grad_B_covariant(self, points):
         return self._covariant(points)[1]
  
+    @partial(jit, static_argnames=['self'])
+    def curl_B(self, points):
+        """curl B = (d_theta B_phi - d_phi B_theta, ...) / sqrt(g), with B_cov = g B^contra and sqrt(g) from gmnc.
+
+        This is the curl of the metric-built field, not of VMEC's filtered bsub tables, so it does not hold
+        J.grad s = 0 or a regular poloidal current on the axis to the level of those tables: sqrt(g) (curl B)^s is
+        4.5e-2 at s = 0.5 in the QA reactor file (1.6e-6 from the tables), and sqrt(g) (curl B)^theta grows as about
+        s^-0.6 towards the axis (14.9 at s = 1e-6). The guiding-centre equations see it only through
+        B_cov.B* = ``|B|^2`` + (m v_par / q) B_cov.curl b, whose second term is below 5e-5 of ``|B|^2`` (QA) and 6e-3
+        (ARIES-CS) for 3.5 MeV alphas, as with the tables.
+        """
+        grad_B_cov=self.grad_B_covariant(points)
+        return jnp.array([grad_B_cov[2][1] -grad_B_cov[1][2],
+                          grad_B_cov[0][2] -grad_B_cov[2][0],
+                          grad_B_cov[1][0] -grad_B_cov[0][1]])/self.sqrtg(points)
+    
+    
+    @partial(jit, static_argnames=['self'])
+    def curl_b(self, points):
+        return self.curl_B(points)/self.AbsB(points)+jnp.cross(self.B_covariant(points),jnp.array(self.dAbsB_by_dX(points)))/self.AbsB(points)**2/self.sqrtg(points)
+
+    @partial(jit, static_argnames=['self'])
+    def kappa(self, points):
+        return -jnp.cross(self.B_contravariant(points),self.curl_b(points))*self.sqrtg(points)/self.AbsB(points)
+
     @partial(jit, static_argnames=['self'])
     def to_xyz(self, points):
         geometry = self._geometry_series(points)
@@ -899,72 +783,104 @@ class Vmec(ToroidalField):
         (R, dR, d2R), (Z, dZ, d2Z) = series(rc, rs), series(zc, zs)
         return R, Z, dR, dZ, d2R, d2Z
 
+    @partial(jit, static_argnames=['self'])
+    def boundary_distance(self, xyz):
+        """Signed distance [m] from a Cartesian point to the LCFS, in its phi = const plane.
+
+        Positive inside. The nearest point of the LCFS cross-section is found
+        on 64 poloidal nodes and refined by Newton iterations in theta, so the
+        distance is smooth and exact to rounding near the surface: its zero
+        is the LCFS of :meth:`to_xyz` at s = 1.
+        """
+        R, Z, phi = jnp.hypot(xyz[0], xyz[1]), xyz[2], jnp.arctan2(xyz[1], xyz[0])
+        grid = jnp.linspace(0, 2 * jnp.pi, 64, endpoint=False)
+        Rb, Zb = self._boundary_rz(grid, phi)[:2]
+        theta = grid[jnp.argmin((R - Rb)**2 + (Z - Zb)**2)]
+
+        def newton(theta, _):
+            Rb, Zb, dR, dZ, d2R, d2Z = self._boundary_rz(theta, phi)
+            slope = -(R - Rb) * dR - (Z - Zb) * dZ
+            curvature = dR**2 + dZ**2 - (R - Rb) * d2R - (Z - Zb) * d2Z
+            return theta - slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2), None
+
+        theta, _ = lax.scan(newton, theta, None, length=4)
+        Rb, Zb, dR, dZ = self._boundary_rz(theta, phi)[:4]
+        # VMEC's theta runs either way round; the sign of the enclosed area fixes the outward normal.
+        with jax.ensure_compile_time_eval():
+            Rc, _, _, dZc = self._boundary_rz(grid, 0.0)[:4]
+            orientation = jnp.sign(jnp.sum(Rc * dZc))
+        outward = orientation * ((R - Rb) * dZ - (Z - Zb) * dR)
+        return -jnp.sign(outward) * jnp.hypot(R - Rb, Z - Zb)
+
+    @partial(jit, static_argnames=['self'])
+    def flux_coordinates(self, xyz):
+        """Invert :meth:`to_xyz`: a Cartesian point to (s, theta, phi), and the residual [m].
+
+        Newton iterations in (sqrt(s) cos theta, sqrt(s) sin theta), which is
+        regular on the axis, from the nearest of 12 x 32 nodes of the
+        cross-section at the point's phi. Points outside the LCFS return
+        s > 1 only as far as the extrapolated geometry allows; check the
+        residual.
+        """
+        R, Z = jnp.hypot(xyz[0], xyz[1]), xyz[2]
+        phi = jnp.mod(jnp.arctan2(xyz[1], xyz[0]), 2 * jnp.pi)
+        target = jnp.array([R, Z])
+
+        def rz(x, phi):
+            p = self.to_xyz(jnp.array([x[0]**2 + x[1]**2, jnp.arctan2(x[1], x[0]), phi]))
+            return jnp.array([jnp.hypot(p[0], p[1]), p[2]])
+
+        # The iterations run on constants. Differentiating them gives NaN once a step is exactly zero (the norm of
+        # the step); the converged point is differentiated by one more Newton step instead, whose value is exactly 0.
+        phi0, target0 = lax.stop_gradient((phi, target))
+        rho, theta = [a.ravel() for a in jnp.meshgrid(jnp.linspace(0.08, 1.0, 12),
+                                                     jnp.linspace(0, 2 * jnp.pi, 32, endpoint=False))]
+        seeds = jnp.stack([rho * jnp.cos(theta), rho * jnp.sin(theta)], 1)
+        x = seeds[jnp.argmin(jnp.sum((vmap(lambda x: rz(x, phi0))(seeds) - target0)**2, 1))]
+
+        def newton(x, _):
+            dx = jnp.linalg.solve(jacfwd(rz)(x, phi0), rz(x, phi0) - target0)
+            x = x - dx * jnp.minimum(1.0, 0.1 / (jnp.linalg.norm(dx) + 1e-300))
+            # Stay in s <= 1: beyond it the extrapolated map can fold back over the plasma.
+            return x / jnp.maximum(1.0, jnp.linalg.norm(x)), None
+
+        x, _ = lax.scan(newton, x, None, length=40)
+        x = lax.stop_gradient(x)  # reverse mode through the iterations is NaN once a step is exactly 0
+        step = jnp.linalg.solve(jacfwd(rz)(x, phi), rz(x, phi) - target)
+        residual = jnp.linalg.norm(rz(x, phi0) - target0)
+        x = x + (lax.stop_gradient(step) - step)
+        s = x[0]**2 + x[1]**2
+        return jnp.array([s, jnp.mod(jnp.arctan2(x[1], x[0]), 2 * jnp.pi), phi]), residual
+
+@tree_util.register_static
 class NearAxisField(MagneticField):
-    """A first-order near-axis field from pyQSC_JAX, in its Boozer coordinates (r, theta, varphi).
+    """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
 
-    ``qsc`` is a ``pyqsc_jax.near_axis.near_axis``. Its covariant and
-    contravariant components, ``|B|`` and Jacobian are used as they are, so
-    guiding centers and field lines follow the expansion exactly. ``to_xyz``
-    places a point at r X n + r Y b off the axis in its Frenet frame at the
-    axis angle phi0(varphi); it is first order in r like the field, so the
-    Cartesian ``B`` agrees with the components to O(r). (r, theta) is
-    singular on the axis, so orbits must stay off it, and full orbits, which
-    need B at Cartesian points, are not available.
+    Construct a new field for each equilibrium. Spatial derivatives use JAX.
     """
-
     coordinates = "near-axis"
 
     def __init__(self, qsc):
-        self.qsc, self.nfp = qsc, int(qsc.nfp)
+        self.qsc = qsc
+        self.nfp = qsc.nfp
+        self.B_covariant = qsc.B_covariant
+        self.B_contravariant = qsc.B_contravariant
+        self.AbsB = qsc.AbsB
+        self.sqrtg = qsc.jacobian
 
-    @jit
-    def B_covariant(self, points):
-        return self.qsc.B_covariant(points)
-
-    @jit
-    def B_contravariant(self, points):
-        return self.qsc.B_contravariant(points)
-
-    @jit
-    def AbsB(self, points):
-        return self.qsc.AbsB(points)
-
-    @jit
-    def sqrtg(self, points):
-        return self.qsc.jacobian(points)
-
-    @jit
     def to_xyz(self, points):
         r, theta, varphi = points
-        q, period = self.qsc, 2 * jnp.pi / self.nfp
+        q = self.qsc
+        # phi - varphi is periodic even when a field line makes several turns.
+        period = 2 * jnp.pi / self.nfp
+        phi = varphi + jnp.interp(varphi, q.varphi, q.phi - q.varphi, period=period)
+        X = r * (q.X1c_untwisted * jnp.cos(theta) + q.X1s_untwisted * jnp.sin(theta))
+        Y = r * (q.Y1c_untwisted * jnp.cos(theta) + q.Y1s_untwisted * jnp.sin(theta))
+        R, Z, angle = q.Frenet_to_cylindrical_1_point(phi, X, Y)
+        return jnp.array([R * jnp.cos(angle), R * jnp.sin(angle), Z])
 
-        def at(a, x):  # periodic linear interpolation of a quantity on the axis grid
-            return jnp.interp(x, jnp.append(q.phi, period), jnp.append(a, a[0]), period=period)
-        shift = period * jnp.floor(varphi / period)  # phi0 - varphi is periodic, phi0 itself is not
-        phi0 = shift + jnp.interp(varphi - shift, jnp.append(q.varphi, period), jnp.append(q.phi, period))
-        X, Y = (r * (at(c1, phi0) * jnp.cos(theta) + at(s1, phi0) * jnp.sin(theta))
-                for c1, s1 in ((q.X1c_untwisted, q.X1s_untwisted), (q.Y1c_untwisted, q.Y1s_untwisted)))
-        R = at(q.R0, phi0) + X * at(q.normal_R, phi0) + Y * at(q.binormal_R, phi0)
-        P = X * at(q.normal_phi, phi0) + Y * at(q.binormal_phi, phi0)          # displacement along phi-hat
-        Z = at(q.Z0, phi0) + X * at(q.normal_z, phi0) + Y * at(q.binormal_z, phi0)
-        c, s = jnp.cos(phi0), jnp.sin(phi0)
-        return jnp.array([R * c - P * s, R * s + P * c, Z])
-
-    @jit
     def B(self, points):
         return jacfwd(self.to_xyz)(points) @ self.B_contravariant(points)
-
-    def B_xyz(self, xyz):
-        raise NotImplementedError("The near-axis field has no inverse Cartesian coordinate map")
-
-
-def _unflatten_near_axis(nfp, children):  # a pytree, so the expansion can be traced and differentiated
-    field = NearAxisField.__new__(NearAxisField)
-    field.qsc, field.nfp = children[0], nfp
-    return field
-
-
-tree_util.register_pytree_node(NearAxisField, lambda f: ((f.qsc,), f.nfp), _unflatten_near_axis)
 
 
 class near_axis:
@@ -1044,6 +960,14 @@ class ExternalField(MagneticField):
         self.params = params
 
     @jit
+    def sqrtg(self, points):
+        return 1.
+
+    @jit
+    def to_xyz(self, points):
+        return points
+
+    @jit
     def B(self, points):
         extra = () if self.params is None else (self.params,)
         if hasattr(self.source, "b_cyl"):
@@ -1071,54 +995,38 @@ def _coordinates(field):
 class CombinedField(MagneticField):
     """Sum of several magnetic fields, traced as one.
 
-    ``sum_i weights[i] * fields[i]``, usually built as ``f + g``, ``f - g`` or
-    ``a * f``. The components add over the fields in the coordinates of the
-    first, which supplies ``sqrtg`` and ``to_xyz``, so the fields must share
-    coordinates (a coil field plus a Cartesian plasma contribution, say).
-    :meth:`B_xyz` adds Cartesian vectors and is valid for any fields.
+    The usual case is a coil field plus a plasma contribution: ``B``,
+    ``B_covariant`` and ``B_contravariant`` add over the fields, while the
+    geometry helpers ``sqrtg`` and ``to_xyz`` come from the first field.
+    Components add only in one basis, so every field must use the same
+    coordinates: all Cartesian (coils, external, interpolated and mgrid fields)
+    or all ``Vmec`` fields on one and the same coordinate map (identical
+    R, Z(s, theta, phi), for example one equilibrium and a perturbation
+    tabulated on its surfaces); ``sqrtg`` and ``to_xyz`` come from the first
+    field. Two different equilibria are not checked and give meaningless sums.
+    A Cartesian/VMEC mix raises ``ValueError``. The coordinates of a field are
+    its ``coordinates`` attribute.
     """
 
-    def __init__(self, *fields, weights=None):
+    def __init__(self, *fields):
         if len(fields) < 1:
             raise ValueError("CombinedField needs at least one field")
         if len({_coordinates(field) for field in fields}) > 1:
             raise ValueError("CombinedField needs fields in the same coordinates: all Cartesian or all VMEC (s, theta, phi)")
-        # Nested sums are flattened, so f + g + h is one sum of three fields.
-        weights = (1.,) * len(fields) if weights is None else tuple(weights)
-        self.fields, self.weights = (), ()
-        for field, weight in zip(fields, weights, strict=True):
-            parts = (field.fields, field.weights) if isinstance(field, CombinedField) else ((field,), (1.,))
-            self.fields += parts[0]
-            self.weights += tuple(float(weight * w) for w in parts[1])  # static: one compile per weight set
-
-    def __getattr__(self, name):
-        # Coordinate helpers (flux_coordinates, Aminor_p, nfp, ...) come from the first field.
-        if name == "fields":
-            raise AttributeError(name)
-        return getattr(self.fields[0], name)
-
-    @property
-    def coordinates(self):
-        return _coordinates(self.fields[0])
-
-    def _sum(self, method, *args):
-        return sum(w * getattr(field, method)(*args) for field, w in zip(self.fields, self.weights))
+        self.fields = fields
+        self.coordinates = _coordinates(fields[0])
 
     @jit
     def B(self, points):
-        return self._sum("B", points)
+        return sum(field.B(points) for field in self.fields)
 
     @jit
     def B_covariant(self, points):
-        return self._sum("B_covariant", points)
+        return sum(field.B_covariant(points) for field in self.fields)
 
     @jit
     def B_contravariant(self, points):
-        return self._sum("B_contravariant", points)
-
-    @jit
-    def B_xyz(self, xyz):
-        return self._sum("B_xyz", xyz)
+        return sum(field.B_contravariant(points) for field in self.fields)
 
     @jit
     def gc_quantities(self, points):
@@ -1142,13 +1050,11 @@ class CombinedField(MagneticField):
         return self.fields[0].to_xyz(points)
 
     def _tree_flatten(self):
-        return (self.fields,), self.weights
+        return (self.fields,), {}
 
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
-        self = cls.__new__(cls)
-        self.fields, self.weights = children[0], aux_data
-        return self
+        return cls(*children[0], **aux_data)
 
 
 tree_util.register_pytree_node(CombinedField,
@@ -1156,9 +1062,6 @@ tree_util.register_pytree_node(CombinedField,
                                CombinedField._tree_unflatten)
 
 
-def is_toroidal(field):
-    """Whether ``field`` works in the (s, theta, phi) of :class:`ToroidalField`, alone or as the first of a sum."""
-    return isinstance(getattr(field, "fields", (field,))[0], ToroidalField)
 def _bspline_prefilter(n, periodic):
     """Matrix mapping n node values to cubic B-spline coefficients (periodic, or not-a-knot with 2 ghosts)."""
     if periodic:
