@@ -1,3 +1,4 @@
+"""Trace full-orbit protons in the Landreman-Paul QA coil field; plot orbits, energy error and parallel velocity."""
 import os
 from jax import vmap
 from time import time

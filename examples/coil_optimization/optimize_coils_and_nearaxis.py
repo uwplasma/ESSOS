@@ -1,3 +1,4 @@
+"""Optimize coils to match a near-axis field on axis while also optimizing the axis and iota, then trace field lines."""
 import os
 from time import time
 import jax.numpy as jnp
@@ -6,12 +7,11 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from pyqsc_jax.near_axis import near_axis
 from essos.dynamics import Tracing
-from essos.optimization import optimize_loss_function
 from jax import vmap, jit
-#  In this exmple, `scipy.optimize.least_squares` is used, but any other optimizer, e.g. from 
-#  `scipy.optimize.minimize`, can be used as well and may even be preferable.
-from scipy.optimize import least_squares
+#  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
+from scipy.optimize import minimize
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_linkingnumber
 
 
 """ Creating starting coils and surface """
@@ -110,7 +110,7 @@ L_total.dependencies = {"field": init_field, "field_nearaxis": field_nearaxis_in
 
 """ Optimizing the total loss """
 t_start = time()
-res = least_squares(L_total, L_total.starting_dofs, L_total.grad, verbose=2, ftol=1e-5, gtol=1e-5, xtol=1e-14, max_nfev=maximum_function_evaluations)
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": maximum_function_evaluations})
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
@@ -119,6 +119,8 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 opt_field_nearaxis = L_total.dofs_to_pytree(res.x)["field_nearaxis"]
 
