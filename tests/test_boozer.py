@@ -453,6 +453,64 @@ def test_zero_density_kick_and_lcfs_crossing_are_finite():
     assert out.loss_fractions()[-1] == 1
 
 
+@pytest.mark.parametrize("x", [1e-3, 1e-5, 1e-7])
+def test_speed_kick_from_near_rest_matches_isotropic_velocity_diffusion(x):
+    """As v -> 0, nu_D -> nu_par and D = v^2 nu_par / 2 -> D0 = gamma n G'(0) / v_tb with G'(0) = 2 / (3 sqrt(pi))
+    (Helander and Sigmar 2002, ch. 3), so collisions are isotropic diffusion in velocity and the mean of v^2 grows
+    by 6 D0 dt, the 3D Brownian rate, while friction contributes O(x^2). One kick from v = x v_tb reproduces it."""
+    from essos.background_species import gamma_ab, nu_D_ab, nu_par_ab, nu_s_ab
+
+    species, point = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0])
+    v_tb = float(species.get_v_thermal(0, point))
+    D0 = float(gamma_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 1e-7 * v_tb, point, species)) * 1e20 \
+        * 2 / (3 * np.sqrt(np.pi)) / v_tb
+    dt = 0.005 / float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v_tb, point, species))
+    v = x * v_tb
+    rates = [float(nu(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, point, species)) for nu in (nu_D_ab, nu_par_ab)]
+    assert rates[0] == pytest.approx(rates[1], rel=2 * x * x)
+    xi = jax.random.normal(jax.random.key(0), (512, 2))
+    kick = jax.vmap(lambda n: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, 0.3, point, dt, n)[0])
+    v_new = jnp.concatenate([kick(xi), kick(-xi)])  # antithetic pairs: the sample mean of the noise is zero
+    assert float(jnp.mean(v_new**2)) == pytest.approx(v * v + 6 * D0 * dt, rel=1e-5)
+    assert float(jnp.max(v_new)) < 0.2 * v_tb  # sqrt(6 D0 dt) = 0.16 v_tb; the speed step gave 1 / x times this
+
+
+def test_kicks_without_a_thermal_cutoff_relax_slow_electrons_to_the_bath_maxwellian():
+    """Electrons in a 1 keV electron bath, started at 0.01 v_tb and kicked for 10 / nu_s(v_tb) with no thermal stop,
+    reach the bath Maxwellian, <v^2> = 3 T / m = 1.5 v_tb^2 (the Einstein relation of the operator). The tolerance is
+    four standard errors of the mean of 2000 samples, sqrt(1.5 / 2000) v_tb^2 each."""
+    from essos.background_species import nu_s_ab
+
+    species, point, n = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 2000
+    v_tb = float(species.get_v_thermal(0, point))
+    dt = 0.005 / float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v_tb, point, species))
+
+    def step(carry, k):
+        noise = jax.random.normal(jax.random.fold_in(jax.random.key(1), k), (n, 2))
+        return jax.vmap(lambda v, l, x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, l, point, dt, x))(
+            *carry, noise), None
+
+    v = jax.lax.scan(step, (jnp.full(n, 0.01 * v_tb), jnp.linspace(-0.9, 0.9, n)), jnp.arange(2000))[0][0]
+    assert float(jnp.mean(v**2)) / v_tb**2 == pytest.approx(1.5, abs=4 * np.sqrt(1.5 / n))
+
+
+def test_speed_kick_near_rest_has_finite_difference_derivatives():
+    """d v_new / d v of one kick from 1e-4 v_tb by jax.grad, jvp and vjp agrees with a central difference."""
+    species, point = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0])
+    v_tb = float(species.get_v_thermal(0, point))
+    dt, noise = 1e-8, jnp.array([0.7, -0.4])
+
+    def speed(v):
+        return collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, 0.3, point, dt, noise)[0]
+
+    v, h = 1e-4 * v_tb, 1e-7 * v_tb
+    grad = float(jax.grad(speed)(v))
+    assert np.isfinite(grad)
+    assert grad == pytest.approx(float((speed(v + h) - speed(v - h)) / (2 * h)), rel=1e-6)
+    assert float(jax.jvp(speed, (v,), (1.0,))[1]) == pytest.approx(grad, rel=1e-12)
+    assert float(jax.vjp(speed, v)[1](1.0)[0]) == pytest.approx(grad, rel=1e-12)
+
+
 @pytest.mark.parametrize("density", [0., 1e20, -1., np.nan])
 def test_coulomb_logarithm_preserves_positive_and_invalid_densities(density):
     value = float(coulomb_logarithm(M, Q, 0, V0, jnp.zeros(3), electron_background(density)))

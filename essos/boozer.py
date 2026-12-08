@@ -390,14 +390,18 @@ def _collision_rates(species, mass, charge, v, point):
 def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     """One Ito Euler-Maruyama step of the Lorentz and energy-scattering operator.
 
-    ``dv = (-nu_s v + v^-2 d(v^2 D)/dv) dt + sqrt(2 D dt) xi_1`` with
-    ``D = v^2 nu_par / 2``, and ``dlambda = -lambda nu_D dt +
-    sqrt((1 - lambda^2) nu_D dt) xi_2``.
+    The speed obeys ``dv = (-nu_s v + v^-2 d(v^2 D)/dv) dt + sqrt(2 D) dW_1`` with
+    ``D = v^2 nu_par / 2``. Its drift contains ``2 D / v``, which diverges as
+    ``v -> 0`` while ``D`` tends to a constant, so the step is taken in ``u = v^2``:
+    ``du = (-2 nu_s v^2 + 6 D + 2 v dD/dv) dt + 2 v sqrt(2 D dt) xi_1``, whose
+    coefficients are finite at ``v = 0``, and ``v = sqrt(|u|)``. The pitch obeys
+    ``dlambda = -lambda nu_D dt + sqrt((1 - lambda^2) nu_D dt) xi_2``.
     """
     nu_D, nu_s, nu_par, dnu_par = _collision_rates(species, mass, charge, v, point)
     D = 0.5 * v * v * nu_par
     dD = v * nu_par + 0.5 * v * v * dnu_par
-    v_new = jnp.abs(v + (-nu_s * v + 2 * D / v + dD) * dt + jnp.sqrt(2 * D * dt) * noise[0])
+    u = v * v + (-2 * nu_s * v * v + 6 * D + 2 * v * dD) * dt + 2 * v * jnp.sqrt(2 * D * dt) * noise[0]
+    v_new = jnp.sqrt(jnp.abs(u))
     lam = pitch - pitch * nu_D * dt + jnp.sqrt(jnp.maximum(1 - pitch**2, 0.0) * nu_D * dt) * noise[1]
     lam = jnp.where(jnp.abs(lam) > 1, jnp.sign(lam) * (2 - jnp.abs(lam)), lam)
     return v_new, jnp.clip(lam, -1.0, 1.0)

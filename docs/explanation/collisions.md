@@ -81,10 +81,20 @@ d\lambda = -\lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_2,
 $$
 
 with $\xi_{1,2}$ standard normal and $\lambda$ reflected back into $[-1, 1]$.
-The speed update is explicit, and its drift $2D/v$ grows as $v \to 0$. With
-`thermal_cutoff` lowered or set to zero, a particle that reaches speeds far
-below thermal can be kicked to a large speed, so keep the default or a larger
-cutoff.
+The drift $2D/v$ of the speed diverges as $v \to 0$, where $D$ tends to the
+constant $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$ with $G'(0) = 2/(3\sqrt\pi)$.
+The kick therefore steps $u = v^2$, whose Ito equation (from the one above by
+Ito's formula)
+
+$$
+du = \left(-2\nu_s v^2 + 6D + 2vD'\right)dt + 2v\sqrt{2D\,dt}\,\xi_1
+$$
+
+has coefficients that are finite at $v = 0$, and sets $v = \sqrt{|u|}$. Near
+rest $\nu_D \to \nu_\parallel$, the operator is isotropic diffusion in velocity,
+and one kick raises the mean of $v^2$ by $6D_0\,dt$, as for Brownian motion in
+three dimensions, however close to rest the marker starts. This holds with
+`thermal_cutoff` lowered or set to zero.
 
 **Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
 $\mathbf X$, the speed $v$ and the pitch $\xi = v_\parallel/v$ in the Stratonovich
@@ -101,8 +111,8 @@ $$
 
 where $\dot\xi_{\rm gc}$ is the collisionless pitch rate and the position has no
 noise. In Ito form the drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
-and $-\nu_D\xi$, the Boozer-tracer equations above. The code writes these in
-momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
+and $-\nu_D\xi$, the speed and pitch equations of the Boozer tracer above. The
+code writes these in momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
 
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
 Their diffusion tensor is the velocity-space tensor of the same operator,
