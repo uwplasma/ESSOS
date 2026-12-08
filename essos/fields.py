@@ -43,6 +43,7 @@ def evaluate(field, points, quantity="B", chunk_size=None):
 
 
 class MagneticField():
+    """Base class of the magnetic fields. A subclass gives ``B(points)``, the Cartesian field in T at a point ``(x, y, z)``, and the rest (``AbsB``, ``dB_by_dX``, ``curl_B``, ``gc_quantities``, ``evaluate``, ...) follows from it."""
     coordinates = "cartesian"
 
     def __init__(self):
@@ -170,6 +171,7 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
 
 
 class BiotSavart(MagneticField):
+    """Biot-Savart field of the filament coils ``coils`` (a :class:`essos.coils.Coils`), with ``B(points)`` and the vector potential ``A(points)`` in Cartesian coordinates. Its ``dofs`` are those of the coils."""
     def __init__(self, coils):
         self.coils = coils
         self._r_axis = None
@@ -332,6 +334,7 @@ def gamma_dashdash_from_gamma(gamma):
     ], axis=-1)
 
 class BiotSavart_from_gamma(MagneticField):
+    """Biot-Savart field of closed filaments given by their points ``gamma`` of shape ``(n_coils, n_points, 3)`` and ``currents``, with the derivatives of the curve taken by FFT when not given."""
     def __init__(self, gamma, gamma_dash=None, gamma_dashdash=None, currents=None):
         self.currents = currents
         self.gamma = gamma
