@@ -1,5 +1,5 @@
 Prescribed Alfvén perturbations
-==============================
+===============================
 
 ESSOS follows collisionless guiding centres in an equilibrium with imposed,
 time-dependent shear-Alfvén potentials. Analytical modes work in Boozer
@@ -218,7 +218,7 @@ The default destination is ``docs/_static/analytical_perturbations``. To review
 regenerated images separately, pass ``--output /path/to/figures``.
 
 Rerunning the loss benchmark
----------------------------
+----------------------------
 
 The reference equilibrium is committed at
 ``examples/input_files/wout_LandremanPaul2021_QA_lowres.nc``, SHA256

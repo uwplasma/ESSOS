@@ -352,7 +352,7 @@ def guiding_center_rhs(field, y, mu, mass, charge, *, t=0., perturbation=None):
     """Time derivative of ``(u, w, zeta, v_par)``; ``mu = v_perp^2 / (2 |B|)``.
 
     Optional prescribed potentials add q alpha B0 to the GC one-form and
-    q Phi to H (Paul et al., 2023, Eq. 8). |B0| and mu retain their reduced
+    q Phi to H (Paul et al., 2023, Eq. 8). ``|B0|`` and mu retain their reduced
     shear-Alfven meaning; kinetic energy is allowed to change.
     """
     s, r, theta, cos_t, sin_t, safe = _chart(y)
