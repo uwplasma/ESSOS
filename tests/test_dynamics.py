@@ -1262,7 +1262,12 @@ def test_connection_length_chunks_bound_reverse_mode_memory_and_split_over_devic
     # 16 seeds in chunks of at most 5 over 2 devices: 4 chunks of 4, no padded seeds, each chunk over both devices
     assert constraints == [((4, 4, 3), list(devices[:2]), (None, "dev"))]
     grads = [jax.grad(loss)(seeds[:, 2], *args) for args in ((None, devices[:1]), (5, devices[:2]))]
-    np.testing.assert_allclose(grads[1], grads[0], rtol=1e-12)
+    # The summed lengths are 2 |B| / pitch for every seed, so the exact gradient is zero and each computed one is the
+    # difference of two terms of size |B| / pitch < 2.3. Under grad both calls run on one device and differ only in
+    # how many seeds are batched, which changes the rounding of the CPU kernels: eps |B| / pitch = 5e-16 per step,
+    # summed over the steps. Linux x86 with jax 0.10.2 gives 5e-14 to 1.3e-13 for tolerances 1e-6 to 1e-10;
+    # macOS arm64 gives identical gradients.
+    np.testing.assert_allclose(grads[1], grads[0], rtol=0, atol=1e-12)
 
 
 def test_trace_field_lines_in_batches_matches_one_batch():
