@@ -111,9 +111,14 @@ def test_cartesian_lorentz_noise_is_orthogonal_to_v_up_to_energy_scattering():
     particles = Particles(initial_xyz=jnp.ones((1, 3)), mass=PROTON_MASS, charge=ELEMENTARY_CHARGE)
     diffusion = dynamics.LorentzCollisionsDiffusion.__wrapped__
     drift = dynamics.LorentzCollisionsDrift.__wrapped__
+    shapes = dynamics._maxwellian_shapes
+
+    def deflection_only(t):  # c = G(x)/x = 0 removes nu_par and nu_s; j = (3c - e)/t keeps its definition
+        _, e, _ = shapes(t)
+        return 0.0 * t, e, -e / t
+
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(dynamics, "nu_par_ab", lambda *args: 1e-30)  # zero has an infinite sqrt derivative
-        mp.setattr(dynamics, "nu_s_ab", lambda *args: 0.0)
+        mp.setattr(dynamics, "_maxwellian_shapes", deflection_only)
         mp.setattr(dynamics, "LorentzCollisionsDiffusion", diffusion)
         field = type("Zero", (), {"B_contravariant": staticmethod(lambda x: jnp.zeros(3))})()
         for k in range(5):

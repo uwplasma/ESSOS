@@ -123,10 +123,26 @@ with $P_v = \mathbf v\mathbf v/v^2$, $D_\parallel = p^2\nu_\parallel/2$,
 $D_\perp = p^2\nu_D/2$ and
 $a_{{\rm noise},i} = \tfrac12\sigma_{ik}\,\partial_{v_j}\sigma_{jk}$, where $\sigma$
 is the velocity block of the noise amplitude written above, with Diffrax's SPaRK
-solver. The drift differentiates $\sqrt{D}$, so it is not finite at $v = 0$ or
-with zero background density; use the Cartesian coefficients below for those
-cases. The case-file command line needs diffrax 0.7.1 or later for collisions,
-so Python 3.11 or later.
+solver. With $r_\parallel = v\sqrt{\nu_\parallel}$ and $r_\perp = v\sqrt{\nu_D}$ the
+velocity block of the noise is $\sigma = r_\parallel P_v + r_\perp(I - P_v)$, and the
+noise drift is, in closed form,
+
+$$
+\mathbf a_{\rm noise} = \left[\frac{(r_\parallel^2)'}{4v} + \frac{r_\parallel(r_\parallel - r_\perp)}{v^2}\right]\mathbf v.
+$$
+
+Both are evaluated with $G(x)/x$, $\operatorname{erf}(x)/x$ and
+$[3G(x) - \operatorname{erf}(x)]/x^3$, the shapes of the Cartesian coefficients
+below, so $(r_\parallel - r_\perp)/v^2$ and the bracket stay finite at $v = 0$. With
+zero density the drift is the Lorentz force and $\sigma = 0$. At rest the
+drift is zero and $\sigma = \sqrt{2D_0}\,I$ with $D_0$ the limit of
+$D = v^2\nu_\parallel/2$, since $\nu_D \to \nu_\parallel$ there. This needs a Coulomb
+logarithm that is positive at the speed in question. The ion-ion logarithm of a
+species that is also in the bath uses the test temperature $m_a v^2/3$: for
+protons in a 1 keV proton bath at $10^{20}$ m$^{-3}$ it is negative below
+0.035 m/s and $-\infty$ at rest, and the coefficients are undefined there. The
+case-file command line needs diffrax 0.7.1 or later for collisions, so Python
+3.11 or later.
 
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices.
