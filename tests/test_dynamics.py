@@ -1165,6 +1165,35 @@ def test_connection_length_flags_outside_seeds_and_step_exhaustion():
     assert jnp.all(jnp.isnan(result["lengths"])) and not jnp.any(result["hit"])
 
 
+def test_connection_length_over_devices_and_in_chunks_matches_one_device():
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [12.0, 0.0, 0.0], [0.3, 0.3, 0.1], [1.0, 0.0, 1.5]])
+    trace = lambda **kwargs: connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2,  # noqa: E731
+                                               max_length=20.0, **kwargs)
+    one = trace(devices=devices[:1])
+    for kwargs in ({"devices": devices[:2]}, {"devices": devices[:2], "chunk_size": 3},
+                   {"devices": devices[:1], "chunk_size": 2}):
+        result = trace(**kwargs)
+        np.testing.assert_allclose(result["lengths"], one["lengths"], rtol=1e-9)
+        np.testing.assert_allclose(result["strike_points"], one["strike_points"], atol=1e-9)
+        assert (result["hit"] == one["hit"]).all()
+        assert result["lengths"].devices() == {devices[0]}
+    with pytest.raises(ValueError, match="chunk_size"):
+        trace(chunk_size=0)
+
+
+def test_connection_length_in_chunks_differentiates_to_the_closed_form():
+    # forward length (1 - z) |B| / pitch, so d/dz = -|B| / pitch for seeds that hit the wall
+    pitch, seeds = 0.5, jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [0.3, 0.3, 0.1]])
+    loss = lambda z: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(pitch), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=2)["lengths"][:, 0])
+    np.testing.assert_allclose(jax.grad(loss)(seeds[:, 2]), -jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch,
+                               rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
+
+
 class _UniformCartesianField:
     def __init__(self, direction, magnitude=1.0):
         direction = jnp.asarray(direction, dtype=float)
