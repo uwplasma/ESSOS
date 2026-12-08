@@ -1194,6 +1194,13 @@ def test_connection_length_in_chunks_differentiates_to_the_closed_form():
                                rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
 
 
+def test_trace_field_lines_in_batches_matches_one_batch():
+    seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
+    lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
+                               particle_batch_size=size).trajectories for size in (None, 2)]
+    np.testing.assert_allclose(lines[1], lines[0], rtol=1e-12)
+
+
 class _UniformCartesianField:
     def __init__(self, direction, magnitude=1.0):
         direction = jnp.asarray(direction, dtype=float)

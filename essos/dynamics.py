@@ -1841,6 +1841,7 @@ def trace_field_lines(
     progress=True,
     label="field lines",
     devices=None,
+    particle_batch_size=None,
 ):
     """Trace field lines by toroidal angle or physical arclength.
 
@@ -1864,6 +1865,8 @@ def trace_field_lines(
         label: Text printed before compilation and after completion; set to
             ``None`` to suppress these two messages.
         devices: Optional explicit sequence of JAX devices.
+        particle_batch_size: Lines traced at once (split over the devices), or
+            ``None`` for all; bounds memory for many lines, see :class:`Tracing`.
     """
     if (toroidal_turns is None) == (length is None):
         raise ValueError("specify exactly one of toroidal_turns or length")
@@ -1892,6 +1895,7 @@ def trace_field_lines(
         stopping_criteria=stopping_criteria,
         progress=bool(progress),
         devices=devices,
+        particle_batch_size=particle_batch_size,
     )
     jax.block_until_ready(result.trajectories_xyz)
     if label is not None:
