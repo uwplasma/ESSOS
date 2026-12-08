@@ -23,7 +23,8 @@ The drifts are grad-B, curvature and E x B. These are the equations of Cary
 and Brizard (2009) with the parallel streaming written as $v_\parallel\mathbf b$
 instead of $v_\parallel\mathbf B^*/B^*_\parallel$ and the curvature drift
 carried by $\mathbf F$; they agree to first order in the gyroradius, and
-$\mathbf B\cdot\mathbf B^* = B B^*_\parallel$ is the phase-space Jacobian. In a VMEC field the same equations are written
+$\mathbf B\cdot\mathbf B^* = B B^*_\parallel$. The phase-space Jacobian is
+$B^*_\parallel$, times the spatial Jacobian in a curvilinear chart. In a VMEC field the same equations are written
 with covariant and contravariant components and the Jacobian $\sqrt g$ of
 $(s, \theta, \phi)$.
 
@@ -103,10 +104,10 @@ orbit by `gc_to_fullorbit`, at the gyrophase `phase_angle_full_orbit`.
 | Model | Equation | Parameter |
 |---|---|---|
 | `FieldLine`, `FieldLineAdaptative` | $d\mathbf x/dt = \mathbf B$ | $t$ in m/T |
-| `FieldLineArclength` | $d\mathbf x/d\ell = \mathbf b$ | arclength in m; independent of the field scale |
+| `FieldLineArclength` | $d\mathbf x/d\ell = \mathbf b$ | arclength in m for Cartesian fields; independent of the field scale |
 | `FieldLineToroidal` | $d\mathbf x/d\phi = \mathbf B/B^\phi$ | toroidal angle, for flux-coordinate fields |
 
-`trace_field_lines` picks the model from the extent you give, and
+For a flux-coordinate field the model normalizes the contravariant components by their Euclidean norm, which is not the physical arclength, so use it with Cartesian fields. `trace_field_lines` picks the model from the extent you give, and
 `connection_length` traces both ways to a wall.
 
 ## References

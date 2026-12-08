@@ -3,8 +3,11 @@
 Test particles of mass $m_a$ and charge $e_a$ collide with Maxwellian
 background species $b$ of density $n_b$, temperature $T_b$ and thermal speed
 $v_{tb} = \sqrt{2T_b/m_b}$, given by `BackgroundSpecies` (constants, or
-profiles in $s$ interpolated linearly) or by `[[species]]` tables of a case
-file. The source is `essos/background_species.py`.
+profiles of the first coordinate of the traced point, interpolated linearly) or
+by `[[species]]` tables of a case file. The interface takes densities in
+m$^{-3}$, temperatures in eV, masses in proton masses and charges in elementary
+charges; the equations on this page are in SI units with $T$ in J. The source is
+`essos/background_species.py`.
 
 ## Rates
 
@@ -15,20 +18,52 @@ $$
 \gamma_{ab} = \frac{e_a^2 e_b^2\ln\Lambda_{ab}}{4\pi\varepsilon_0^2 m_a^2},
 $$
 
-the deflection, parallel-diffusion and slowing-down rates are summed over the
-species (Helander and Sigmar 2002, ch. 3):
+the deflection and parallel-diffusion rates are summed over the species
+(Helander and Sigmar 2002, ch. 3):
 
 $$
 \nu_D = \sum_b \gamma_{ab} n_b\frac{\operatorname{erf}(x) - G(x)}{v^3}, \qquad
-\nu_\parallel = \sum_b 2\gamma_{ab} n_b\frac{G(x)}{v^3}, \qquad
-\nu_s = \sum_b \gamma_{ab} n_b\frac{m_a G(x)}{T_b v}.
+\nu_\parallel = \sum_b 2\gamma_{ab} n_b\frac{G(x)}{v^3}.
 $$
 
-$\ln\Lambda_{ab}$ is that of the NRL Plasma Formulary (2019, p. 34) for each
-pair: electron-electron, electron-ion, and ion-ion with the fast-ion form when
-the test particle is faster than the rms speed of $b$. Its speed
-dependence enters the derivatives of the rates. $G$ uses its series below
-$x = 0.25$, where the direct form cancels.
+The momentum-space diffusion coefficients are $D_\parallel = p^2\nu_\parallel/2$
+and $D_\perp = p^2\nu_D/2$ with $p = m_a v$, in (kg m/s)$^2$/s. In the speed variable the
+parallel one is $D = v^2\nu_\parallel/2 = \sum_b\gamma_{ab}n_b G(x)/v$.
+
+**The friction coefficient $\nu_s$.** In the code `nu_s_ab` is
+
+$$
+\nu_s = \sum_b \gamma_{ab} n_b\frac{m_a G(x)}{T_b v} = \sum_b\frac{m_a}{T_b}\,D_b,
+\qquad D_b = \gamma_{ab}n_b\frac{G(x)}{v},
+$$
+
+with $D = \sum_b D_b$ and $T_b = m_b v_{tb}^2/2$. Each term is the Einstein
+relation between the friction and the speed diffusion of bath $b$. For one bath,
+or several at a common temperature, it makes a Maxwellian of the test species at
+that temperature stationary when the drift also contains the divergence of the
+diffusion, as in the equations below. This $\nu_s$ is $m_a/(m_a + m_b)$ times the
+slowing-down frequency $\nu_s$ of Helander and Sigmar (2002), which is the
+coefficient that appears inside their test-particle operator. For $x \gg 1$,
+where $G \to 1/(2x^2)$, it tends at fixed Coulomb logarithm to
+$\sum_b (m_a/m_b)\gamma_{ab}n_b/v^3$, and the deflection rate $\nu_D$ supplies
+the rest of the parallel-momentum loss rate
+$(1 + m_a/m_b)\gamma_{ab}n_b/v^3$. The Cartesian coefficients below are the Ito
+form, whose first moment carries the factor $(m_a + m_b)/T_b$; it is the same
+operator written in another convention.
+
+$\ln\Lambda_{ab}$ follows the NRL Plasma Formulary (2019, ed. A. S. Richardson,
+p. 34) with these choices. Electron-electron uses the electron bath. Electron-ion
+uses the two cases below and above $T_e = 10 Z^2$ eV. Ion-ion uses the thermal
+form with the test temperature $m_a v^2/(3e)$ in eV, or the fast-ion form when
+$v^2 > 3T_b/m_b$, the rms speed of $b$; the other ordering conditions of the
+Formulary are not tested. Without an electron bath the electron density follows
+from quasineutrality and the electron temperature is the test temperature. The
+logarithm depends on the speed, and its derivative enters the derivatives of the
+rates, taken in each branch. The ion-ion logarithm is discontinuous at the
+switch speed (about 0.5% for 1 keV protons and electrons at $10^{20}$ m$^{-3}$),
+and no interface term is added, so a Maxwellian is only approximately
+stationary across it. $G$ uses its series below $x = 0.25$, where the direct
+form cancels.
 
 ## Monte Carlo steps
 
@@ -46,6 +81,28 @@ d\lambda = -\lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_2,
 $$
 
 with $\xi_{1,2}$ standard normal and $\lambda$ reflected back into $[-1, 1]$.
+The speed update is explicit, and its drift $2D/v$ grows as $v \to 0$. With
+`thermal_cutoff` lowered or set to zero, a particle that reaches speeds far
+below thermal can be kicked to a large speed, so keep the default or a larger
+cutoff.
+
+**Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
+$\mathbf X$, the speed $v$ and the pitch $\xi = v_\parallel/v$ in the Stratonovich
+form, with the collisionless drifts of the guiding-centre model added to the
+position and pitch equations. The speed equation has collisions only and does
+not include work by an electric field, so this model is valid for zero electric
+work. With $D = v^2\nu_\parallel/2$ and a prime for
+$d/dv$,
+
+$$
+dv = \left(-\nu_s v + \frac{2D}{v} + \frac{D'}{2}\right)dt + \sqrt{2D}\circ dW_1, \qquad
+d\xi = \left(\dot\xi_{\rm gc} - \frac{\nu_D}{2}\xi\right)dt + \sqrt{(1 - \xi^2)\nu_D}\circ dW_2,
+$$
+
+where $\dot\xi_{\rm gc}$ is the collisionless pitch rate and the position has no
+noise. In Ito form the drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
+and $-\nu_D\xi$, the Boozer-tracer equations above. The code writes these in
+momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
 
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
 Their diffusion tensor is the velocity-space tensor of the same operator,
@@ -59,28 +116,95 @@ temperature has zero flux.
 
 $$
 d\mathbf v = \left(\frac{q}{m}\mathbf v\times\mathbf B - \nu_s\mathbf v + \mathbf a_{\rm noise}\right)dt
-+ \frac{1}{m}\left(\sqrt{2D_\parallel}\,P_v + \sqrt{2D_\perp}\,(I - P_v)\right)d\mathbf W,
++ \frac{1}{m}\left(\sqrt{2D_\parallel}\,P_v + \sqrt{2D_\perp}\,(I - P_v)\right)\circ d\mathbf W,
 $$
 
 with $P_v = \mathbf v\mathbf v/v^2$, $D_\parallel = p^2\nu_\parallel/2$,
-$D_\perp = p^2\nu_D/2$ and $\mathbf a_{\rm noise}$ the noise-induced drift,
-with Diffrax's SPaRK solver. They need diffrax 0.7.1 or later, so Python 3.11
-or later.
+$D_\perp = p^2\nu_D/2$ and
+$a_{{\rm noise},i} = \tfrac12\sigma_{ik}\,\partial_{v_j}\sigma_{jk}$, where $\sigma$
+is the velocity block of the noise amplitude written above, with Diffrax's SPaRK
+solver. The drift differentiates $\sqrt{D}$, so it is not finite at $v = 0$ or
+with zero background density; use the Cartesian coefficients below for those
+cases. The case-file command line needs diffrax 0.7.1 or later for collisions,
+so Python 3.11 or later.
 
 Each particle has its own noise key, so results do not depend on batching or on
-the number of devices. Collisions are off outside the last closed flux surface.
+the number of devices.
+
+## Where collisions act
+
+The background species are evaluated at `point[0]`, the first coordinate of the
+traced point: $s$ for VMEC and Boozer fields, and $x$ in m for a Cartesian
+field. Profiles are held at their end values beyond the radial grid, so a
+profile given in $s$ must not be used with a Cartesian trace, where it would be
+sampled in $x$. No code switches collisions off at a surface. In a VMEC field,
+tracing with a guiding-centre collision model needs no user `condition`: the
+orbit stops at the exact crossing of the last closed flux surface unless an
+`exterior_field` is given. With one, the orbit continues outside as a
+collisionless guiding centre in that field, without the species, and resumes its
+collisions after returning to a depth `reentry_depth` inside the surface
+(default $10^{-3}$ of the minor radius). After `max_returns` re-entries (default
+16) the orbit ends with status 5. A Cartesian model with collisions has no such
+cutoff at a surface. The Boozer tracer stops a particle at $s = 1$.
+
+## Cartesian Landau coefficients
+
+`essos.collisions.maxwellian_cartesian_coefficients` gives the Ito drift,
+diffusion tensor and noise matrix of a test particle (mass $m$, charge $q$) of
+velocity $\mathbf v$ in a prescribed isotropic, nonrelativistic Maxwellian bath
+of species $b$, in SI units (kg, C, m$^{-3}$) with temperatures in eV, derived from Hirvijoki et
+al. (2013, Eqs. 1-12), whose coefficients are written with Rosenbluth potentials
+rather than these Maxwellian forms. With $s = |\mathbf v|^2$ (unrelated to the normalized flux), $t_b = s/v_{tb}^2$, $x = \sqrt{t_b}$ and
+
+$$
+P_b = \left[\frac{q}{m}\frac{q_b}{\sqrt{4\pi}\,\varepsilon_0}\right]^2\frac{n_b}{v_{tb}}, \quad
+c(t) = \frac{\operatorname{erf}x - 2x e^{-t}/\sqrt\pi}{2x^3}, \quad
+e(t) = \frac{\operatorname{erf}x}{x}, \quad
+j(t) = \frac{3c - e}{t},
+$$
+
+the sums over species of the Coulomb-logarithm weighted terms are
+
+$$
+a = \sum_b \ln\Lambda_b P_b\,c, \qquad
+b = \sum_b \ln\Lambda_b P_b\,\frac{e - c}{2}, \qquad
+h = \sum_b \ln\Lambda_b P_b\,\frac{j}{2v_{tb}^2},
+$$
+
+and the diffusion tensor, in m$^2$/s$^3$, and drift, in m/s$^2$, are
+
+$$
+\mathsf D = b\,\mathsf I + h\,\mathbf v\mathbf v^T, \qquad
+\mathbf A = \alpha\,\mathbf v, \qquad
+\alpha = \sum_b\left[-\frac{m + m_b}{T_b}\ln\Lambda_b\,P_b c + 2\,\frac{d\ln\Lambda_b}{ds}\,P_b c\right],
+$$
+
+with $T_b$ in J. The eigenvalue of $\mathsf D$ along $\mathbf v$ is $a$ and
+across it $b$. The noise matrix is the symmetric
+$\sigma = r_b\mathsf I + [2h/(r_a + r_b)]\,\mathbf v\mathbf v^T$ with
+$r_a = \sqrt{2a}$ and $r_b = \sqrt{2b}$ (a zero where its argument is not
+positive), so that $\sigma\sigma^T = 2\mathsf D$. The Coulomb logarithm may be a
+number, one per species, or a function of $s$ whose derivative adds the last term
+of $\alpha$. Invalid inputs (nonpositive mass, temperature or logarithm) return
+`NaN` (as are negative density and non-finite inputs); zero density or charge
+gives zero collisions. Where both eigenvalues of $\mathsf D$ vanish, the noise
+matrix is zero. Incompatible array shapes raise. Use it with a general-noise
+Ito integrator. Series replace the direct forms of $c$, $e$ and $j$ below
+$t_b = 1/16$.
 
 ## Checks
 
 - Slowing down of a fast alpha on electrons follows the Spitzer time (Stix
-  1972), with the exact $G(x)$ lowering the rate by 3% at $x = 0.22$.
+  1972). At $x = 0.22$ the exact $G(x)$ is 2.9% below its small-$x$ leading
+  term $2x/(3\sqrt\pi)$; this is an evaluation of the ESSOS formula.
 - The deflection rate reproduces the Rutherford pitch decay and the decay of a
   Maxwellian flow.
-- The Coulomb logarithm matches the Formulary formulas per pair.
+- The Coulomb logarithm matches the branches described above, per pair.
 
 ## References
 
 - A. H. Boozer and G. Kuo-Petravic, Phys. Fluids 24, 851 (1981).
 - P. Helander and D. J. Sigmar, Collisional Transport in Magnetized Plasmas (Cambridge University Press, 2002).
-- J. D. Huba, NRL Plasma Formulary (Naval Research Laboratory, 2019).
+- E. Hirvijoki, A. J. Brizard, A. Snicker and T. Kurki-Suonio, Phys. Plasmas 20, 092505 (2013).
+- A. S. Richardson, NRL Plasma Formulary (Naval Research Laboratory, 2019).
 - T. H. Stix, Plasma Phys. 14, 367 (1972).

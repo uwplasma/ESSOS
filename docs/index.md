@@ -44,8 +44,12 @@ howto/compare-with-other-codes
 :caption: Explanation
 
 explanation/guiding-centre-and-full-orbit
+explanation/integrators-and-gradients
 explanation/collisions
 explanation/losses
+explanation/field-evaluation
+explanation/rotational-transform
+explanation/helium-ash
 explanation/coil-objectives
 explanation/biot-savart
 ```
