@@ -233,6 +233,16 @@ deuterium and tritium; the
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
 
+`essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
+test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
+temperatures and positive pair Coulomb logs (values or differentiable functions
+of speed squared). See its docstring for shapes, units and conventions.
+
+For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
+`coeff.noise @ coeff.noise.T == 2*coeff.diffusion`, with a general-noise Ito
+integrator. Add the Lorentz force separately. The prescribed bath excludes
+field-particle response and the guiding-center coordinate transformation.
+
 ### Equilibria and fields
 
 - **VMEC** `wout` files (`Vmec`): stellarator-symmetric or not, with analytic
