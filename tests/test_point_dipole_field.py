@@ -92,6 +92,10 @@ def test_point_dipole_chunks_match_one_sum_in_value_and_reverse_mode_and_bound_m
     temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
         jnp.ones((4096, 3)), chunk).compile().memory_analysis().temp_size_in_bytes
     assert temp(64) < temp(4096) / 4
+    assert temp(2048) < temp(4096) / 3  # two chunks hold one chunk's temporaries, not two
+    default = PointDipoleField(positions, jnp.ones((4096, 3)))
+    np.testing.assert_allclose(default.B(points[0]), PointDipoleField(positions, jnp.ones((4096, 3)), 4096).B(points[0]),
+                               rtol=1e-13)
     with pytest.raises(ValueError, match="chunk_size"):
         PointDipoleField([[0, 0, 0]], [[0, 0, 1]], chunk_size=0)
     np.testing.assert_array_equal(PointDipoleField(jnp.zeros((0, 3)), jnp.zeros((0, 3))).B(points[0]), jnp.zeros(3))

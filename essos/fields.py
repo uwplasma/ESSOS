@@ -1130,29 +1130,35 @@ def _coordinates(field):
 
 
 def _point_dipoles(points, positions, moments, chunk=None):
-    """Field of point dipoles at one point, summed ``chunk`` dipoles at a time.
+    """Field of point dipoles at one point, summed in equal chunks of at most ``chunk`` dipoles.
 
-    Each scan step is checkpointed, so only chunk-sized temporaries are live, also in reverse mode. The last chunk is
-    filled with zero-moment copies of the last dipole, and the carry starts from the first chunk, as in _biot_savart.
+    Each chunk is checkpointed, so only one chunk's temporaries are live, also in reverse mode. The last chunk is
+    filled with zero-moment copies of the last dipole. The carry starts at zero times one dipole's field, so that
+    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart).
     """
     n = positions.shape[0]
     if n == 0:
         return jnp.zeros(3, jnp.result_type(points, positions, moments))
-    chunk = min(chunk or (256 if jax.default_backend() == "cpu" else 2048), n)
-    pad = -n % chunk
-    xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(-1, chunk, 3),
-          jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(-1, chunk, 3))
     x = jnp.asarray(points)
 
-    def step(B, c):
-        p, m = c
+    def dipole_sum(p, m):
         displacement = x - p
         distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
         projection = jnp.sum(m * displacement, axis=1, keepdims=True)
-        return B + jnp.sum((3 * projection * displacement - distance_squared * m) / distance_squared**2.5, axis=0), None
+        return jnp.sum((3 * projection * displacement - distance_squared * m) / distance_squared**2.5, axis=0)
 
-    B = step(0.0, [a[0] for a in xs])[0]
-    B = lax.scan(jax.checkpoint(step), B, [a[1:] for a in xs])[0] if len(xs[0]) > 1 else B
+    if chunk is None:  # on CPU smaller chunks are also faster; on GPU they only save memory
+        cpu = jax.default_backend() == "cpu"
+        chunk = n if n <= (2048 if cpu else 8192) else 1024 if cpu else 2048
+    if chunk >= n:
+        return (mu_0 / (4 * jnp.pi)) * dipole_sum(positions, moments)
+    chunks = -(-n // chunk)
+    chunk = -(-n // chunks)
+    pad = chunks * chunk - n
+    xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(chunks, chunk, 3),
+          jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(chunks, chunk, 3))
+    step = jax.checkpoint(lambda B, c: (B + dipole_sum(*c), None))
+    B = lax.scan(step, 0.0 * dipole_sum(positions[:1], moments[:1]), xs)[0]
     return (mu_0 / (4 * jnp.pi)) * B
 
 
@@ -1166,10 +1172,12 @@ class PointDipoleField(MagneticField):
     ``mu_0/(4*pi) * (3*(m . r)*r/|r|**5 - m/|r|**3)``. The field is singular
     at the dipole positions.
 
-    Dipoles are summed ``chunk_size`` at a time (default 256 on CPU and 2048 on
-    accelerators), each chunk recomputed in reverse mode, so the temporaries
-    per point stay bounded by the chunk for large permanent-magnet arrays,
-    also under ``grad``.
+    With ``chunk_size``, dipoles are summed in equal chunks of at most that
+    many, each chunk recomputed in reverse mode, so the temporaries per point
+    stay bounded by the chunk for large permanent-magnet arrays, also under
+    ``grad``. By default up to 2048 dipoles on CPU, or 8192 on accelerators,
+    are summed at once and larger arrays in chunks of 1024 or 2048, chosen
+    from ``jax.default_backend()`` rather than the device the field is on.
     """
 
     def __init__(self, positions, moments, chunk_size=None):
