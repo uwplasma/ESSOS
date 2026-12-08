@@ -489,6 +489,22 @@ def test_surface_classifier_signed_distance_for_circular_torus():
         SurfaceClassifier(surface, h=0.1, padding=0.0)
 
 
+def test_joining_particle_sets_concatenates_and_requires_matching_species():
+    a = Particles(initial_xyz=jnp.zeros((2, 3)), initial_vparallel_over_v=jnp.array([0.1, 0.2]))
+    b = Particles(initial_xyz=jnp.ones((3, 3)), initial_vparallel_over_v=jnp.array([0.3, 0.4, 0.5]))
+    both = a.join(b)
+    assert both.nparticles == 5 and both.energy == a.energy and both.charge == a.charge
+    np.testing.assert_allclose(both.initial_vparallel_over_v, [0.1, 0.2, 0.3, 0.4, 0.5])
+    np.testing.assert_allclose(both.initial_xyz[2:], 1.0)
+    for other in (Particles(initial_xyz=jnp.ones((1, 3)), charge=-1.0 * a.charge),
+                  Particles(initial_xyz=jnp.ones((1, 3)), mass=2 * a.mass),
+                  Particles(initial_xyz=jnp.ones((1, 3)), energy=2 * a.energy)):
+        with pytest.raises(AssertionError):
+            a.join(other)
+    with pytest.raises(AssertionError, match="non-Particles"):
+        a.join(object())
+
+
 def test_surface_classifier_tabulates_half_a_period_of_a_symmetric_surface():
     import types
     surface = SurfaceRZFourier.from_wout_file(str(Path(__file__).resolve().parents[1] / "examples" / "input_files"

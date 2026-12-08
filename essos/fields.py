@@ -344,6 +344,13 @@ class BiotSavart_from_gamma(MagneticField):
         self._r_axis = None
         self._z_axis = None
 
+    def _tree_flatten(self):
+        return (self.gamma, self._gamma_dash, self._gamma_dashdash, self.currents), None
+
+    @classmethod
+    def _tree_unflatten(cls, aux_data, children):
+        return cls(*children)
+
     @property
     def gamma_dash(self):
         if self._gamma_dash is None:
@@ -941,6 +948,11 @@ class NearAxisField(MagneticField):
 
     def B(self, points):
         return jacfwd(self.to_xyz)(points) @ self.B_contravariant(points)
+
+
+tree_util.register_pytree_node(BiotSavart_from_gamma,
+                               BiotSavart_from_gamma._tree_flatten,
+                               BiotSavart_from_gamma._tree_unflatten)
 
 
 class near_axis:

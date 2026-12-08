@@ -1020,7 +1020,19 @@ class SurfaceClassifier():
         return self.dist(jnp.array([rphiz[0], jnp.where(flip, self.period - phi, phi), jnp.where(flip, -rphiz[2], rphiz[2])]))[0][0]
     
 
+def _single_or_batch(single):
+    """Let a one-point signed-distance function also accept an ``(N, 3)`` array of points."""
+    def wrapped(xyz, surface):
+        if jnp.ndim(xyz) == 2:
+            return vmap(lambda p: single(p, surface)[0])(xyz)
+        return single(xyz, surface)
+    wrapped.__doc__ = single.__doc__
+    wrapped.__name__ = single.__name__
+    return wrapped
+
+
 @partial(jit, static_argnames=['surface'])
+@_single_or_batch
 def signed_distance_from_surface_jax(xyz, surface):
     """
     Compute the signed distances from points ``xyz`` to a surface.  The sign is
