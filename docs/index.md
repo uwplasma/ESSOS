@@ -34,6 +34,7 @@ tutorials/first-case-file
 
 howto/trace-alphas
 howto/optimize-coils
+howto/fields
 howto/run-on-gpu-and-hpc
 howto/compare-with-other-codes
 ```
@@ -54,6 +55,7 @@ explanation/biot-savart
 :caption: Reference
 
 command_line
+reference/file-formats
 reference/api
 examples/index
 reference/validation

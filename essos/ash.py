@@ -15,6 +15,7 @@ import numpy
 
 
 class HeliumResidence(NamedTuple):
+    """Result of the residence solve: the density, occupation time and source rate on the radial grid, the inventory, cost, mean occupation and residence times, the boundary particle rate, and the residuals and relative errors that check the forward and backward solves."""
     density_m3: object
     occupation_s: object
     source_rate_s: object
@@ -150,6 +151,7 @@ def check_helium_residence(result):
 
 
 class RestrictedResidence(NamedTuple):
+    """Result of :func:`restricted_residence`: the mean of ``min(T, H)`` over the markers, the escaped and failed fractions, its standard error, the effective sample size, and ``valid``."""
     restricted_mean_s: object
     escaped_fraction: object
     failed_fraction: object
@@ -198,6 +200,7 @@ def restricted_residence(exit_times_s, horizon_s, *, weights=None, failed=None):
 
 
 class TraceResponse(NamedTuple):
+    """Result of :func:`trace_response`: the fitted diffusion and convection, the largest misfit of the affine response, and ``valid``."""
     diffusion_m2_s: object
     convection_m_s: object
     fit_defect_m_s: object
