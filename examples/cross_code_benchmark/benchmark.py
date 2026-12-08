@@ -34,9 +34,9 @@ only the listed codes and keeps the others' records.
 counts in ``ANCHORS``: 3.5 MeV alphas born on one surface with density ``sqrt(g)`` and
 uniform pitch (``essos.dynamics.sample_births``), collisionless, lost at ``s = 1``.
 
-Results go to ``cross_code_benchmark.json``; ``MODE = "figure"`` draws
-``docs/cross_code_losses.png`` and ``docs/cross_code_bars.png`` from it, with
-the fate agreement taken over the particles on which SIMPLE and FIRM3D agree.
+Results go to ``cross_code_benchmark.json`` beside this script. Set ``MODE = "figure"``
+to plot the results as ``cross_code_losses.png`` and ``cross_code_bars.png`` in the same
+folder. The fate agreement uses the particles on which SIMPLE and FIRM3D agree.
 """
 
 import json
@@ -146,7 +146,13 @@ def vmec_angles(wout, bx, j, s, theta_b, zeta_b):
     return theta, phi
 
 
-def run_essos(births, speed, tmax, consts):
+def _pitch_drift(vpar, speed, field, pitch0):
+    """Max absolute drift of (1 - v_parallel²/v_birth²) B_birth/B."""
+    invariant = (1 - (vpar / speed)**2) * field[..., :1] / field
+    return float(np.max(np.abs(invariant - (1 - pitch0**2))))
+
+
+def run_essos(births, speed, tmax, consts, *, warmup=True, diagnostics=None):
     import jax
     from booz_xform_jax import Booz_xform
     from netCDF4 import Dataset
@@ -158,16 +164,31 @@ def run_essos(births, speed, tmax, consts):
     booz.read_wout(str(WOUT), flux=False)
     with Dataset(WOUT) as ds:
         dpsi_ds = float(ds["phi"][-1]) / (2 * np.pi)
-    field = BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds)
+        signgs = int(ds["signgs"][:])
+    field = BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds, signgs=signgs)
     mass, charge, _ = consts
     kw = dict(speed=speed, mass=mass, charge=charge, tmax=tmax, n_save=N_TIMES)
-    trace_boozer(field, *births.T, **kw, progress=False)  # compile
+    if warmup:
+        trace_boozer(field, *births.T, **kw, progress=False)  # compile
     start = time.perf_counter()
+    if diagnostics is not None:
+        print(f"ESSOS starting trace on {jax.devices()[0].device_kind}")
+        kw["progress"] = lambda done, total: print(f"ESSOS saved intervals {done}/{total}")
     res = trace_boozer(field, *births.T, **kw)
     run = time.perf_counter() - start
+    if diagnostics is None and res.failed.any():
+        raise RuntimeError(f"{res.failed.sum()} unresolved ESSOS trajectories")
+    if diagnostics is not None:
+        diagnostics["unresolved_indices"] = np.flatnonzero(res.failed).tolist()
+        states = res.states[:N_ENERGY]
+        points = states[..., :3].reshape(-1, 3)
+        B = np.asarray(jax.vmap(field.modB)(*points.T)).reshape(states.shape[:2])
+        diagnostics["pitch_drift"] = _pitch_drift(states[..., 3], speed, B, births[:N_ENERGY, 3:4])
     t_loss = np.where(res.lost, res.loss_times, np.inf)
     dt = 0.5 * abs(float(field.profiles(0.0)[0][1] / field.modB(0.0, 0.0, 0.0))) / (field.nfp * speed)
-    return t_loss, run, float(res.energy_error.max()), f"Dopri8, dt = {dt:.1e} s (defaults)"
+    resolved_errors = res.energy_error[~res.failed]
+    energy_error = float(resolved_errors.max()) if resolved_errors.size else None
+    return t_loss, run, energy_error, f"Dopri8, dt = {dt:.1e} s (defaults)"
 
 
 _FIELD = {}
@@ -182,7 +203,7 @@ def _boozer_chunk(args):
                       tol=TOL, mode="gc_noK", forget_exact_path=not keep,
                       stopping_criteria=[stop(1.0)], **_FIELD.get("extra", {}))
     t_loss = np.array([h[0, 0] if len(h) and h[0, 1] < 0 else np.inf for h in hits])
-    err = 0.0
+    err = pitch_err = 0.0
     if keep:
         field = _FIELD["field"]
         v2 = 2 * energy / mass
@@ -191,7 +212,8 @@ def _boozer_chunk(args):
             B = field.modB()[:, 0]
             mu = (v2 - v0**2) / (2 * B[0])
             err = max(err, float(np.abs((y[:, 4]**2 + 2 * mu * B) / v2 - 1).max()))
-    return t_loss, time.perf_counter() - start, err
+            pitch_err = max(pitch_err, _pitch_drift(y[:, 4], np.sqrt(v2), B, v0 / np.sqrt(v2)))
+    return t_loss, time.perf_counter() - start, err, pitch_err
 
 
 def _boozer_field(code):
@@ -231,11 +253,20 @@ def _boozer_field(code):
     _FIELD.update(field=field, trace=trace_particles_boozer, stop=MaxToroidalFluxStoppingCriterion)
 
 
-def run_boozer_code(code, births, speed, tmax, consts, cores):
+def run_boozer_code(code, births, speed, tmax, consts, cores, *, diagnostics=None):
     """SIMSOPT or FIRM3D on ``cores`` forked processes; field set-up excluded."""
     import multiprocessing as mp
 
     _boozer_field(code)
+    if diagnostics is not None:
+        from netCDF4 import Dataset
+
+        with Dataset(WOUT) as ds:
+            expected = float(ds["signgs"][:]) * float(ds["phi"][-1]) / (2 * np.pi)
+        psi0 = float(_FIELD["field"].psi0)
+        diagnostics.update(psi0=psi0, vmec_psi0=expected,
+                           flux_sign_matches=bool(np.sign(psi0) == np.sign(expected)))
+        print(f"{code} Boozer flux factor {psi0:.8g}, VMEC reference {expected:.8g}")
     stz, vpar = births[:, :3], births[:, 3] * speed
     _boozer_chunk((stz[:1], vpar[:1], 1e-7, *consts, False))  # build interpolation tables
     chunks = np.array_split(np.arange(len(births)), cores)
@@ -243,13 +274,19 @@ def run_boozer_code(code, births, speed, tmax, consts, cores):
     sub = np.array_split(np.arange(min(N_ENERGY, len(births))), cores)
     jobs += [(stz[i], vpar[i], tmax, *consts, True) for i in sub]
     with mp.get_context("fork").Pool(cores) as pool:
-        out = pool.map(_boozer_chunk, jobs, chunksize=1)
+        out = []
+        for result in pool.imap(_boozer_chunk, jobs, chunksize=1):
+            out.append(result)
+            if diagnostics is not None:
+                print(f"{code} finished chunk {len(out)}/{len(jobs)}")
     loss, energy = out[:cores], out[cores:]
+    if diagnostics is not None:
+        diagnostics["pitch_drift"] = max(o[3] for o in energy)
     return (np.concatenate([o[0] for o in loss]), max(o[1] for o in loss),
             max(o[2] for o in energy), f"RK45, tol = {TOL:g} (gc_noK)")
 
 
-def run_simple(simple_x, births, theta_v, phi_v, tmax, cores, consts):
+def run_simple(simple_x, births, theta_v, phi_v, tmax, cores, consts, *, diagnostics=None, field_type=2):
     mass, _, energy = consts
     n = len(births)
     with tempfile.TemporaryDirectory(prefix="simple_") as tmp:
@@ -261,12 +298,41 @@ def run_simple(simple_x, births, theta_v, phi_v, tmax, cores, consts):
         (tmp / "simple.in").write_text(
             "&config\n"
             f"trace_time = {tmax:.6e}\nntestpart = {n}\nnetcdffile = 'wout.nc'\n"
-            "isw_field_type = 2\nstartmode = 2\ncontr_pp = -1d10\ndeterministic = .True.\n"
+            f"isw_field_type = {field_type}\nstartmode = 2\ncontr_pp = -1d10\ndeterministic = .True.\n"
             f"n_d = {mass / proton:.8f}\nn_e = 2\nfacE_al = {3.5e6 * e / energy:.8f}\n/\n")
-        log = subprocess.run([str(Path(simple_x).resolve()), "simple.in"], cwd=tmp, check=True,
-                             env=dict(os.environ, OMP_NUM_THREADS=str(cores)),
-                             capture_output=True, text=True).stdout
+        process = subprocess.run([str(Path(simple_x).resolve()), "simple.in"], cwd=tmp,
+                                 env=dict(os.environ, OMP_NUM_THREADS=str(cores)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if process.returncode:
+            print(process.stdout)
+            process.check_returncode()
+        log = process.stdout
         codes = np.loadtxt(tmp / "orbit_exit_code.dat")
+        if diagnostics is not None:
+            from netCDF4 import Dataset
+
+            end = np.loadtxt(tmp / "times_lost.dat")
+            end = end[np.argsort(end[:, 0])]
+            completed = end[:, 1] >= tmax * (1 - 1e-10)
+            endpoints = end[completed, -5:]
+            if len(endpoints):
+                # VMEC stores |B| on the radial half mesh in the Nyquist basis.
+                with Dataset(WOUT) as ds:
+                    bm = np.asarray(ds["bmnc"][1:])
+                    xm, xn = np.asarray(ds["xm_nyq"][:]), np.asarray(ds["xn_nyq"][:])
+                    if bool(ds["lasym__logical__"].getValue()):
+                        raise ValueError("Endpoint diagnostic requires stellarator symmetry")
+                grid = (np.arange(len(bm)) + 0.5) / len(bm)
+                def mod_b(s, theta, phi):
+                    coeff = np.column_stack([np.interp(s, grid, mode) for mode in bm.T])
+                    return np.sum(coeff * np.cos(np.outer(theta, xm) - np.outer(phi, xn)), axis=1)
+                start_B = mod_b(births[completed, 0], theta_v[completed], phi_v[completed])
+                end_B = mod_b(*endpoints[:, :3].T)
+                pabs, pitch = endpoints[:, 3:].T
+                diagnostics["pitch_drift"] = float(np.max(np.abs(
+                    (1 - (pabs * pitch)**2) * start_B / end_B - (1 - births[completed, 3]**2))))
+                diagnostics["endpoint_energy_error"] = float(np.max(np.abs(pabs**2 - 1)))
+            diagnostics["unresolved_indices"] = (codes[~np.isin(codes[:, 1], [0, 1]), 0].astype(int) - 1).tolist()
     run = next(float(line.split("completed")[1].split()[0])
                for line in log.splitlines() if "tracing completed" in line)
     codes = codes[np.argsort(codes[:, 0])]
@@ -316,12 +382,27 @@ def _save(fig, name):
 
     fig.canvas.draw()
     Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3]).quantize(32).save(
-        HERE.parents[1] / "docs" / name, optimize=True)
+        HERE / name, optimize=True)
 
 
-WORKER = os.environ.get("BENCHMARK_WORKER")  # set only in the FIRM3D and DESC subprocesses this script starts
-if WORKER == "_desc":
-    TMP = Path(os.environ["BENCHMARK_TMP"])
+def _desc_fates(x, v, times, completed, lcfs_event):
+    """Return loss-time upper bounds, unresolved markers and valid interior samples."""
+    finite = np.isfinite(x).all(axis=-1) & np.isfinite(v).all(axis=-1)
+    crossed = finite & (x[..., 0] >= 1)
+    stop = crossed | ~finite
+    first = np.argmax(stop, axis=1)
+    rows = np.arange(len(x))
+    observed = stop.any(axis=1)
+    lost = (observed & crossed[rows, first]) | lcfs_event
+    failed = ~lost & (observed | ~completed)
+    # DESC pads saved states after an event. The next scheduled save bounds
+    # its time even when no exterior state appears in the saved trajectory.
+    upper = np.where(observed, times[first], times[-1])
+    return np.where(lost, upper, np.inf), failed, ~np.maximum.accumulate(stop, axis=1)
+
+
+def _desc_worker(tmp, *, warmup=True):
+    """DESC ``trace_particles`` (vacuum guiding centre, flux frame, Tsit5)."""
     import jax
 
     jax.config.update("jax_enable_x64", True)
@@ -330,8 +411,16 @@ if WORKER == "_desc":
                                 trace_particles)
     from desc.vmec import VMECIO
 
-    d = np.load(TMP / "in.npz")
-    eq = VMECIO.load(str(d["wout"]), L=24, M=8, N=8)
+    d = np.load(Path(tmp) / "in.npz")
+    from netCDF4 import Dataset
+
+    m = n = 8
+    if not warmup:
+        with Dataset(str(d["wout"])) as ds:
+            m = min(m, int(ds["mpol"][:]) - 1)
+            n = min(n, int(ds["ntor"][:]))
+    print(f"DESC fitting VMEC spectrum with L=24, M={m}, N={n}")
+    eq = VMECIO.load(str(d["wout"]), L=24, M=m, N=n)
     b, mass, speed = d["births"], float(d["consts"][0]), float(d["speed"])
     # VMECIO.load reverses the poloidal angle.
     ini = ManualParticleInitializerFlux(np.sqrt(b[:, 0]), -d["theta_v"], d["phi_v"], b[:, 3],
@@ -339,20 +428,38 @@ if WORKER == "_desc":
     ts = np.linspace(0, float(d["tmax"]), N_TIMES)
     model = VacuumGuidingCenterTrajectory(frame="flux")
     kw = dict(rtol=1e-7, atol=1e-7, throw=False, max_steps=10**7)
-    trace_particles(eq, ini, model, ts * 1e-6, **kw)  # compile
+    if warmup:
+        trace_particles(eq, ini, model, ts * 1e-6, **kw)  # compile
     start = time.perf_counter()
-    x, v = trace_particles(eq, ini, model, ts, **kw)
+    if not warmup:
+        print(f"DESC starting trace on {jax.devices()[0].device_kind}")
+    from diffrax import RESULTS
+
+    x, v, (_, _, result) = trace_particles(eq, ini, model, ts, return_aux=True, **kw)
     x, v = np.asarray(x), np.asarray(v)
     run = time.perf_counter() - start
-    gone = ~np.isfinite(x[:, :, 0]) | (x[:, :, 0] >= 1)
-    t_loss = np.where(gone.any(1), ts[gone.argmax(1)], np.inf)
-    # energy from the saved points while confined, with mu fixed at the start
-    inside = ~np.maximum.accumulate(gone, axis=1)
+    t_loss, failed, inside = _desc_fates(x, v, ts, np.asarray(result == RESULTS.successful),
+                                        np.asarray(result == RESULTS.event_occurred))
+    if warmup and failed.any():
+        raise RuntimeError(f"{failed.sum()} unresolved DESC trajectories")
+    if not inside[:, 0].all():
+        raise RuntimeError("Invalid DESC initial state")
     nodes = np.where(inside[..., None], x[..., :3], x[:, :1, :3]).reshape(-1, 3)
-    B = eq.compute("|B|", grid=Grid(nodes, sort=False))["|B|"].reshape(x.shape[:2])
+    B = np.concatenate([np.asarray(eq.compute("|B|", grid=Grid(batch, sort=False))["|B|"])
+                        for batch in np.array_split(nodes, (len(nodes) + 511) // 512)]).reshape(x.shape[:2])
     w = speed**2 * (1 - b[:, 3:4] ** 2)
     e = (v[..., 0] ** 2 + w * B / B[:, :1]) / (v[:, :1, 0] ** 2 + w) - 1
-    np.savez(TMP / "out.npz", t_loss=t_loss, run=run, energy=float(np.abs(e[inside]).max()))
+    pitch_residual = (1 - (v[..., 0] / speed)**2) * B[:, :1] / B - (1 - b[:, 3:4]**2)
+    np.savez(Path(tmp) / "out.npz", t_loss=t_loss, run=run, energy=float(np.abs(e[inside]).max()),
+             pitch_drift=float(np.abs(pitch_residual[inside]).max()),
+             unresolved_indices=np.flatnonzero(failed), m=m, n=n)
+
+
+WORKER = os.environ.get("BENCHMARK_WORKER")  # set in the FIRM3D and DESC subprocesses this script starts; "library" only defines the functions
+if WORKER == "_desc":
+    _desc_worker(os.environ["BENCHMARK_TMP"], warmup=True)
+elif WORKER == "library":
+    pass  # imported by matched.py and fieldline.py
 elif WORKER == "_firm3d":
     TMP = Path(os.environ["BENCHMARK_TMP"])
     d = np.load(TMP / "in.npz")
@@ -419,7 +526,7 @@ elif MODE == "alphas":
                                 sigma=float(np.sqrt(f * (1 - f) / len(t_loss))), run_s=float(run),
                                 energy_error=energy, curve=[float((t_loss <= t).mean()) for t in times],
                                 loss_times=[float(t) if np.isfinite(t) else None for t in t_loss])
-            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  run {run:8.2f} s  dE/E {energy}", flush=True)
+            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  run {run:8.2f} s  dE/E {energy}")
         _record(label, dict(wout=Path(WOUT).name, s=s, particles=n, tmax=TMAX,
                             times=times.tolist(), codes=record, host=_host(CORES)))
 
@@ -476,7 +583,7 @@ elif MODE == "anchors":
             k = r["lost"] / n
             r.update(particles=n, sigma=float(np.sqrt(k * (1 - k) / n)))
             print(f"{label:14s} {code:8s} lost {r['lost']}/{n} = {100 * k:.2f} +- {100 * r['sigma']:.2f}% "
-                  f"(published {published})  run {r['run_s']:.0f} s", flush=True)
+                  f"(published {published})  run {r['run_s']:.0f} s")
         data = json.loads(RECORD.read_text()) if RECORD.exists() else {}
         data.setdefault("anchors", {}).setdefault(label, {}).update(rows)
         RECORD.write_text(json.dumps(data, indent=1) + "\n")

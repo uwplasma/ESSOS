@@ -60,10 +60,58 @@ same report: ``|B.n|/|B|``, lengths, curvature, exact coil-coil distance,
 coil-plasma distance, linking number and forces.
 The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
+### Select coil variables
+
+Use `coils.free_dofs` to vary a subset of the names in `coils.dof_names`.
+The starting vector follows the order you give. The rebuilt coils retain the
+initial values of the other coefficients and currents, including those on other
+base coils. Print `coils.dof_names` to see the exact names for your coil set.
+The starting and trial vectors use the scaling of `coils.dofs`. The geometric
+coefficients are multiplied by `coils.curves.scaling` and the currents divided
+by `coils.currents_scale`.
+
+For `n_base_coils` base coils of Fourier order `M`, each index
+`i = 0, ..., n_base_coils - 1` has these degrees of freedom. The Fourier angle
+`t` runs from zero to `2π` around the coil parameterization.
+
+| Variable | Names for each base coil `i` |
+|---|---|
+| Center coordinates | `coil[i].xc(0)`, `coil[i].yc(0)`, `coil[i].zc(0)` |
+| Coefficients of `sin(m*t)` for `m = 1, ..., M` | `coil[i].xs(m)`, `coil[i].ys(m)`, `coil[i].zs(m)` |
+| Coefficients of `cos(m*t)` for `m = 1, ..., M` | `coil[i].xc(m)`, `coil[i].yc(m)`, `coil[i].zc(m)` |
+| Current | `coil[i].current` |
+
+The first x harmonic consists of `coil[i].xc(1) * cos(t)` and
+`coil[i].xs(1) * sin(t)`. For a loop initialized with `x = R cos(t)` and
+`y = R sin(t)`, adding `coil[0].xc(1)` lets the optimizer vary the x radius.
+Adding `coil[0].xs(1)` allows a phase change in the x harmonic and also changes
+its amplitude when the cosine coefficient is held fixed. To vary a shared
+circular radius, tie `coil[0].xc(1)` and `coil[0].ys(1)` to the same value.
+
+This example varies two coefficients to reduce the normal field on the surface
+from above.
+
+```python
+import jax
+
+start, rebuild = coils.free_dofs("coil[0].xc(1)", "coil[0].ys(1)")
+
+def loss(values):
+    return abs(BdotN_over_B(surface, BiotSavart(rebuild(values)))).sum()
+
+result = minimize(jax.jit(jax.value_and_grad(loss)), start, jac=True, method="L-BFGS-B")
+optimized = rebuild(result.x)
+```
+
+For current-only optimization, pass names such as `"coil[0].current"`.
+
+Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
+a circular coil’s axial position and current while holding its radius fixed.
+The TOML file beside the driver sets the targets and free variables.
+
 On a multi-core CPU, run a loss with separation, distance, linking or force
 terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
-devices, so each device repeats those terms, which made the gradient 3-13 times
-slower on 8-64 cores.
+devices, so each device repeats those terms.
 
 ## Other optimizers and targets
 

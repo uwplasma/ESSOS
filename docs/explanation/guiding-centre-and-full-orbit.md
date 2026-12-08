@@ -73,8 +73,7 @@ and the $\theta$, $\zeta$ numerators gain $\mp K f\partial_{\zeta,\theta} B$; th
 $\partial_\psi K$ terms cancel. As in the VMEC tracer, $(\sqrt s\cos\theta, \sqrt s\sin\theta)$
 replaces $(s, \theta)$ so that the axis is regular. The tests check conservation
 of energy and of the toroidal canonical momentum in axisymmetry, the bounce
-period of a trapped orbit against the pendulum period, and orbits against
-SIMSOPT's Boozer guiding-centre tracer at finite beta.
+period of a trapped orbit against the pendulum period.
 
 ## Full orbit
 

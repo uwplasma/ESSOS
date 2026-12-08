@@ -101,7 +101,7 @@ SCHEMA = {
         "coils": Key("path", None, "", "coils saved by Coils.to_json, traced in instead of the wout field"),
         "electric_field": Key("path", None, "V/m", "HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils"),
         "scale_to_aries_cs": Key("flag", Derived("true; false with coils"), "",
-                                 "scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; "
+                                 "scale the wout to ARIES-CS size (<B> 5.8646 T, a 1.7044 m); "
                                  "true with coils is an error"),
     },
     "optimize": {
@@ -395,6 +395,7 @@ def optimize(o, vmec, out):
     import numpy as np
 
     from essos.objective_functions import optimize_coils_for_wout
+    print("Starting coil optimization. The first objective evaluation may compile.", flush=True)
     coils, summary = optimize_coils_for_wout(vmec, **o)
     history = summary.pop("history")
     coils.to_json(out.path("coils.json"))
@@ -484,6 +485,7 @@ def trace(o, species, vmec, coils, electric_field, out):
     field = vmec if coils is None else BiotSavart(coils)
     lines, rng = o["model"] == "field_line", np.random.default_rng(o["seed"])
     n = len(o["positions"]) if "positions" in o else o["particles"]
+    print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.", flush=True)
     if "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
     elif o.get("birth") == "volume":
@@ -712,6 +714,7 @@ def run(parameters, folder=".", name="essos"):
                                  "python": platform.python_version()},
                        device=f"{device.platform}{'' if device.platform == 'cpu' else ' ' + device.device_kind} "
                               f"x{jax.device_count()}", wall_time_s={})
+    print(f"Loading magnetic field inputs on {out.summary['device']}.", flush=True)
     vmec = Vmec(files["wout"]) if "wout" in files else None
     if parameters["field"].get("scale_to_aries_cs", vmec is not None and "coils" not in files):
         before = {"volavgB_T": vmec.volavgB, "minor_radius_m": float(vmec.Aminor_p)}

@@ -1320,3 +1320,22 @@ def test_aries_cs_alpha_losses_match_vmex():
     sigma = np.hypot(np.sqrt(0.136 * 0.864 / n), 0.011)
     assert abs(result.lost.mean() - 0.136) < 3 * sigma
     assert 0 < result.energy_loss_fraction() <= result.lost.mean() + 1e-9  # collisionless: energy ratio 1 to roundoff
+
+
+def test_matched_fates_use_first_physical_crossing_or_failure(monkeypatch):
+    monkeypatch.setenv("BENCHMARK_WORKER", "library")
+    from examples.cross_code_benchmark.benchmark import _desc_fates
+
+    times = np.linspace(0, 1, 4)
+    radius = [[0.5, 0.8, 1.05, np.inf], [0.5, 0.6, np.inf, np.inf],
+              [0.5, 0.6, np.nan, 1.1], [0.5, 0.7, 0.8, 0.9], [0.5, 0.6, 0.8, 0.9]]
+    x = np.zeros((5, 4, 3))
+    x[..., 0] = radius
+    v = np.ones((5, 4, 1))
+    v[4, 1, 0] = np.nan
+    completed = np.array([False, False, False, True, False])
+    events = np.array([True, True, False, False, False])
+    loss, failed, interior = _desc_fates(x, v, times, completed, events)
+    np.testing.assert_array_equal(loss, [times[2], times[2], np.inf, np.inf, np.inf])
+    np.testing.assert_array_equal(failed, [False, False, True, False, True])
+    np.testing.assert_array_equal(interior.sum(axis=1), [2, 2, 2, 4, 1])
