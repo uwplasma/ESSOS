@@ -69,6 +69,7 @@ def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, ch
     return xyz_inits_full, v_inits
 
 class Particles():
+    """Charged particles for :class:`Tracing`: start points ``initial_xyz``, ``v_parallel / v`` at the start (random in ``[min_vparallel_over_v, max_vparallel_over_v]`` when not given), ``charge``, ``mass`` and kinetic ``energy`` in SI units (alphas of 3.52 MeV by default)."""
     def __init__(self, initial_xyz=None, initial_vparallel_over_v=None, charge=ALPHA_PARTICLE_CHARGE,
                  mass=ALPHA_PARTICLE_MASS, energy=FUSION_ALPHA_PARTICLE_ENERGY, min_vparallel_over_v=-1,
                  max_vparallel_over_v=1, field=None, initial_vxvyvz=None, initial_xyz_fullorbit=None, phase_angle_full_orbit = 0):
@@ -212,6 +213,7 @@ def _mu_collision_noise(vpar, mu, points, field, particles, species):
 def GuidingCenterCollisionsDiffusionMu(t,
                   initial_condition,
                   args) -> jnp.ndarray:
+    """Noise matrix of the guiding-centre stochastic equations for the state ``(x, y, z, v_par, mu)``, with ``v_par`` and ``mu`` scaled by the speed of light, from the collisions with ``species``."""
     x, y, z, vpar,mu = initial_condition
     field, particles,_,species,_ = args
     vpar=SPEED_OF_LIGHT*vpar
@@ -233,6 +235,7 @@ def GuidingCenterCollisionsDiffusionMu(t,
 def GuidingCenterCollisionsDriftMuStratonovich(t,
                   initial_condition,
                   args) -> jnp.ndarray:
+    """Stratonovich drift of the guiding-centre stochastic equations for the state ``(x, y, z, v_par, mu)``, with ``v_par`` and ``mu`` scaled by the speed of light."""
     x, y, z,vpar,mu = initial_condition
     field, particles,electric_field,species,tag_gc = args
     vpar=SPEED_OF_LIGHT*vpar
@@ -289,6 +292,7 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
 def GuidingCenterCollisionsDriftMuIto(t,
                   initial_condition,
                   args) -> jnp.ndarray:
+    """Ito drift of the guiding-centre stochastic equations for the state ``(x, y, z, v_par, mu)``, with ``v_par`` and ``mu`` scaled by the speed of light."""
     x, y, z,vpar,mu = initial_condition
     field, particles,electric_field,species,tag_gc = args 
     vpar=SPEED_OF_LIGHT*vpar
@@ -334,6 +338,7 @@ def GuidingCenterCollisionsDriftMuIto(t,
 def GuidingCenterCollisionsDiffusion(t,
                   initial_condition,
                   args) -> jnp.ndarray:
+    """Noise matrix of the guiding-centre stochastic equations for the state ``(x, y, z, v, xi)``, with speed ``v`` and pitch ``xi = v_par / v``; only ``v`` and ``xi`` are diffused."""
     x, y, z, v,xi = initial_condition
     field, particles,electric_field,species,tag_gc = args
     q = particles.charge
@@ -360,6 +365,7 @@ def GuidingCenterCollisionsDiffusion(t,
 def GuidingCenterCollisionsDrift(t,
                   initial_condition,
                   args) -> jnp.ndarray:
+    """Drift of the guiding-centre stochastic equations for the state ``(x, y, z, v, xi)``, with speed ``v`` and pitch ``xi = v_par / v``: the guiding-centre motion plus slowing down and pitch-angle drift from ``species``."""
     x, y, z, v,xi = initial_condition
     field, particles,electric_field,species,tag_gc = args
     q = particles.charge
@@ -449,6 +455,7 @@ def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
 def LorentzCollisionsDiffusion(t,
             initial_condition,
             args) -> jnp.ndarray:
+    """Noise matrix of the full-orbit stochastic equations for the state ``(x, y, z, vx, vy, vz)`` from the collisions with ``species``."""
     x, y, z, vx, vy, vz = initial_condition
     field, particles,species = args
     q = particles.charge
@@ -476,6 +483,7 @@ def LorentzCollisionsDiffusion(t,
 def LorentzCollisionsDrift(t,
             initial_condition,
             args) -> jnp.ndarray:
+    """Drift of the full-orbit stochastic equations for the state ``(x, y, z, vx, vy, vz)``: the Lorentz force plus slowing down from ``species``."""
     x, y, z, vx, vy, vz = initial_condition
     field, particles,species = args
     q = particles.charge
@@ -504,6 +512,7 @@ def LorentzCollisionsDrift(t,
 def Lorentz(t,
             initial_condition,
             args) -> jnp.ndarray:
+    """Full-orbit equations of motion for the state ``(x, y, z, vx, vy, vz)``: ``dx/dt = v`` and ``dv/dt = (q / m) v x B``."""
     x, y, z, vx, vy, vz = initial_condition
     field, particles = args
     q = particles.charge
@@ -518,6 +527,7 @@ def Lorentz(t,
 def FieldLine(t,
               initial_condition,
               field) -> jnp.ndarray:
+    """Field-line equation for the state ``(x, y, z)``: ``dx/dt = B``, in the contravariant components of the field."""
     x, y, z = initial_condition
     position = jnp.array([x, y, z])
     B_contravariant = field.B_contravariant(position)

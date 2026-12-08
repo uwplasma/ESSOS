@@ -213,6 +213,7 @@ def surfacerzfourier_from_boundary(rbc, zbs, nfp, ntheta=30, nphi=30,
     
 
 class SurfaceRZFourier:
+    """Toroidal surface ``R(theta, phi)``, ``Z(theta, phi)`` from Fourier coefficients ``rc`` and ``zs`` (and ``rs``, ``zc`` when asymmetric), sampled on an ``ntheta`` by ``nphi`` grid, with its normals and areas."""
     def __init__(self, rc, zs, nfp, mpol, ntor, ntheta=30, nphi=30, close=True, range_torus='full torus',
                  scaling_type=2, scaling_factor=0, *, rs=None, zc=None):
         """Initialize a Fourier surface.

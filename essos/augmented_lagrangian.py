@@ -652,6 +652,7 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
 
 #Augmented lagrangian method classes
 class ALM(NamedTuple):
+    """The pair of functions ``init`` and ``update`` of an augmented-Lagrangian optimizer, in the style of optax."""
     init: Callable
     update: Callable
 

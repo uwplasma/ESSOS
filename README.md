@@ -318,6 +318,19 @@ toroidal flux through a polygon on a toroidal section, differentiable in the
 field and the vertices
 ([conventions and checks](docs/explanation/fields.md#flux-through-a-section)).
 
+### VMEC MGRID fields
+
+Run [`examples/simple_examples/mgrid_from_coils.py`](examples/simple_examples/mgrid_from_coils.py)
+to export the included Landreman-Paul QA coils, load the file as a magnetic
+field, and compare its interpolated field with direct Biot-Savart. It prints
+the differences and saves a plot; the maximum difference at its four sample
+points is about 0.2%. Accuracy depends on grid resolution and distance from
+the coils, so compare in your region of interest before using a grid.
+
+The cylindrical grid covers one field period in phi. The field repeats across
+periods, and R and Z queries are clamped to the grid bounds, so set the bounds
+to cover the region you intend to evaluate.
+
 ### Alpha-particle confinement
 
 ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
@@ -377,8 +390,8 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-Launching on GPUs and Slurm nodes is described in
-[run on GPUs and HPC](docs/howto/run-on-gpu-and-hpc.md).
+The [GPU and HPC guide](docs/howto/run-on-gpu-and-hpc.md) covers runs on
+several nodes.
 
 ## Performance and platforms
 

@@ -12,7 +12,7 @@ from essos.constants import mu_0
 
 
 def potential_modes(nfp, mpol, ntor):
-    """Stellarator-symmetric modes: m = 0 with n = 1..ntor, and m = 1..mpol with |n| <= ntor."""
+    """Stellarator-symmetric modes: m = 0 with n = 1..ntor, and m = 1..mpol with ``|n| <= ntor``."""
     n = jnp.arange(-ntor, ntor + 1)
     xm = jnp.concatenate((jnp.zeros(ntor), jnp.repeat(jnp.arange(1, mpol + 1), n.size)))
     xn = jnp.concatenate((jnp.arange(1, ntor + 1), jnp.tile(n, mpol)))
