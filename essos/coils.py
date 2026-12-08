@@ -128,8 +128,9 @@ class Curves:
     @property
     def dof_names(self):
         """Names ordered exactly like :attr:`Curves.dofs` flattened in C order."""
-        coefficients = ["0"] + [f"{kind}({mode})" for mode in range(1, self.order + 1)
-                                  for kind in ("s", "c")]
+        coefficients = ["c(0)"] + [
+            f"{kind}({mode})" for mode in range(1, self.order + 1) for kind in ("s", "c")
+        ]
         return tuple(f"coil[{coil}].{axis}{coefficient}"
                      for coil in range(self.n_base_curves) for axis in "xyz"
                      for coefficient in coefficients)
@@ -729,6 +730,50 @@ class Coils:
         coils = self.copy()
         coils.dofs = dofs
         return coils
+
+    def free_dofs(self, *names):
+        """Return the initial values and a callable that rebuilds coils with those DOFs replaced.
+
+        Select unique names from :attr:`dof_names` in optimizer order. The
+        callable takes a one-dimensional vector in the same order and keeps
+        the starting values of all other DOFs, with the usual coil symmetries.
+        Both vectors use the scaling of :attr:`dofs`. Curve coefficients are
+        multiplied by ``curves.scaling`` and currents divided by
+        ``currents_scale``.
+
+        With ``n_base_coils`` base coils and Fourier order ``M``, each index
+        ``i = 0, ..., n_base_coils - 1`` has the following names.
+
+        - ``coil[i].xc(0)``, ``coil[i].yc(0)``, and ``coil[i].zc(0)`` are
+          the constant Cartesian coordinates of the coil center.
+        - ``coil[i].xs(m)``, ``coil[i].ys(m)``, and ``coil[i].zs(m)`` multiply
+          ``sin(m*t)`` in each coordinate for ``m = 1, ..., M``.
+        - ``coil[i].xc(m)``, ``coil[i].yc(m)``, and ``coil[i].zc(m)`` multiply
+          ``cos(m*t)`` in each coordinate for ``m = 1, ..., M``.
+        - ``coil[i].current`` is the base-coil current DOF.
+
+        Here ``t`` is the angle around the coil parameterization, in radians.
+        The first x harmonic has two terms, ``coil[i].xc(1) * cos(t)`` and
+        ``coil[i].xs(1) * sin(t)``. Use ``print(coils.dof_names)`` to list the
+        exact names for a particular coil set.
+        """
+        if len(set(names)) != len(names):
+            raise ValueError("free DOF names must be unique")
+        by_name = {name: i for i, name in enumerate(self.dof_names)}
+        try:
+            indices = jnp.asarray([by_name[name] for name in names], dtype=int)
+        except KeyError as exc:
+            raise ValueError(f"unknown coil DOF {exc.args[0]!r}") from exc
+        coils = self.copy()
+        starting = coils.dofs
+
+        def rebuild(values):
+            values = jnp.asarray(values)
+            if values.shape != indices.shape:
+                raise ValueError(f"expected {len(names)} free DOF values in a one-dimensional vector")
+            return coils.with_dofs(starting.at[indices].set(values))
+
+        return starting[indices], rebuild
 
     # TODO: remove x property. This is a placeholder for compatibility with the examples that need to be updated.
     # x property and setter 

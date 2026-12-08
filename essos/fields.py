@@ -8,6 +8,8 @@ from scipy import ndimage
 from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
+from solvax import certified_root
+from essos.constants import mu_0
 from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B", chunk_size=None):
@@ -816,11 +818,14 @@ class Vmec():
     def flux_coordinates(self, xyz):
         """Invert :meth:`to_xyz`: a Cartesian point to (s, theta, phi), and the residual [m].
 
-        Newton iterations in (sqrt(s) cos theta, sqrt(s) sin theta), which is
-        regular on the axis, from the nearest of 12 x 32 nodes of the
-        cross-section at the point's phi. Points outside the LCFS return
-        s > 1 only as far as the extrapolated geometry allows; check the
-        residual.
+        Projected Newton iterations use (sqrt(s) cos theta, sqrt(s) sin theta)
+        and start from the nearest of 12 x 32 cross-section nodes. Check the
+        residual for clipped estimates, which have s <= 1 even outside the LCFS.
+        The implicit derivative of (s, theta) requires an interior root with
+        max R-Z error within 128 machine epsilons of the local half-width.
+        Clipped or unresolved estimates and the axis (where theta is undefined)
+        have zero (s, theta) derivatives. The residual is a diagnostic with
+        zero derivative. Phi remains the Cartesian azimuth.
         """
         R, Z = jnp.hypot(xyz[0], xyz[1]), xyz[2]
         phi = jnp.mod(jnp.arctan2(xyz[1], xyz[0]), 2 * jnp.pi)
@@ -830,27 +835,44 @@ class Vmec():
             p = self.to_xyz(jnp.array([x[0]**2 + x[1]**2, jnp.arctan2(x[1], x[0]), phi]))
             return jnp.array([jnp.hypot(p[0], p[1]), p[2]])
 
-        # The iterations run on constants. Differentiating them gives NaN once a step is exactly zero (the norm of
-        # the step); the converged point is differentiated by one more Newton step instead, whose value is exactly 0.
-        phi0, target0 = lax.stop_gradient((phi, target))
-        rho, theta = [a.ravel() for a in jnp.meshgrid(jnp.linspace(0.08, 1.0, 12),
-                                                     jnp.linspace(0, 2 * jnp.pi, 32, endpoint=False))]
-        seeds = jnp.stack([rho * jnp.cos(theta), rho * jnp.sin(theta)], 1)
-        x = seeds[jnp.argmin(jnp.sum((vmap(lambda x: rz(x, phi0))(seeds) - target0)**2, 1))]
+        def residual_at(x):
+            return rz(x, phi) - target
+
+        rho, theta = jnp.meshgrid(jnp.linspace(0.08, 1.0, 12), jnp.linspace(0, 2 * jnp.pi, 32, endpoint=False))
+        seeds = jnp.stack([rho * jnp.cos(theta), rho * jnp.sin(theta)], -1).reshape(-1, 2)
+        seed_rz = lax.stop_gradient(vmap(lambda x: rz(x, phi))(seeds))
+        seed_errors = seed_rz - lax.stop_gradient(target)
+        x = seeds[jnp.argmin(jnp.sum(seed_errors**2, axis=1))]
 
         def newton(x, _):
-            dx = jnp.linalg.solve(jacfwd(rz)(x, phi0), rz(x, phi0) - target0)
-            x = x - dx * jnp.minimum(1.0, 0.1 / (jnp.linalg.norm(dx) + 1e-300))
+            error = residual_at(x)
+            dx = jnp.linalg.solve(jacfwd(residual_at)(x), error)
+            next_x = x - dx * jnp.minimum(1.0, 0.1 / (jnp.linalg.norm(dx) + 1e-300))
             # Stay in s <= 1: beyond it the extrapolated map can fold back over the plasma.
-            return x / jnp.maximum(1.0, jnp.linalg.norm(x)), None
+            projected = next_x / jnp.maximum(1.0, jnp.linalg.norm(next_x))
+            return jnp.where(jnp.any(error), projected, x), None
 
         x, _ = lax.scan(newton, x, None, length=40)
-        x = lax.stop_gradient(x)  # reverse mode through the iterations is NaN once a step is exactly 0
-        step = jnp.linalg.solve(jacfwd(rz)(x, phi), rz(x, phi) - target)
-        residual = jnp.linalg.norm(rz(x, phi0) - target0)
-        x = x + (lax.stop_gradient(step) - step)
-        s = x[0]**2 + x[1]**2
-        return jnp.array([s, jnp.mod(jnp.arctan2(x[1], x[0]), 2 * jnp.pi), phi]), residual
+        x = lax.stop_gradient(x)
+        error = lax.stop_gradient(residual_at(x))
+        half_width = jnp.max(jnp.ptp(seed_rz.reshape(32, 12, 2)[:, -1], axis=0)) / 2
+        eps = jnp.finfo(x.dtype).eps
+        tol = 128 * eps * half_width
+        radius2 = x @ x
+        interior = ((32 * eps)**2 < radius2) & (radius2 < 1 - 32 * eps) & (jnp.max(jnp.abs(error)) <= tol)
+
+        # An inactive lane uses a constant identity equation so its transpose cannot send NaNs into a shared field.
+        start = jnp.where(interior, x, jnp.array([0.5, 0.0]))
+
+        def root_residual(u):
+            return jnp.where(interior, residual_at(u), u - start)
+
+        def polar(u):
+            return jnp.array([u[0]**2 + u[1]**2, jnp.mod(jnp.arctan2(u[1], u[0]), 2 * jnp.pi)])
+
+        root = certified_root(root_residual, start, solver=lambda _, u: u, tol=jnp.where(interior, tol, 0))
+        s_theta = jnp.where(interior, polar(root.root), lax.stop_gradient(polar(x)))
+        return jnp.append(s_theta, phi), jnp.linalg.norm(error)
 
 @tree_util.register_static
 class NearAxisField(MagneticField):
@@ -939,6 +961,121 @@ def _vmec_unflatten(aux, children):
 tree_util.register_pytree_node(Vmec, _vmec_flatten, _vmec_unflatten)
 
 
+@tree_util.register_pytree_node_class
+class MRXField(MagneticField):
+    """An MRX spline 2-form in coordinates ``(s, theta, phi)``.
+
+    The map ``Phi`` takes logical coordinates ``(r, theta_l, zeta)`` in one
+    field period to Cartesian space. The coordinates supplied to this field
+    are ``s = r**2``, ``theta = 2*pi*theta_l`` and ``phi = 2*pi*zeta/nfp``.
+    Here ``phi`` labels the map's toroidal sections. Its geometric azimuth
+    can vary across a section. The chart is singular at ``s = 0``.
+
+    ``basis.contract(raw, x)`` evaluates the logical 2-form coefficients
+    ``Bhat`` at ``x``. With ``D = dPhi/dx`` and ``J = det(D)``, the Cartesian
+    field is ``D @ Bhat / J``. The spline coefficients and the map are JAX
+    pytree children so field evaluations can be differentiated through them.
+    """
+
+    coordinates = "mrx"
+
+    def __init__(self, raw, basis, Phi, nfp):
+        self.raw, self.basis, self.Phi, self.nfp = raw, basis, Phi, int(nfp)
+
+    @classmethod
+    def from_mrx(cls, geometry, checkpoint=None, resolution=(12, 16, 16), degree=3, *, zeta=None):
+        """Load a checkpoint or compute the unit-L2 vacuum field on a VMEC or DESC domain.
+
+        A checkpoint supplies the mesh. Pass its original geometry and toroidal
+        coordinate convention (``zeta``) if it used a different MRX default.
+        Install MRX with ``pip install git+https://github.com/ToBlick/mrx.git``.
+        MRX defaults to float64 here unless ``MRX_DTYPE`` is already set.
+        """
+        os.environ.setdefault("MRX_DTYPE", "float64")
+        from mrx.geometry import build_sequence
+
+        if checkpoint is None:
+            mesh = dict(ns=tuple(resolution), p=degree)
+        else:
+            from mrx.relaxation.loop import checkpoint_attrs
+            mesh = dict(checkpoint_attrs(checkpoint))
+            mesh.pop("step", None)
+        if zeta is not None:
+            mesh["zeta"] = zeta
+
+        sequence = build_sequence(geometry, **mesh)
+        # Older MRX versions returned the operators alongside the sequence.
+        if isinstance(sequence, tuple):
+            sequence, _ = sequence
+        if checkpoint is None:
+            from mrx.nullspace import compute_nullspaces
+            compute_nullspaces(sequence)
+        space = sequence.odd
+        if checkpoint is None:
+            dofs = space.nullspace(2)[0]
+            dofs = dofs / space.l2_norm(dofs, 2)
+        else:
+            import h5py
+            with h5py.File(checkpoint, "r") as state:
+                dofs = jnp.asarray(state["B_n"][...])
+
+        basis = space.basis_2
+        raw = basis.raw_blocks(space.E(2).T @ dofs)
+        return cls(raw, basis, sequence.map, sequence.nfp)
+
+    def _logical(self, points):
+        s, theta, phi = points
+        r = jnp.sqrt(s)
+        period_angle = 2 * jnp.pi / self.nfp
+        zeta = phi / period_angle
+        period = jnp.floor(zeta)
+        cos = jnp.cos(period_angle * period)
+        sin = jnp.sin(period_angle * period)
+        rotation = jnp.array([[cos, -sin, 0.], [sin, cos, 0.], [0., 0., 1.]])
+        logical = jnp.array([r, jnp.mod(theta / (2 * jnp.pi), 1.), zeta - period])
+        scale = jnp.array([2 * r, 2 * jnp.pi, period_angle])
+        return logical, rotation, scale
+
+    def _frame(self, points):
+        logical, rotation, scale = self._logical(points)
+        derivative = jacfwd(self.Phi)(logical)
+        return rotation @ derivative, jnp.linalg.det(derivative), self.basis.contract(self.raw, logical), scale
+
+    @jit
+    def to_xyz(self, points):
+        logical, rotation, _ = self._logical(points)
+        return rotation @ self.Phi(logical)
+
+    @jit
+    def B(self, points):
+        derivative, jacobian, Bhat, _ = self._frame(points)
+        return derivative @ Bhat / jacobian
+
+    @jit
+    def B_contravariant(self, points):
+        _, jacobian, Bhat, scale = self._frame(points)
+        return scale * Bhat / jacobian
+
+    @jit
+    def B_covariant(self, points):
+        derivative, jacobian, Bhat, scale = self._frame(points)
+        return derivative.T @ (derivative @ Bhat) / (jacobian * scale)
+
+    @jit
+    def sqrtg(self, points):
+        logical, _, scale = self._logical(points)
+        return jnp.linalg.det(jacfwd(self.Phi)(logical)) / jnp.prod(scale)
+
+    def tree_flatten(self):
+        return (self.raw, self.Phi), (self.basis, self.nfp)
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        basis, nfp = aux
+        raw, Phi = children
+        return cls(raw, basis, Phi, nfp)
+
+
 class ExternalField(MagneticField):
     """A Cartesian field from a batched source, traced one point at a time.
 
@@ -990,6 +1127,64 @@ tree_util.register_pytree_node(ExternalField,
 def _coordinates(field):
     """The coordinates in which a field takes points and gives components: "vmec" (s, theta, phi) or "cartesian"."""
     return getattr(field, "coordinates", "cartesian")
+
+
+@tree_util.register_pytree_node_class
+class PointDipoleField(MagneticField):
+    """Magnetic field of point dipoles in Cartesian coordinates.
+
+    ``positions`` and ``moments`` have shape ``(n, 3)``, in metres and A m²
+    respectively. The optimization degrees of freedom are the moments.
+    At displacement ``r`` from a dipole of moment ``m``, its contribution is
+    ``mu_0/(4*pi) * (3*(m . r)*r/|r|**5 - m/|r|**3)``. The field is singular
+    at the dipole positions.
+    """
+
+    def __init__(self, positions, moments):
+        self.positions = 1.0 * jnp.asarray(positions)
+        if self.positions.ndim != 2 or self.positions.shape[1] != 3:
+            raise ValueError("Dipole positions must have shape (n, 3)")
+        self.dofs = moments
+
+    @property
+    def dofs(self):
+        return self.moments
+
+    @dofs.setter
+    def dofs(self, moments):
+        moments = 1.0 * jnp.asarray(moments)
+        if moments.shape != self.positions.shape:
+            raise ValueError("Dipole moments must have the same (n, 3) shape as positions")
+        self.moments = moments
+
+    @jit
+    def B(self, points):
+        displacement = jnp.asarray(points) - self.positions
+        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
+        projection = jnp.sum(self.moments * displacement, axis=1, keepdims=True)
+        terms = (3 * projection * displacement - distance_squared * self.moments) / distance_squared**2.5
+        return (mu_0 / (4 * jnp.pi)) * jnp.sum(terms, axis=0)
+
+    @jit
+    def sqrtg(self, points):
+        return 1.0
+
+    @jit
+    def to_xyz(self, points):
+        return points
+
+    @jit
+    def gc_quantities(self, points):
+        return _cartesian_gc_quantities(self, points)
+
+    def tree_flatten(self):
+        return (self.positions, self.moments), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        field = cls.__new__(cls)
+        field.positions, field.moments = children
+        return field
 
 
 class CombinedField(MagneticField):

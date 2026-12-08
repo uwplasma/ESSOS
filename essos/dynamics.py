@@ -26,7 +26,7 @@ import optimistix as optx
 import equinox.internal as eqxi
 from essos import tasks
 from essos.coils import Coils
-from essos.fields import BiotSavart, ExternalField, MagneticField, TimeDependentField, Vmec
+from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
@@ -1138,8 +1138,8 @@ class Tracing():
     without an electric field (``electric_field=None`` or ``Electric_field_zero()``) each state is
     (x, y, z, v_par) at the fixed kinetic energy ``particles.energy``. With any other electric-field object, also
     one whose field is zero, each state is (x, y, z, v_par, mu), with mu in J/T, constant, so that
-    m v_par^2 / 2 + mu ``|B|`` + q Phi is conserved. Positions are (s, theta, phi) for a ``Vmec`` field, else Cartesian
-    in m; v_par is in m/s.
+    m v_par^2 / 2 + mu ``|B|`` + q Phi is conserved. Positions are (s, theta, phi) for ``Vmec`` and ``MRXField``,
+    and Cartesian in m for Cartesian fields. The parallel velocity is in m/s.
 
     Adaptive models control the error of each state component with ``rtol`` (default 1e-8) and ``atol`` (default
     ``rtol``, in the units of that component); each is a scalar or has one entry per state component (not for VMEC
@@ -1177,6 +1177,8 @@ class Tracing():
         else:
             self.electric_field=electric_field
 
+        if isinstance(field, MRXField) and model and model.startswith("FullOrbit"):
+            raise ValueError("Full orbits require a field defined at Cartesian points")
         if isinstance(field, Coils):
             self.field = BiotSavart(field)
         else:
@@ -1252,7 +1254,9 @@ class Tracing():
         self.solver = solver
         if condition is None:
             self.condition = _never
-            if isinstance(field, Vmec):
+            if isinstance(field, MRXField):
+                self.condition = _vmec_edge
+            elif isinstance(field, Vmec):
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
             elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):

@@ -257,9 +257,19 @@ and regenerate the figure with `python docs/make_readme_figures.py neutral`.
   component `K` at finite beta.
 - **Coils** (`BiotSavart`), MGRID files (export and load), near-axis
   expansions, and `CombinedField` to trace a sum of fields as one.
+- **Point dipoles** (`PointDipoleField`): Cartesian fields with differentiable
+  vector moments. The [field-line example](examples/fieldline_tracing/trace_fieldlines_point_dipoles.py)
+  combines two dipoles with the Landreman-Paul QA coils.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
+- **MRX** (`MRXField`): trace field lines and guiding centers in a vacuum or
+  relaxed spline field. JAX can differentiate evaluations with respect to the
+  spline coefficients. Install [MRX](https://github.com/ToBlick/mrx) with
+  `pip install git+https://github.com/ToBlick/mrx.git`, then run
+  `python examples/fieldline_tracing/trace_fieldlines_mrx.py`. Edit the [paired
+  TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml) to change
+  the mesh or load a checkpoint with its original geometry.
 
 ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
 
