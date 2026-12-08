@@ -134,7 +134,7 @@ where $dt$ is the fixed step, and each increment $j$ is drawn from
 `fold_in(fold_in(PRNGKey(seed), marker_id), j)`. A marker's orbit does not
 depend on the other markers or on batching, for a fixed ensemble and marker ids;
 results on different devices can differ in the last bits. An adaptive step that crosses ticks ends on the
-last one and takes one Euler-Maruyama kick for them, from the summed
+last one and takes one collision kick for them, from the summed
 increments; a step shorter than one tick takes no kick. The step is also limited so that $\nu h \le 0.02$, with $\nu$ the
 largest collision rate at the step start, so the cap is $\max(dt, 0.02/\nu)$ and
 one tick can exceed it; this is

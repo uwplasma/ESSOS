@@ -94,7 +94,7 @@ def test_boozer_pitch_kick_keeps_the_speed_and_the_pitch_in_range():
     """The pitch noise does not change v, and |lambda| <= 1 even for nu_D dt >> 1."""
     species = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1e22]), jnp.array([1e2]))
     point, v, dt = jnp.array([0.5, 0.0, 0.0]), 1e6, 1e-3
-    noise = jax.random.normal(jax.random.key(0), (2000, 2)) * 3
+    noise = jax.random.normal(jax.random.key(0), (2000, 4)) * 3
     kick = jax.vmap(lambda pitch, x: collision_kick(species, PROTON_MASS, ELEMENTARY_CHARGE, v, pitch, point, dt, x))
     pitch = jnp.linspace(-1, 1, 2000)
     v1, lam1 = kick(pitch, noise)
