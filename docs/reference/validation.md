@@ -39,7 +39,8 @@ volume-averaged `|B|` (5.86 T). Apple M4 (load about 3 from other processes), 8 
 cores per code; compilation and field set-up excluded. DESC traces the first 32
 alphas only, on `VMECIO.load(wout, L=24, M=8, N=8)` with the half-mesh lambda fix of
 PlasmaControl/DESC#2352, and its times were taken with other DESC runs sharing the
-machine. Run with `examples/cross_code_benchmark/benchmark.py`.
+machine. Run with
+`examples/cross_code_benchmark/benchmark.py` ({doc}`../howto/compare-with-other-codes`).
 
 ![Alpha losses against time in three equilibria](../cross_code_losses.png)
 

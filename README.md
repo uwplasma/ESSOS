@@ -304,6 +304,19 @@ flux; the corresponding action for the `+e_phi` normal follows the clockwise
 boundary in `(R,Z)`. These primitives require separate boundary, quadrature,
 branch and transversality checks before use as a turnstile objective.
 
+### VMEC MGRID fields
+
+Run [`examples/simple_examples/mgrid_from_coils.py`](examples/simple_examples/mgrid_from_coils.py)
+to export the included Landreman-Paul QA coils, load the file as a magnetic
+field, and compare its interpolated field with direct Biot-Savart. It prints
+the differences and saves a plot; the maximum difference at its four sample
+points is about 0.2%. Accuracy depends on grid resolution and distance from
+the coils, so compare in your region of interest before using a grid.
+
+The cylindrical grid covers one field period in phi. The field repeats across
+periods, and R and Z queries are clamped to the grid bounds, so set the bounds
+to cover the region you intend to evaluate.
+
 ### Alpha-particle confinement
 
 ESSOS, FIRM3D, SIMPLE, SIMSOPT and DESC trace the same 256 collisionless 3.5 MeV

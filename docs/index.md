@@ -35,6 +35,7 @@ tutorials/first-case-file
 howto/trace-alphas
 howto/optimize-coils
 howto/run-on-gpu-and-hpc
+howto/compare-with-other-codes
 ```
 
 ```{toctree}
