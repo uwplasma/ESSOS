@@ -1,4 +1,5 @@
 import os
+import types
 import jax
 jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
@@ -1907,7 +1908,6 @@ def trace_field_lines(
     return result
 
 
-@eqx.filter_jit  # array leaves traced, anything else static: plain-object fields work as before
 def _connection_length(field, seeds, distance, max_length, tolerance, max_steps, chunk_size, mesh):
     """Forward and backward length, end point and hit flag of every seed; see :func:`connection_length`."""
     controller = PIDController(rtol=tolerance, atol=tolerance)
@@ -1942,6 +1942,16 @@ def _connection_length(field, seeds, distance, max_length, tolerance, max_steps,
     return tree_util.tree_map(lambda x: x.reshape(-1, *x.shape[2:]), out)
 
 
+_connection_length_cached = eqx.filter_jit(_connection_length)  # array leaves traced, everything else keys the cache
+
+
+def _keys_by_value(leaf):
+    """Whether a static leaf selects a cached compilation correctly: by value, or by identity for a function
+    without closure cells, as in ``jax.jit``. Other objects can change in place, so they get a fresh compilation."""
+    return (leaf is None or isinstance(leaf, (bool, int, float, complex, str, np.generic))
+            or (isinstance(leaf, types.FunctionType) and leaf.__closure__ is None))
+
+
 def connection_length(field, initial_conditions, wall, *, max_length,
                       tolerance=1.0e-8, max_steps=100000, chunk_size=None, devices=None):
     """Connection length and wall strike points of field lines.
@@ -1952,13 +1962,19 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     ``tolerance`` rather than limited by a sampling interval. The result is
     differentiable with respect to the seeds and field parameters.
 
-    The seeds are split over ``devices`` as in :class:`Tracing`, and a
-    differentiated call stays on the first device. The default is every local
-    GPU, or one device on CPU: 256 seeds sharded over 36 CPU devices ran out
-    of memory in testing, while 8 and 32 devices, and chunks of 72, did not.
-    With ``chunk_size`` the seeds are traced that many at a time (rounded up
-    to a multiple of the device count), each chunk recomputed in reverse
-    mode, so memory is bounded by the chunk instead of the number of seeds.
+    The seeds are split over ``devices`` as in :class:`Tracing`; a call under
+    ``jit`` or ``grad`` stays on the first device. The default is every local
+    GPU, or one device on CPU, where sharding over many devices can use far
+    more memory. With ``chunk_size`` the seeds are traced that many at a time
+    (rounded up to a multiple of the device count), each chunk recomputed in
+    reverse mode, so memory is bounded by the chunk instead of the number of
+    seeds.
+
+    The compiled program is reused when the field is a pytree of arrays and
+    plain values and the wall is such a pytree or a function without closure
+    cells (whose globals are read when it compiles, as in ``jax.jit``). Any
+    other object, such as a field or wall class that is not a pytree, is
+    compiled again on every call, so changes made to it in place are seen.
 
     Args:
         field: ESSOS-compatible Cartesian magnetic field.
@@ -1992,7 +2008,7 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     seeds = jnp.asarray(initial_conditions, dtype=float)
     n = len(seeds)
     traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((field, seeds)))
-    # As in Tracing, a differentiated call stays on one device.
+    # As in Tracing, a call under jit or grad stays on one device.
     count = 1 if traced else max(1, min(len(devices), n, chunk_size or n))
     chunk = None if chunk_size is None or n == 0 else -(-min(int(chunk_size), n) // count) * count
     padded = -(-n // (chunk or count)) * (chunk or count)  # every device and chunk gets equally many seeds
@@ -2004,9 +2020,11 @@ def connection_length(field, initial_conditions, wall, *, max_length,
         field = tree_util.tree_map(lambda x: _place_on_devices(x, every) if isinstance(x, jax.Array) else x, field)
         seeds = _place_on_devices(seeds, NamedSharding(mesh, PartitionSpec("dev")))
     distance = wall.evaluate_xyz if hasattr(wall, "evaluate_xyz") else wall
+    static = [x for x in tree_util.tree_leaves((field, distance)) if not eqx.is_array(x)]
+    solve = (_connection_length_cached if all(map(_keys_by_value, static))
+             else eqx.filter_jit(lambda *args: _connection_length(*args)))
     with jax.default_device(devices[0]):
-        out = _connection_length(field, seeds, distance, float(max_length), float(tolerance), int(max_steps), chunk,
-                                  mesh)
+        out = solve(field, seeds, distance, float(max_length), float(tolerance), int(max_steps), chunk, mesh)
     # gathered on the first device, so that the result combines with arrays committed there
     lengths, points, hit = tree_util.tree_map(lambda x: x[:n] if traced else device_put(x[:n], devices[0]), out)
     return {"lengths": lengths, "connection_length": jnp.sum(lengths, axis=1),

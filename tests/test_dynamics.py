@@ -1194,6 +1194,39 @@ def test_connection_length_in_chunks_differentiates_to_the_closed_form():
                                rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
 
 
+@jax.tree_util.register_pytree_node_class
+class PytreeHelicalSlabField(HelicalSlabField):
+    def tree_flatten(self):
+        return (self.pitch,), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        return cls(*children)
+
+
+class SlabWall:
+    def __init__(self, height):
+        self.height = height
+
+    def evaluate_xyz(self, xyz):
+        return self.height**2 - xyz[2] ** 2
+
+
+def test_connection_length_sees_fields_and_walls_changed_in_place():
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.3]])
+    lengths = lambda field, wall: connection_length(field, seeds, wall, max_length=20.0)["lengths"]  # noqa: E731
+    expected = lambda pitch, height: (  # noqa: E731
+        (height - seeds[:, 2]) * jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch)
+    field, wall = HelicalSlabField(0.5), SlabWall(1.0)
+    for pitch, height in ((0.5, 1.0), (0.25, 1.0), (0.25, 0.5)):  # a plain field and wall, compiled on every call
+        field.pitch, wall.height = pitch, height
+        np.testing.assert_allclose(lengths(field, wall)[:, 0], expected(pitch, height), rtol=1e-7)
+    field = PytreeHelicalSlabField(jnp.array(0.5))  # pytree field and closure-free wall: compiled once, pitch traced
+    for pitch in (0.5, 0.25):
+        field.pitch = jnp.array(pitch)
+        np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
+
+
 def test_trace_field_lines_in_batches_matches_one_batch():
     seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
     lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
