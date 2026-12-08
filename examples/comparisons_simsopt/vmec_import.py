@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT VMEC wout import and geometry for two equilibria, in error and run time."""
 import os
 from time import time
 import jax.numpy as jnp

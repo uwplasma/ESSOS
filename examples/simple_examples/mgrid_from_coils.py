@@ -37,11 +37,11 @@ direct = jax.vmap(direct_field.B)(points)
 imported = grid_field.B(points)
 relative_error = jnp.linalg.norm(imported - direct, axis=-1) / jnp.linalg.norm(direct, axis=-1)
 
-print("\nPoint       |B_direct| [T]   |B_MGRID| [T]   relative difference")
+print("\nPoint       |B_direct| [T]   |B_MGRID| [T]   relative difference", flush=True)
 for index, (original, restored, error) in enumerate(zip(direct, imported, relative_error), start=1):
     print(f"{index:>3}         {float(jnp.linalg.norm(original)):>12.6g}   "
-          f"{float(jnp.linalg.norm(restored)):>12.6g}   {float(error):>8.3%}")
-print(f"Maximum relative difference: {float(jnp.max(relative_error)):.3%}")
+          f"{float(jnp.linalg.norm(restored)):>12.6g}   {float(error):>8.3%}", flush=True)
+print(f"Maximum relative difference: {float(jnp.max(relative_error)):.3%}", flush=True)
 
 fig, ax = plt.subplots(figsize=(7, 4))
 ax.bar(range(1, len(points) + 1), 100 * relative_error)
@@ -51,4 +51,4 @@ ax.set_xticks(range(1, len(points) + 1))
 fig.tight_layout()
 fig.savefig(plot_file, dpi=150)
 plt.close(fig)
-print(f"Saved comparison plot to {plot_file}")
+print(f"Saved comparison plot to {plot_file}", flush=True)

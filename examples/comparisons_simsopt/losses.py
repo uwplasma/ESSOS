@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT coil curvature, length and separation losses for several stellarators."""
 import os
 from time import perf_counter as time
 import jax.numpy as jnp

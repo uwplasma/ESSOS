@@ -1,3 +1,4 @@
+"""Trace guiding-center protons from inside a VMEX free-boundary equilibrium across the LCFS to a wall; plot strikes."""
 import os
 number_of_processors_to_use = 4 # Parallelization, this should divide nparticles
 import dataclasses
@@ -17,7 +18,7 @@ from essos.dynamics import Tracing, Particles
 # coils and gives the field outside the LCFS (VmecExtender on the tabulated
 # coil field). Inside, ESSOS traces in VMEC coordinates; an orbit that crosses
 # the LCFS continues in Cartesian coordinates until it strikes the wall or
-# comes back inside. Requires VMEX (pip install vmex); a few minutes on a laptop.
+# comes back inside. Install VMEX with pip install vmex.
 
 # Input parameters
 tmax = 4e-5
