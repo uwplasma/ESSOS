@@ -124,6 +124,16 @@ $\nu_D\,dt \gg 1$, as near rest, the new pitch is uniform. The kick uses five
 independent standard normals: three for the speed, and two mapped to the
 uniform variates of $w$ and $\phi$ by the normal distribution function.
 
+The coefficients of the kick are written with the shapes $c = G(x)/x$ and
+$e = \operatorname{erf}(x)/x$ of the Cartesian coefficients below:
+$D = \sum_b\gamma_{ab}n_b\,c/v_{tb}$, $\nu_s = \sum_b\gamma_{ab}n_b m_a c/(T_b v_{tb})$
+and $v^2\nu_D = \sum_b\gamma_{ab}n_b(e - c)/v_{tb}$, all finite at $v = 0$. A kick
+from rest is therefore the isotropic Gaussian step with a uniform new direction;
+without collisions (zero density) it keeps $v$ and $\lambda$; and where
+$u_{\rm new} = 0$ the derivative of $v_{\rm new} = \sqrt{u_{\rm new}}$ is taken as
+zero, as for $|x|$ at 0, so values and derivatives are finite in all three
+cases.
+
 Near rest $D$ tends to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$, with
 $G'(0) = 2/(3\sqrt\pi)$ and $\gamma_{ab}$ at the rest value of the Coulomb
 logarithm, and $\nu_D \to \nu_\parallel$: collisions are isotropic diffusion in
