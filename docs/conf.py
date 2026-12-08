@@ -40,6 +40,9 @@ FOLDERS = {
     "particle_tracing_collisions": "Collisions",
     "fieldline_tracing": "Field-line tracing",
     "simple_examples": "Fields, coils and surfaces",
+    "comparisons_simsopt": "Comparisons with SIMSOPT",
+    "cross_code_benchmark": "Cross-code alpha-loss benchmark",
+    "paper": "Paper figures",
 }
 
 
@@ -62,8 +65,9 @@ def _write_gallery(app):
     """One page per folder of examples/, listing each file with its description and source."""
     folder_dir = Path(app.srcdir) / "examples"
     folder_dir.mkdir(exist_ok=True)
-    index = ["# Examples\n\nRun a Python example with `python example.py` or a case file with `essos case.toml` "
-             "from the folder of the example.\n\n```{toctree}\n:maxdepth: 1\n\n"]
+    index = ["# Examples\n\nEvery file of `examples/`, generated from the files themselves when the documentation is "
+             "built. Run a Python example with `python example.py` and a case file with `essos case.toml`, from the "
+             "folder of the example; most run in about a minute on a laptop CPU.\n\n```{toctree}\n:maxdepth: 1\n\n"]
     for folder, title in FOLDERS.items():
         files = sorted(p for p in (ROOT / "examples" / folder).glob("*") if p.suffix in (".py", ".toml", ".sbatch"))
         if not files:
