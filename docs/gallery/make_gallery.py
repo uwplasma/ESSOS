@@ -3,9 +3,10 @@
     python docs/gallery/make_gallery.py                        # every panel
     GALLERY_PANEL=poincare python docs/gallery/make_gallery.py    # one panel
 
-Each panel reruns its calculation in its own process and prints its wall time.
-The wall panel needs VMEX (pip install '.[vmex]'); the coils panel needs pyvista. The cross_code
-panel runs only on request and needs SIMPLE, FIRM3D and SIMSOPT (see its docstring).
+Run it from any folder with a Python that has ESSOS's dependencies. It imports the essos package of the tree
+it lives in, not an installed copy, and stops if another essos was imported first. Each panel reruns its
+calculation in its own process and prints its wall time. The wall panel needs VMEX (pip install '.[vmex]');
+the coils panel needs pyvista.
 """
 
 import os
@@ -16,6 +17,14 @@ import tempfile
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])  # also for subprocesses
+import essos
+
+if Path(essos.__file__).resolve().parent != ROOT / "essos":
+    sys.exit(f"make_gallery.py needs the essos of {ROOT}, but Python imported {essos.__file__}")
+
 import jax.numpy as jnp
 import matplotlib
 import numpy as np
@@ -25,7 +34,7 @@ import matplotlib.pyplot as plt
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-INPUTS = HERE.parents[1] / "examples" / "input_files"
+INPUTS = ROOT / "examples" / "input_files"
 COILS_JSON = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 DOCS = HERE.parent  # the figures of the docs pages
@@ -126,7 +135,7 @@ def draw_coils_and_surface(ax, coils, surface, bn, vmax):
     for curve in np.asarray(coils.gamma):
         ax.plot(*np.vstack([curve, curve[:1]]).T, color="0.2", lw=1.4)
     ax.set(xlim=(-16, 16), ylim=(-16, 16), zlim=(-8, 8))
-    ax.set_box_aspect((1, 1, 0.5), zoom=1.3)
+    ax.set_box_aspect((1, 1, 0.5), zoom=1.55)
     ax.view_init(elev=32, azim=-55)
     ax.set_axis_off()
 
@@ -332,7 +341,7 @@ def orbits():
 
 
 def dipoles():
-    """Field lines of the QA coils with two point dipoles; grey: the coils alone."""
+    """Field lines of the QA coils alone and with two point dipoles, at phi = 0."""
     from essos.coils import Coils
     from essos.dynamics import Tracing
     from essos.fields import BiotSavart, CombinedField, PointDipoleField
@@ -342,25 +351,24 @@ def dipoles():
     moments = np.array([[0.0, 200.0, 3000.0], [0.0, -100.0, 1600.0]])  # [A m^2]
     R0 = np.linspace(1.215, 1.40, 12)
     seeds = jnp.array([R0, 0 * R0, 0 * R0]).T
-    fig, ax = plt.subplots(figsize=(WIDTH * 0.55, 3.8))
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.8), sharex=True, sharey=True)
+    colors = plt.get_cmap(SEQUENTIAL)(np.linspace(0, 0.9, len(R0)))
     t0 = time.perf_counter()
-    for field, colors in ((coils, ["0.6"] * len(R0)),
-                          (CombinedField(coils, PointDipoleField(positions, moments)),
-                           plt.get_cmap(SEQUENTIAL)(np.linspace(0, 0.9, len(R0))))):
+    for ax, field, text in zip(axes, (coils, CombinedField(coils, PointDipoleField(positions, moments))),
+                               ("coils alone", "coils and two point dipoles")):
         trace = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=seeds,
                         maxtime=6000, times_to_trace=40000, atol=1e-9, rtol=1e-9, progress=False)
         for line, c in zip(np.asarray(trace.trajectories_xyz), colors):
-            ax.scatter(*section_points(line, 0.0, 2), s=0.5, color=c, lw=0, rasterized=True)
+            ax.scatter(*section_points(line, 0.0, 2), s=0.4, color=c, lw=0, rasterized=True)
+        ax.set_aspect("equal")
+        ax.set_xlabel("R [m]")
+        label(ax, text + r", $\phi = 0$")
     print(f"dipoles: {2 * len(R0)} field lines in {time.perf_counter() - t0:.0f} s")
-    ax.scatter(np.hypot(positions[:, 0], positions[:, 1]), positions[:, 2], marker="^", s=36, color=VERMILION,
-               zorder=3, label="point dipoles")
-    ax.scatter([], [], s=12, color="0.6", label="coils alone")
-    ax.set_aspect("equal")
-    ax.set_xlabel("R [m]")
-    ax.set_ylabel("Z [m]")
-    ax.legend(loc="lower right", markerscale=1.2)
-    label(ax, r"$\phi = 0$")
-    fig.tight_layout()
+    axes[1].scatter(np.hypot(positions[:, 0], positions[:, 1]), positions[:, 2], marker="^", s=36,
+                    color=VERMILION, zorder=3, label="point dipoles")
+    axes[1].legend(loc="lower right")
+    axes[0].set_ylabel("Z [m]")
+    fig.tight_layout(w_pad=2.0)
     save(fig, "dipoles.webp")
 
 
@@ -407,7 +415,7 @@ def wall():
     crossed = np.isfinite(np.asarray(trace.lcfs_times))
     struck = np.asarray(trace.wall_hits)
     fates = {"stay inside": (~crossed, BLUE),
-             "cross the LCFS and return": (crossed & ~struck & (np.asarray(trace.returns) > 0), ORANGE),
+             "cross the LCFS and return": (crossed & ~struck & (np.asarray(trace.returns) > 0), GREEN),
              "strike the wall": (struck, VERMILION)}
     print(f"wall: {n} protons for 40 us in {time.perf_counter() - t0:.0f} s;",
           {k: int(m.sum()) for k, (m, _) in fates.items()})
@@ -443,8 +451,7 @@ def wall():
                edgecolor="none")
     ax.set(xlim=(0, 360), ylim=(-180, 180), xticks=np.arange(0, 361, 90), yticks=np.arange(-180, 181, 90))
     ax.set_xlabel("toroidal angle of the strike [deg]")
-    ax.set_ylabel("poloidal angle on the wall [deg]")
-    label(ax, "0 deg outboard, 90 deg top")
+    ax.set_ylabel("poloidal angle on the wall [deg]\n(0 outboard, 90 top)")
     fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=5, markerscale=6)
     fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=2.0)
     save(fig, "wall.webp")
@@ -475,28 +482,29 @@ def coil_movie():
           f"loss {losses[0]:.4g} -> {losses[-1]:.4g}")
 
     full = SurfaceRZFourier.from_wout_file(str(WOUT), s=1, ntheta=48, nphi=128, range_torus="full torus")
-    picks = np.unique(np.round(np.geomspace(1, len(iterates), 30)).astype(int) - 1)
+    picks = np.unique(np.round(np.geomspace(1, len(iterates), 24)).astype(int) - 1)
     it = np.arange(1, len(losses) + 1)
     vmax, frames = 0.1, []
-    for k in list(picks) + [picks[-1]] * 8:
+    for k in list(picks) + [picks[-1]] * 6:
         coils_k = L.dofs_to_pytree(jnp.asarray(iterates[k]))["field"].coils
         bn = np.asarray(BdotN_over_B(full, BiotSavart(coils_k)))
-        fig = plt.figure(figsize=(6.8, 3.0), dpi=90)
-        ax3d = fig.add_axes((0.0, 0.0, 0.52, 1.0), projection="3d")
+        fig = plt.figure(figsize=(WIDTH, 3.6))
+        ax3d = fig.add_axes((0.0, 0.0, 0.55, 1.0), projection="3d")
         draw_coils_and_surface(ax3d, coils_k, full, bn, vmax)
-        ax3d.text2D(0.03, 0.95, f"iteration {k}, max |B.n|/|B| = {np.abs(bn).max():.3f}", transform=ax3d.transAxes)
-        cax = fig.add_axes((0.53, 0.25, 0.012, 0.5))
+        ax3d.text2D(0.03, 0.95, f"iteration {k},  max $|\\mathbf{{B}}\\cdot\\mathbf{{n}}|/|\\mathbf{{B}}|$ = {np.abs(bn).max():.3f}",
+                    transform=ax3d.transAxes)
+        cax = fig.add_axes((0.56, 0.25, 0.012, 0.5))
         bar = fig.colorbar(plt.cm.ScalarMappable(matplotlib.colors.Normalize(-vmax, vmax), cmap=DIVERGING),
                            cax=cax, ticks=[-vmax, 0, vmax])
         bar.set_label(r"$\mathbf{B}\cdot\mathbf{n}/|\mathbf{B}|$")
-        ax = fig.add_axes((0.72, 0.17, 0.26, 0.75))
+        ax = fig.add_axes((0.74, 0.15, 0.24, 0.78))
         ax.loglog(it, losses, color="0.8")
         ax.loglog(it[:k + 1], losses[:k + 1], color=BLUE)
         ax.plot(k + 1, losses[k], "o", color=VERMILION, ms=4)
         ax.set_xlabel("iteration + 1")
         ax.set_ylabel("loss")
         frames.append(frame(fig))
-    save_movie(frames, "coil_optimization.webp", 150, quality=30)
+    save_movie(frames, "coil_optimization.webp", 180, quality=25)
     frames[-1].quantize(256, method=Image.Quantize.MEDIANCUT).save(DOCS / "readme_coil_optimization.png", optimize=True)
     print(f"wrote readme_coil_optimization.png, {(DOCS / 'readme_coil_optimization.png').stat().st_size / 1e3:.0f} kB")
 
@@ -528,9 +536,9 @@ def particle_movie():
     g = np.asarray(SurfaceRZFourier.from_wout_file(str(WOUT), s=1, ntheta=24, nphi=72).gamma)
     g = np.concatenate([g, g[:, :1]], axis=1)
     frames, tail = [], 10
-    for i in list(range(4, len(t), 8)) + [len(t) - 1] * 6:
-        fig = plt.figure(figsize=(5.4, 3.4), dpi=90)
-        ax = fig.add_axes((0, 0, 1, 1), projection="3d")
+    for i in list(range(4, len(t), 10)) + [len(t) - 1] * 5:
+        fig = plt.figure(figsize=(WIDTH, 3.6))
+        ax = fig.add_axes((0.0, -0.15, 1.0, 1.3), projection="3d")
         ax.plot_surface(g[..., 0], g[..., 1], g[..., 2], color="0.55", alpha=0.25, linewidth=0, shade=False)
         for k in range(n):
             j = min(i, lost_at[k])
@@ -542,10 +550,13 @@ def particle_movie():
         ax.set_box_aspect((1, 1, 0.5), zoom=1.5)
         ax.view_init(elev=35, azim=-60 + 0.25 * i)
         ax.set_axis_off()
-        ax.text2D(0.03, 0.95, f"t = {t[i]:5.1f} $\\mu$s,  lost: {int((lost_at <= i).sum())} of {n}",
-                  transform=ax.transAxes)
+        fig.text(0.02, 0.97, f"t = {t[i]:5.1f} $\\mu$s of 100 $\\mu$s\nlost: {int((lost_at <= i).sum())} of {n}",
+                 va="top")
+        ax.plot([], [], "o-", color=BLUE, label="confined")
+        ax.plot([], [], "o-", color=VERMILION, label="left s = 1")
+        fig.legend(*ax.get_legend_handles_labels(), loc="upper right")
         frames.append(frame(fig))
-    save_movie(frames, "particle_movie.webp", 100, quality=45)
+    save_movie(frames, "particle_movie.webp", 125, quality=32)
 
 
 def docs_snippets():
@@ -594,68 +605,13 @@ def docs_snippets():
     save(fig, "../readme_particles.png")
 
 
-def cross_code():
-    """Alpha losses of ESSOS, SIMPLE, FIRM3D and SIMSOPT on the same births, from a fresh run of the benchmark driver.
-
-    Needs SIMPLE_X (path to simple.x) and FIRM3D_PYTHON (a Python with firm3d) in the environment, and SIMSOPT
-    importable here. Each code uses GALLERY_CORES cores (default 4); the QA equilibrium only.
-    """
-    import json
-    import re
-
-    saved = os.environ.get("GALLERY_RECORD")  # a record of an earlier run, to redraw it on another machine
-    if saved:
-        record = json.loads(Path(saved).read_text())
-    else:
-        driver = HERE.parents[1] / "examples" / "cross_code_benchmark" / "benchmark.py"
-        folder = Path(tempfile.mkdtemp())
-        (folder / "input_files").symlink_to(INPUTS)
-        (folder / "run").mkdir()
-        settings = {"SIMPLE_X": repr(os.environ["SIMPLE_X"]), "FIRM3D_PYTHON": repr(os.environ["FIRM3D_PYTHON"]),
-                    "CORES": os.environ.get("GALLERY_CORES", "4"),
-                    "CODES": '("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE")'}
-        text = driver.read_text()
-        for key, value in settings.items():
-            text = re.sub(rf"^{key} = .*$", f"{key} = {value}", text, count=1, flags=re.M)
-        text = text.replace("    equilibria = dict(EQUILIBRIA)", '    equilibria = {"QA": WOUT}')  # the QA case only
-        (folder / "run" / "benchmark.py").write_text(text)
-        t0 = time.perf_counter()
-        subprocess.run([sys.executable, "benchmark.py"], cwd=folder / "run", check=True)
-        record = json.loads((folder / "run" / "cross_code_benchmark.json").read_text())
-        keep = Path(tempfile.gettempdir()) / "essos_cross_code_record.json"
-        keep.write_text(json.dumps(record))
-        shutil.rmtree(folder)
-        print(f"cross code: {time.perf_counter() - t0:.0f} s; record kept outside the repository in {keep}")
-
-    colors = {"ESSOS": BLUE, "SIMPLE": ORANGE, "FIRM3D": GREEN, "SIMSOPT": PURPLE}
-    rec = record["QA"]
-    grid = np.geomspace(1e-6, rec["tmax"], 400)
-    fig, ax = plt.subplots(figsize=(WIDTH * 0.6, 3.0))
-    for code, c in colors.items():
-        r = rec["codes"][code]
-        t_loss = np.array([np.inf if x is None else x for x in r["loss_times"]])
-        ax.step(grid, 100 * (t_loss[:, None] <= grid).mean(0), where="post", color=c,
-                label=f"{code}, {100 * r['loss_fraction']:.1f}%")
-        print(f"cross code: {code} lost {100 * r['loss_fraction']:.1f} +- {100 * r['sigma']:.1f}%, "
-              f"energy error {r['energy_error']}")
-    ax.set_xscale("log")
-    ax.set_xlim(grid[0], grid[-1])
-    ax.set_ylim(0, None)
-    ax.set_xlabel("time [s]")
-    ax.set_ylabel("alphas lost [%]")
-    ax.legend(loc="upper left", title=f"{rec['particles']} alphas from s = {rec['s']:.2f}", alignment="left")
-    fig.tight_layout()
-    save(fig, "cross_code.webp")
-
-
 PANELS = {"coils": coils, "command_line_trace": command_line_trace, "poincare": poincare, "orbits": orbits,
           "dipoles": dipoles, "wall": wall, "coil_movie": coil_movie, "particle_movie": particle_movie,
           "docs_snippets": docs_snippets}
-OPTIONAL = {"cross_code": cross_code}  # needs SIMPLE, FIRM3D and SIMSOPT; run with GALLERY_PANEL=cross_code
 
 if PANEL:
     start = time.perf_counter()
-    {**PANELS, **OPTIONAL}[PANEL]()
+    PANELS[PANEL]()
     print(f"{PANEL}: {time.perf_counter() - start:.0f} s")
 else:
     for name in PANELS:

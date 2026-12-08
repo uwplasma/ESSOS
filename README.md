@@ -19,7 +19,8 @@ laptop CPU, a GPU or several nodes. Documentation:
 
 Coils for a quasi-axisymmetric (QA) boundary from
 `essos optimize_coils_2_distances.toml`, 33 s on a laptop CPU. The boundary is
-coloured by the remaining normal field: 0.12% of B on average, 0.88% at most.
+coloured by the remaining normal field, on a scale of ±1% of B: 0.12% on
+average, 0.88% at most.
 The picture is the ParaView files the run writes, read with pyvista
 ([ParaView files](#paraview-files)).
 
@@ -72,7 +73,10 @@ The run writes `alphas_trace.npz`. With `s = 0.5`, `particles = 192` and
 `time_s = 1e-2` (about 4 min on an idle laptop CPU) it gives the loss fraction in
 time with its binomial standard error, where the lost alphas leave the
 boundary, the birth pitch of lost and confined alphas, sample orbits, the loss
-times and the largest and median energy error. 15 of the 192 alphas are lost:
+times and the largest and median energy error. 15 of the 192 alphas are lost.
+All of them are born with `0 < v_par/v < 0.4`: for this sign of `v_par` the
+banana orbits of trapped and barely passing alphas sit outside the birth
+surface, and for the other sign inside it:
 
 ![Alpha losses from a command-line run: loss fraction, loss locations, birth pitch, orbits, loss times and energy error](docs/gallery/command_line_trace.webp)
 
@@ -140,7 +144,8 @@ stellarator symmetry. Losses compose with `+`; `L.grad` is the exact gradient
 and `L.value_and_grad` returns both from one pass. Below, coils for a VMEC
 boundary trading the normal field against length and curvature. The movie is
 this script: each frame is an L-BFGS-B iterate, with the boundary coloured by
-B.n/|B| and the loss (the sum of the three terms) on the right. The loss falls
+B.n/|B| on a scale of ±10% (the top image uses ±1%) and the loss (the sum
+of the three terms) on the right. The loss falls
 from 204 to 17.4 in 341 iterations and leaves at most 4.5% of B normal to the
 boundary; the case file behind the top image, with four coils per half period
 and distance terms, reaches 0.88%.
@@ -191,8 +196,9 @@ wall outside the plasma; failed orbits are counted apart
 
 ![Poincare sections at the start and the middle of a field period of the QA coils](docs/gallery/poincare.webp)
 
-Field lines of the QA coils from 14 starting points, 8 km each, at two toroidal
-angles. The snippet below draws the left panel with 8 starts.
+Field lines of the QA coils, 8 km each from 14 starting points, at two toroidal
+angles. The snippet below is the same calculation with 8 starting points and
+one section.
 
 ```python
 import jax.numpy as jnp
@@ -222,14 +228,15 @@ print(abs(tracing.energy()[:, -1] / particles.energy - 1).max())   # relative en
 ```
 
 In a VMEC equilibrium the start points are `(s, theta, phi)`. A passing and a
-trapped 3.5 MeV alpha from `s = 0.3` of the QA equilibrium at reactor size: the
-trapped one makes a banana and its parallel velocity changes sign. The middle
-panel overlays R and Z from all toroidal angles, so it spans the rotating
-cross-section.
+trapped 3.52 MeV alpha from `s = 0.3` of the QA equilibrium at reactor size:
+the trapped one makes a banana and its parallel velocity changes sign. Its two
+legs sit at different `s`, so `v_par` peaks at different values on them. The
+middle panel overlays R and Z from all toroidal angles, so it spans the
+rotating cross-section.
 
 ![A passing and a trapped alpha: orbit in VMEC coordinates, in R and Z, and parallel velocity in time](docs/gallery/orbits.webp)
 
-Thirty-two alphas from `s = 0.5` with random pitch, traced for 0.1 ms in 6 s;
+Thirty-two 3.52 MeV alphas from `s = 0.5` with random pitch, traced for 0.1 ms;
 the three that leave the boundary turn vermilion.
 
 ![Movie of 32 alpha guiding centres in the QA equilibrium](docs/gallery/particle_movie.webp)
@@ -310,9 +317,10 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   with its [TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml)
   ([install and details](docs/explanation/fields.md#mrx)).
 
-Two point dipoles next to the QA coils, from the field-line example above,
-break up the outer flux surfaces (grey: the coils alone; colour: with the
-dipoles; scattered points are field lines that no longer stay on a surface):
+Two point dipoles next to the QA coils, from the field-line example above
+(moments of 3.0 and 1.6 kA m² at R = 1.58 and 1.75 m), break up the
+outer flux surfaces; the scattered points are field lines that no longer stay
+on a surface:
 
 ![Poincare sections of the QA coils alone and with two point dipoles](docs/gallery/dipoles.webp)
 
@@ -340,13 +348,10 @@ ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
 alpha losses of the QA, ARIES-CS and W7-X equilibria. The
 [validation page](docs/reference/validation.md) has the comparison, and
 [`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
-Below, the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the QA
-equilibrium, traced for 10 ms by each code; the standard error of each loss
-fraction is about 1.7%. Panel `cross_code` of
-[`make_gallery.py`](docs/gallery/make_gallery.py) reruns it when SIMPLE, FIRM3D
-and SIMSOPT are installed.
-
-![Alpha losses against time in ESSOS, SIMPLE, FIRM3D and SIMSOPT for the same births in the QA equilibrium](docs/gallery/cross_code.webp)
+On 2026-12-08 the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the
+QA equilibrium, traced for 10 ms on 4 CPU cores per code, gave 7.0% lost in
+ESSOS, 7.4% in SIMPLE, 7.4% in FIRM3D and 8.6% in SIMSOPT, each with a standard
+error of 1.6 to 1.8%.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
@@ -432,8 +437,7 @@ Every image and movie above comes from
 [`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py), which reruns
 each calculation: under two minutes per panel on a laptop CPU, about four for
 the command-line trace. The wall panel needs VMEX and the coils panel pyvista. The
-cross-code panel runs only when asked, needs SIMPLE, FIRM3D and SIMSOPT, and
-took 23 min on 4 cores.
+script imports the essos of its own tree.
 
 ```sh
 python docs/gallery/make_gallery.py                           # every panel
