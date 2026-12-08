@@ -1,6 +1,6 @@
 # Field evaluation
 
-Every field gives $\mathbf B$ and the guiding-centre quantities at a point:
+Every field except the reduced Boozer spectrum gives $\mathbf B$ and the guiding-centre quantities at a point:
 $|B|$, $\nabla|B|$, $\nabla\times\mathbf b$ and $\boldsymbol\kappa$. Cartesian
 fields get the last three from one forward-mode Jacobian of $\mathbf B$
 (see [](biot-savart.md)). This page covers the fields that are not sums over
@@ -14,10 +14,11 @@ The coordinates are $(s, \theta, \phi)$ of VMEC (Hirshman and Whitson 1983), wit
 $\theta$ the VMEC poloidal angle and $\phi$ the toroidal angle.
 
 **Grids.** The full grid is $s_j = j/(n_s - 1)$ with spacing $\Delta s$, and the
-half grid is $s_{j+1/2} = s_j + \Delta s/2$ for $j \ge 1$ (VMEC's unused first
-row is dropped). The geometry tables `rmnc` and `zmns` live on the full grid.
+half grid is $s_{j-1/2} = (j - \tfrac12)\Delta s$ for $j \ge 1$ (VMEC's unused
+first row is dropped). The geometry tables `rmnc` and `zmns` live on the full grid.
 The Nyquist tables `bsupumnc`, `bsupvmnc` and `gmnc` (and `bmnc`) live on the
-half grid, and `xm_nyq`, `xn_nyq` are their mode numbers.
+half grid, and `xm_nyq`, `xn_nyq` are their mode numbers; `xn` already contains the
+field-period factor.
 
 **Geometry.**
 
@@ -43,22 +44,31 @@ $$
 so $\mathbf B\cdot\nabla s = 0$ exactly and $|B|^2 = B_iB^i$ holds to rounding.
 The wout's own `bmnc` and `bsub` tables are not summed: VMEC filters
 $B_u$, $B_v$ to the geometry spectrum before writing them, and they differ from
-`bsup` by up to $10^{-3}$. The Jacobian $\sqrt g$ is the `gmnc` table. The
+`bsup` by up to $10^{-3}$. The Jacobian $\sqrt g$ is the signed `gmnc` series, which approximates the
+coordinate determinant in m$^3$ for dimensionless $s$ and angles. The
 analytic $s$, $\theta$, $\phi$ gradients and Hessians of the sums, with one set of
 cosines and sines for all tables, give $\nabla|B|$, $\nabla\times\mathbf b$ and
 $\boldsymbol\kappa$ without automatic differentiation. `mode_tolerance`
 (default 0) drops a mode whose largest amplitude is below that fraction of its
-table's largest.
+table's largest; a mode is kept if it passes in any table of its group.
 
 **Radial interpolation near the axis.** A regular scalar has modes
 $\propto s^{m/2}$ on the axis. Each mode is divided by $s^p$, with
 $p = \min(m,\, 2 + m \bmod 2)/2$, interpolated, and multiplied back, so the
-$m > 0$ terms stay finite there. The interpolant is a $C^2$ cubic spline that
-passes through the grid values, linear in the first interval and a parabola
-past the last grid point, so it stays $C^2$ up to the LCFS. For $m > 0$ the
-axis row of a full-grid table is replaced by the extrapolation of the next two
-rows. With linear interpolation $\nabla|B|$ would jump at each grid point and
-adaptive orbits would chatter across it.
+$m > 0$ terms stay finite there. For $m \le 3$, $p = m/2$ and the scaled form
+gives the analytic leading power $s^{m/2}$. For $m \ge 4$, $p$ is 1 (even $m$)
+or 3/2 (odd $m$), below $m/2$, and the spline of the scaled coefficient is not
+forced to vanish on the axis. The reconstructed mode then keeps a leading power
+$s^p$ with a coefficient of order $h^2$, with $h$ the radial grid spacing, which
+falls about a hundredfold from $h = 1/5$ to $h = 1/50$. Regularity of these
+modes on the axis holds only to interpolation accuracy, and the Cartesian field
+is not claimed to be $C^1$ or $C^2$ there beyond the $m \le 3$ terms. This rule
+applies to the VMEC radial tables, not to `NearAxisField`. The interpolant is a
+$C^2$ cubic spline that passes through the grid values, linear in the first
+interval and a parabola past the last grid point, so it stays $C^2$ in $s$ up to
+the LCFS. For $m > 0$ the axis row of a full-grid table is replaced by the
+extrapolation of the next two rows. With linear interpolation $\nabla|B|$ would
+jump at each grid point and adaptive orbits would chatter across it.
 
 **The $\sqrt s$ chart.** $(s, \theta)$ is singular on the axis. For VMEC guiding
 centres `Tracing` integrates $(u, w) = \sqrt s\,(\cos a, \sin a)$ with
@@ -93,15 +103,17 @@ row ($\iota$ and $G$ extrapolated linearly, $I(0) = 0$). Inside the first
 surface $r_1$ each harmonic is two cubic pieces that join the spline at $r_1$
 in value, slope and curvature and start on the axis as
 $x^m(C_0 + C_1x^2 + C_2x^4)$ with $x = r/r_1$, the form of an analytic $|B|$
-(Landreman and Sengupta 2019). Hence $|B|$ is $C^1$ on the axis.
+(Landreman and Sengupta 2019). The two cubic pieces join with $C^2$ continuity
+and reproduce the analytic leading power $r^m$ for $m \le 3$; for $m \ge 4$ they
+do not, and regularity on the axis holds only to interpolation accuracy.
 
 **Mode selection.** `from_booz` drops modes whose amplitude never exceeds
 `mode_tolerance` (default $10^{-6}$) times the largest.
 
 **Angle table.** With `angle_grid` (default 6 points per shortest wavelength,
 or an `(ntheta, nzeta)` pair), the sum over modes is evaluated once on a
-uniform grid in $\theta$ and one field period of $\zeta$, with at least 16
-points in each angle, and then evaluated by periodic quintic B-splines in the
+uniform grid in $\theta$ and one field period of $\zeta$, with, for a scalar `angle_grid`,
+at least 16 points in each angle (an explicit pair is used as given), and then evaluated by periodic quintic B-splines in the
 angles with the radial cubic pieces. A step then costs the same for any number
 of modes. A scalar `angle_grid` is used only above `TABLE_MODES = 48` modes,
 where the table is cheaper than the direct sum. With `angle_grid=None`, or a
@@ -112,7 +124,7 @@ tracing at fixed geometry.
 
 **Flux sign.** The tracer's $\psi_0$ is $\mathrm{signgs}\cdot\mathrm{dpsi\_ds}$,
 with `dpsi_ds` $= \Phi_{\rm edge}/2\pi$ in Wb/rad and `signgs = -1` for VMEC's
-left-handed coordinates, so $\psi_0 = -\mathrm{dpsi\_ds}$ by default. An
+left-handed coordinates, so $\psi_0 = -\mathrm{dpsi\_ds}$ by default; $\psi_0$ is in Wb per toroidal radian. An
 optional second spectrum `K` holds $K = \mathbf B\cdot\partial\mathbf r/\partial\psi$
 for finite beta; it is built the same way.
 
@@ -141,18 +153,21 @@ stays bounded. `chunk_size` overrides this.
 planes of one field period, `nr` radii in `R` and `nz` heights in `Z` (default
 $32^3$, `R=(1, 2)`, `Z=(-0.5, 0.5)` m), and stores $(B_R, B_\phi, B_Z)$. It
 evaluates them by $C^2$ tricubic B-splines, periodic in $\phi$ and not-a-knot in
-$R$ and $Z$, that are exact at the nodes. $\mathbf B$ then converges as $h^4$ and
-$\nabla\mathbf B$ as $h^3$ in the grid spacing $h$. $\mathbf B$, $\nabla\mathbf B$ and the
+$R$ and $Z$, that are exact at the nodes. For a smooth source, away from guard
+regions, $\mathbf B$ then converges as $h^4$ and $\nabla\mathbf B$ as $h^3$ in
+the grid spacing $h$. $\mathbf B$, $\nabla\mathbf B$ and the
 guiding-centre quantities come from one $4\times4\times4$ stencil. Points outside
 the $(R, Z)$ box return `NaN`.
 
 With stellarator symmetry only half a period is evaluated, using
-$B_R(R, -\phi, -Z) = -B_R(R, \phi, Z)$ and even $B_\phi$, $B_Z$. It is used
-only when `nphi` is even, $Z$ is symmetric and the source declares the symmetry.
+$B_R(R, -\phi, -Z) = -B_R(R, \phi, Z)$ and even $B_\phi$, $B_Z$. It is chosen
+automatically only when `nphi` is even, $Z$ is symmetric and the source declares
+the symmetry (coils built with `stellsym=True`); it is never inferred from field
+values, and passing `stellsym=True` for another source skips that check.
 A source that jumps across a surface, such as the exterior field of a
 free-boundary equilibrium, takes `exclude=surface`: nodes inside the surface are
-not evaluated, and within `guard` cells (default 3) of it $\mathbf B$ comes from the
-source itself. `InterpolatedField.around(field, surface)` tabulates
+not evaluated, and within `guard` cells (default 3) of them, a dilation of the
+excluded nodes, $\mathbf B$ comes from the source itself. `InterpolatedField.around(field, surface)` tabulates
 $48\times48\times96$ nodes in the box of the surface plus a margin of 0.05 m.
 
 ## MRX and near-axis fields
@@ -161,7 +176,9 @@ $48\times48\times96$ nodes in the box of the surface plus a margin of 0.05 m.
 coordinates $(r, \theta_l, \zeta)$ of one field period to Cartesian space. The
 traced coordinates are $s = r^2$, $\theta = 2\pi\theta_l$ and
 $\phi = 2\pi\zeta/n_{fp}$. With $D = \partial\Phi/\partial x$, $J = \det D$ and
-the 2-form coefficients $\hat B$, the Cartesian field is $D\hat B/J$. The chart is
+the 2-form coefficients $\hat B$, the Cartesian field is $D\hat B/J$, with $D$ the
+derivative with respect to the logical coordinates and $J$ signed. Field periods
+are related by a rigid rotation. The chart is
 singular at $s = 0$, and full-orbit models do not accept this field.
 
 `NearAxisField` wraps a first-order pyQSC_JAX equilibrium in Boozer coordinates

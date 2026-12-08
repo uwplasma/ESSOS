@@ -4,7 +4,9 @@ This page lists what `Tracing`, `trace_field_lines`, `connection_length` and
 `trace_boozer` do by default, and how reverse- and forward-mode derivatives
 pass through them. The source is `essos/dynamics.py` and `essos/boozer.py`.
 All solvers come from Diffrax (Kidger 2021) except the Boozer tracer, which
-uses the explicit Runge-Kutta steps of SOLVAX.
+uses the explicit Runge-Kutta steps of SOLVAX, and `FullOrbit_Boris`, which is
+its own scan with checks at the saved times and no Diffrax step budget, failure
+flag or events.
 
 ## Defaults of `Tracing`
 
@@ -20,8 +22,9 @@ uses the explicit Runge-Kutta steps of SOLVAX.
 | `times_to_trace` | 100 | equally spaced saves, `t = 0` included |
 
 An error is accepted when the Diffrax norm (the root mean square over the
-state components) of $e_i/(\mathrm{atol}_i + \mathrm{rtol}_i\max(|y_i|, |y_i^{\rm new}|))$
-is at most one. The tolerance arrays must be scalars or have one entry per
+state components, including the failure flag below) of
+$e_i/(\mathrm{atol}_i + \mathrm{rtol}_i\max(|y_i|, |y_i^{\rm new}|))$ is below
+one (strictly). The tolerance arrays must be scalars or have one entry per
 state component; VMEC guiding centres take scalars only, because their chart
 mixes $s$ and $\theta$.
 
@@ -39,7 +42,10 @@ The other PID settings are Diffrax's (safety 0.9, step factor between 0.2 and
 10). A step at the minimum is accepted whatever its error (`force_dtmin`), and
 an orbit whose step falls below 8 machine epsilons of $t$ stops as a failure
 instead of running to `max_steps`; this is what happens near a coil filament.
-The fixed-step models raise when they reach `max_steps`.
+`GuidingCenter`, `FullOrbit` and `FieldLine`, away from the segmented VMEC path,
+raise when they reach `max_steps`; the segmented VMEC path and the other models
+report a failure instead. The stall test applies to every adaptive Diffrax
+model and checks the next proposed step.
 
 **Periodic angles.** For the toroidal and poloidal angles of flux-coordinate
 states (the VMEC guiding-centre chart, `FieldLineToroidal`, VMEC field lines)
@@ -59,10 +65,12 @@ Boundary crossings, walls and failures are Diffrax events. Their times are
 refined by Newton's method (Optimistix) to
 
 $$
-|\delta t| < 10^{-8}\,t + 10^{-11}\ \mathrm{s},
+|\delta t| < 10^{-8}\,t + 10^{-11},
 $$
 
-(`rtol = 1e-8`, `atol = 1e-11`). Diffrax detects a crossing as a sign change
+(`rtol = 1e-8`, `atol = 1e-11`, in the units of $t$: s, m or rad). These are
+tolerances on the Newton iterate and residual, not a bound on the error of the
+crossing time. Diffrax detects a crossing as a sign change
 between two steps, so a shallow excursion through zero inside one step would be
 missed. The adaptive controller therefore rejects and halves a step over which
 an event function $g$ keeps its sign at both ends but changes by more than half
@@ -70,7 +78,11 @@ the smaller end value, $|g_1 - g_0| > \tfrac12\min(|g_0|, |g_1|)$. The test is
 off once $\min(|g_0|, |g_1|) \le 10^{-10}$, in the units of $g$, which bounds
 the halvings of an approach to a surface to about $\log_2(g/10^{-10})$.
 VMEC guiding centres use $g = 1 - s$ as the surface function, so the test acts
-in the units of the normalized flux.
+in the units of the normalized flux. The test is wired only to the segmented VMEC
+events (the LCFS and the exterior wall and re-entry depth), not to generic
+adaptive events, and `GuidingCenterCollisionsMuAdaptative` omits the LCFS event
+from its clipped controller. It compares end values, so an excursion with nearly
+equal end values can still be missed.
 
 ## Field lines
 
@@ -108,20 +120,24 @@ shortened so that a whole number of steps fits between the `n_save` saved times
 (default 100, `t = 0` included).
 
 The adaptive methods accept a step when
-$\sqrt{\langle (e_i/\mathrm{tol}\,w_i)^2\rangle} \le 1$ with `tolerance`
-default `1e-8`, $w = (1, 1, 1, v)$ in the units of $\sqrt s$, $\zeta$ and
-$v_\parallel$, and scale the next step by
+$\sqrt{\langle (e_i/(\mathrm{tol}\,w_i))^2\rangle} \le 1$ with `tolerance`
+default `1e-8`, $w = (1, 1, 1, v_0)$ in the units of $\sqrt s$, $\zeta$ and
+$v_\parallel$, and $v_0 = \sqrt{2e_0}$ the reference speed, updated after each
+collision kick, and scale the next step by
 $\mathrm{clip}(0.9\,\mathrm{err}^{-1/q}, 0.1, 5)$ with $q = 5$ or $8$. A
-particle that rejects steps until its step falls below $10^{-12}$ of the save
-interval, or that exceeds $10^6$ attempts in one interval, is `failed`.
+particle that rejects steps until its step falls below $10^{-12}$ of the
+absolute time of the save it is approaching, or that exceeds $10^6$ attempts
+before arriving, is `failed`.
 
 With collisions the noise is a Brownian path on a fixed clock $t_j = j\,dt$,
 where $dt$ is the fixed step, and each increment $j$ is drawn from
 `fold_in(fold_in(PRNGKey(seed), marker_id), j)`. A marker's orbit does not
-depend on the other markers. An adaptive step that crosses ticks ends on the
+depend on the other markers or on batching, for a fixed ensemble and marker ids;
+results on different devices can differ in the last bits. An adaptive step that crosses ticks ends on the
 last one and takes one Euler-Maruyama kick for them, from the summed
-increments. The step is also limited so that $\nu h \le 0.02$, with $\nu$ the
-largest collision rate at the step start and never below one tick; this is
+increments; a step shorter than one tick takes no kick. The step is also limited so that $\nu h \le 0.02$, with $\nu$ the
+largest collision rate at the step start, so the cap is $\max(dt, 0.02/\nu)$ and
+one tick can exceed it; this is
 `MAX_COLLISIONAL_STEP`, because the weak error of the kick is of order
 $\nu h$. A particle whose kinetic energy falls below `thermal_cutoff`
 (default 1.5) times the temperature of background species 0 is thermalized
@@ -138,14 +154,17 @@ over the crossing step.
 | `GuidingCenterCollisionsMuAdaptative` | `SPaRK` | adaptive, see above | 5 |
 | `FullOrbitCollisions` | `SPaRK` | adaptive, see above | 6 |
 
-The Stratonovich models carry the noise-induced drift in the drift term, the
+The Milstein solvers need commutative noise for their strong order. The
+speed-pitch noise of these models does not satisfy this, so the order is not
+guaranteed. The Stratonovich models carry the noise-induced drift in the drift term, the
 Ito model does not (see [](collisions.md)). The solver of these models is set
 by the model; `solver=` does not apply to them. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle
 (`particles.random_keys`). Results therefore do not depend on batching or on
-the number of devices. Collisions in the case-file command line need
-Diffrax 0.7.1 or later, which needs Python 3.11 or later.
+the number of devices. Only the case-file command line checks for Diffrax 0.7.1
+or later (`essos/__main__.py`), which needs Python 3.11 or later; the library
+floor is 0.7.0.
 
 ## Gradients
 
@@ -165,10 +184,16 @@ parameters of the fields.
   where its value is not finite the cotangent is masked to zero, and any
   non-finite component of the pulled-back cotangent is replaced by zero. A
   failed orbit then contributes exactly zero instead of `NaN`. In forward mode
-  there is no such wrapper.
-- `alpha_loss_objective` is differentiable only in the loss times, and loss
-  times read off saved states carry no gradient with respect to the field, so
-  that objective suits derivative-free optimization.
+  there is no such wrapper. This wrapper is local to the exterior field, so a
+  loss that uses a save from before a failure is not forced to zero gradient.
+- The reverse-mode and forward-mode statements above apply to the Diffrax
+  paths. Boris differentiates through its scans, and the event derivative
+  assumes a simple smooth root on a fixed branch of the segment logic.
+- `alpha_loss_objective` is differentiable in the loss times, and the event
+  times of `Tracing.lost_times` and `lcfs_times` carry gradients with respect to
+  the field. The gradient is sparse and piecewise (only lost particles
+  contribute) and jumps where the set of losses changes. `trace_boozer` returns
+  NumPy loss times, which carry no gradient.
 
 ## References
 

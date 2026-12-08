@@ -10,7 +10,7 @@ pumping. Install the solver with
 pip install "essos[ash]"
 ```
 
-which adds `solvax>=0.28.2`. The source is `essos/ash.py`.
+The ESSOS core already requires `solvax>=0.38.0`. The source is `essos/ash.py`.
 
 ## Model
 
@@ -31,8 +31,9 @@ $\kappa$ must be positive; no floors are applied.
 
 ## Finite-volume scheme
 
-Cells $i = 1\ldots n$ have volumes $M_i$ (m$^3$), centres $c_i$ and faces at the
-edges $e_i$, with $W$, $D$ and $V$ given on the $n + 1$ edges. The edges start at
+Cells $i = 1\ldots n$ have volumes $M_i$ (m$^3$), centres
+$r_i = (e_i + e_{i-1})/2$ and faces at the edges $e_0, \ldots, e_n$, with $W$,
+$D$ and $V$ given on the $n + 1$ edges. The matrix $M$ below is diagonal. The edges start at
 $r = 0$ and there are at least two cells. Between neighbouring cell centres,
 at distance $h$, the face flux uses the exponential-fit form, exact for constant
 $\Gamma$, $D$ and $V$ between the centres:
@@ -42,7 +43,7 @@ $$
 \mathrm{Pe} = \frac{V h}{D}, \qquad \mathcal B(x) = \frac{x}{e^x - 1}.
 $$
 
-It reduces to central differences for $\mathrm{Pe} \to 0$ and to upwinding for
+Here $\mathcal B(0) = 1$. It reduces to central differences for $\mathrm{Pe} \to 0$ and to upwinding for
 large $|\mathrm{Pe}|$. The function $\mathcal B$ is evaluated with a series for
 $|x| < 10^{-4}$ and with stable forms for $|x| > 50$, so it has finite
 derivatives. Define $g = W D/h$ at each interior face. The balance of cell $i$,
@@ -57,7 +58,7 @@ $-g\,\mathcal B(\mathrm{Pe})$ of $n_{i+1}$, and the mirror terms from its left
 face. $K$ has units m$^3$/s.
 
 **Boundary.** The last cell sees the edge across a half cell of width
-$h_b = e_n - c_n$, with $g_b = W_n D_n/h_b$ and $\mathrm{Pe}_b = V_n h_b/D_n$.
+$h_b = e_n - r_n$, with $g_b = W_n D_n/h_b$ and $\mathrm{Pe}_b = V_n h_b/D_n$.
 Adding the series resistance $1/(\kappa W_n)$ of the edge condition, the escape
 coefficient added to the last diagonal is
 
@@ -70,7 +71,7 @@ rate through the edge is $\beta\,n_n$.
 
 ## Adjoint and outputs
 
-With a dimensionless cost $c_i$ (default 1) the code also solves the adjoint
+With a dimensionless cost $c_i$ per cell (default 1) the code also solves the adjoint
 system $K^{T}\mathbf T = M\,\mathbf c$ by a second tridiagonal solve. $T_i$
 (`occupation_s`, in s) is the cost-weighted time a particle born in cell $i$
 spends in the plasma before it leaves through the edge. The two solves give the
@@ -97,18 +98,23 @@ With $c = 1$ the mean occupation equals the mean residence time.
 The result is `valid` only if all of the following hold, otherwise every
 physical output is `NaN` and `valid` is false:
 
-- the inputs are finite, the edges start at 0 and increase, $M > 0$, $D > 0$,
-  $S \ge 0$, $c \ge 0$, $\kappa > 0$, $W > 0$ away from the axis and the source
-  rate is positive;
+- all arrays are finite, the edges start at 0 and increase, $M > 0$, $D > 0$,
+  $S \ge 0$, $c \ge 0$, $W_0 \ge 0$, $W > 0$ away from the axis, $\kappa > 0$
+  (finite or $+\infty$, not NaN), the source rate is positive and the edge escape
+  coefficient is positive and finite;
 - both tridiagonal solves pass SOLVAX's checked solver, and $\mathbf n \ge 0$
   and $\mathbf T \ge 0$;
-- the relative max-norm residuals of the forward and adjoint solves, the
+- the max-norm residuals of the forward and adjoint solves, relative to the
+  largest right-hand side entry and absolute when it is zero, the
   relative difference of the two sides of the duality identity, and the
   relative difference between the edge loss rate and the source rate (the
   particle balance) are all at most $2\times10^{-8}$.
 
 The result also returns these residuals, the smallest relative pivot, and the
-largest cell Peclet number. The checks test the discrete solve, not
+largest absolute Peclet number, which includes the half cell at the edge. Arrays
+of the wrong shape raise `ValueError`; invalid values give `valid` false. The
+tolerance of $2\times10^{-8}$ is below float32 round-off, so a float32 solve can
+be reported invalid: use JAX x64. The checks test the discrete solve, not
 convergence in the grid or the kinetic closure. `check_helium_residence`
 raises `ArithmeticError` when `valid` is false.
 
@@ -123,6 +129,7 @@ raises `ArithmeticError` when `valid` is false.
   markers for a common horizon $H$, with a standard error for independent,
   fixed-weight markers.
 - `load_response` reads a coefficient bundle and checks it against a wout file:
-  hash of the equilibrium, required metadata and $r \le A_{\rm minor}$, with the
-  radius $r = A_{\rm minor}\sqrt s$.
+  hash of the equilibrium, nonempty required metadata and the supplied outer radius
+  against $A_{\rm minor}(1 + 10^{-10})$. It records $r = A_{\rm minor}\sqrt s$ as a
+  convention and does not rebuild the radial grid from the wout.
 - `manufactured_response` gives a unit-cylinder test problem.

@@ -11,9 +11,9 @@ of the coils, so `jax.grad` differentiates any sum of them.
 ## Normal field
 
 On a surface with unit normal $\mathbf n$, `BdotN_over_B` is
-$\mathbf B\cdot\mathbf n/|\mathbf B|$ at every grid point. `loss_BdotN` sums its
+$\mathbf B\cdot\mathbf n/\lvert\mathbf B\rvert$ at every grid point. `loss_BdotN` sums its
 absolute value over the grid, and `loss_BdotN_constraint` is
-$\sqrt{\sum\max[(\mathbf B\cdot\mathbf n/|\mathbf B|)^2 - \epsilon,\,0]}$ with
+$\sqrt{\sum\max[(\mathbf B\cdot\mathbf n/\lvert\mathbf B\rvert)^2 - \epsilon,\,0]}$ with
 $\epsilon = 10^{-6}$ by default, zero (with zero gradient) once every point meets it.
 
 `SquaredFlux(surface, field, definition=...)` integrates over the whole torus,
@@ -22,8 +22,8 @@ with area element $dS$:
 | `definition` | Value | Unit |
 |---|---|---|
 | `'quadratic flux'` | $\tfrac12\int(\mathbf B\cdot\mathbf n)^2\,dS$ | T$^2$ m$^2$ |
-| `'local'` (default) | $\tfrac12\int(\mathbf B\cdot\mathbf n)^2/|\mathbf B|^2\,dS$ | m$^2$ |
-| `'normalized'` | $\tfrac12\int(\mathbf B\cdot\mathbf n)^2\,dS \big/ \int|\mathbf B|^2\,dS$ | 1 |
+| `'local'` (default) | $\tfrac12\int(\mathbf B\cdot\mathbf n)^2/\lvert\mathbf B\rvert^2\,dS$ | m$^2$ |
+| `'normalized'` | $\tfrac12\int(\mathbf B\cdot\mathbf n)^2\,dS \big/ \int\lvert\mathbf B\rvert^2\,dS$ | 1 |
 
 The surface normal and area element are taken with respect to $\theta$ and
 $\phi$ in radians, $dS = |\partial_\theta\mathbf x\times\partial_\phi\mathbf x|\,d\theta\,d\phi$.
@@ -41,24 +41,30 @@ torus.
 | Function | Penalty |
 |---|---|
 | `loss_coil_length(coils, L0)` | $\sum_i (L_i/L_0 - 1)^2$, off for $L_0 \le 0$ |
-| `loss_coil_curvature(coils, k0)` | $\sum_i \langle\max(\kappa - k_0, 0)^2\,\lVert\boldsymbol\gamma_i'\rVert\rangle$ |
+| `loss_coil_curvature(coils, k0)`, $k_0$ in m$^{-1}$ | $\sum_i \langle\max(\kappa - k_0, 0)^2\,\lVert\boldsymbol\gamma_i'\rVert\rangle$ |
 | `loss_coil_separation(coils, d)` | $\sum_{i<j}\langle\max(d - \lVert\boldsymbol\gamma_i - \boldsymbol\gamma_j\rVert, 0)^2\,\lVert\boldsymbol\gamma_i'\rVert\lVert\boldsymbol\gamma_j'\rVert\rangle$ over point pairs |
-| `loss_coil_surface_distance(coils, surface, d)` | the same between base coils and surface points |
-| `loss_linkingnumber(coils)` | $\sum_{i<j}\operatorname{round}\lvert\mathrm{Lk}_{ij}\rvert$, the Gauss linking number of each pair |
+| `loss_coil_surface_distance(coils, surface, d)` | $\sum_{i\in\text{base}}\langle\max(d - \lVert\boldsymbol\gamma_i - \mathbf x_k\rVert, 0)^2\lVert\boldsymbol\gamma_i'\rVert\rangle$, the mean over the points of coil $i$ and the surface grid points $\mathbf x_k$ |
+| `loss_linkingnumber(coils)` | $\sum_{i<j}\operatorname{round}\lvert\mathrm{Lk}_{ij}\rvert$, the Gauss linking number of each pair of closed polylines; its gradient is stopped, so it is zero |
 
 Angle brackets are means over the quadrature points. The base coils are the
 only ones with degrees of freedom, and distances are preserved by the
 symmetries, so the pair penalties are computed for pairs that contain a base
 coil and weighted to give the sum over all pairs $i < j$. This is done in
 `loss_coil_separation` and `loss_linkingnumber`; when $n_{fp}(1 + \text{stellsym}) \le 2$
-every pair $i < j$ is used with weight 1. `loss_coil_surface_distance` has no such
-weight: it sums over the base coils only, each against all points of the
-surface it is given, so it is not the sum over all coils. The block arguments
-bound memory for large coil sets.
+every pair $i < j$ is used with weight 1, and a supplied `candidates` set is used
+as given. `loss_coil_surface_distance` has no such weight and no surface-area
+weight: it sums over the base coils only, each against all points of the surface
+it is given, as a plain mean over the surface grid, so it is not the sum over all
+coils. For a boundary that covers the full torus the symmetry makes this a
+approximately a constant multiple of the sum over all coils; for a partial surface a base coil
+can be nearest to a part of the boundary that is not sampled, and the penalty
+misses it. The surface-distance and separation terms have units m$^3$ and m$^4$ before the
+case-file normalization below. The block arguments bound memory for large coil
+sets.
 
 Two further terms are `loss_arclength_variation`, the sum over coils of the
 variance of $\lVert\boldsymbol\gamma'\rVert$ along the coil (m$^2$), and
-`loss_mean_squared_curvature(coils, k0)`, $\tfrac12\sum_i\max(\langle\kappa^2\rangle_i - k_0,\,0)^2$ with
+`loss_mean_squared_curvature(coils, k0)`, $\tfrac12\sum_i\max(\langle\kappa^2\rangle_i - k_0,\,0)^2$ with $k_0$ in m$^{-2}$ and
 $\langle\kappa^2\rangle_i = \int\kappa^2d\ell/L_i$.
 
 ## Forces
@@ -69,34 +75,50 @@ $$
 J = \frac1p\sum_i\frac{1}{L_i}\int\max\left(\left|\frac{d\mathbf F_i}{d\ell}\right| - F_0, 0\right)^p d\ell_i,
 $$
 
-independent of the quadrature resolution. The force per unit length includes
+the continuous target, whose discrete value depends on the coil quadrature. The
+default is $p = 1$ and $F_0 = 0.5\times10^6$ N/m, and $J$ has units (N/m)$^p$.
+The force per unit length includes
 the self-force from the regularized self-field of a conductor of circular cross
 section of radius $a$, with $\delta = a^2/\sqrt e$ (Hurwitz, Landreman and
-Antonsen 2023), so `conductor_radius` is required; a rectangular cross section
-has its own regularization. The tests check the hoop force of a ring.
+Antonsen 2023), so `conductor_radius` is required and the circular section is the only one this
+penalty supports; a rectangular cross section has its own regularization
+elsewhere. The tests check the hoop force of a ring.
 
 ## Particle objectives
 
 `alpha_loss_objective(loss_times, tmax=0.1, tau=0.1, target=0.02, eps=1/25000)`
-follows Landreman et al., Nucl. Fusion (2026), arXiv:2606.19523, Eqs. 8-9. A
-particle lost at time $t_i \le t_{\max}$ removes the fraction $e^{-t_i/\tau}$ of its
-birth energy, and
+follows Landreman et al., Nucl. Fusion 67, 026030 (2027),
+doi:10.1088/1741-4326/aec575 (arXiv:2606.19523), Eqs. 8-9. A particle lost at
+time $t_i$ with $0 \le t_i \le t_{\max}$ removes the fraction $e^{-t_i/\tau}$ of
+its birth energy, and
 
 $$
-L(t) = \frac1N\sum_{i:\,t_i\le t} e^{-t_i/\tau}.
+L(t) = \frac1N\sum_{i:\,0\le t_i\le t} e^{-t_i/\tau},
 $$
 
-If $L$ reaches `target` at $t_M \le t_{\max}$ the value is $-\log_{10}t_M$.
+where $N$ counts every launched particle, including confined and failed ones,
+and $t$ is the numerical time in seconds. If $L(t_{\max})$ reaches `target`,
+with $t_M$ the first time at which $L$ reaches it, the value is $-\log_{10}t_M$.
 Otherwise it is
-$\log_{10}[L(t_{\max}) + \epsilon] - \log_{10}t_{\max} - \log_{10}(\text{target} + \epsilon)$,
-which agrees with the first form at $L(t_{\max}) = \text{target}$. Confined
-(`-1`) and failed (`NaN`) particles are not lost. A loss at $t = 0$ gives `inf`.
-The loss times carry no gradient with respect to the field, so the objective is
-for derivative-free optimization.
+$\log_{10}[L(t_{\max}) + \epsilon] - \log_{10}t_{\max} - \log_{10}(\text{target} + \epsilon)$.
+At $L(t_{\max}) = \text{target}$ the first form is used; the two forms agree there
+only when $t_M = t_{\max}$. Confined (`-1`) and failed (`NaN`) particles are not
+lost. A loss at $t = 0$ that makes $L$ reach the target gives `inf`.
+
+The objective is a differentiable function of the loss times, and
+`Tracing.lost_times` and `Tracing.lcfs_times` are differentiable with respect to
+the field and the launch states. The gradient is sparse and piecewise: only
+particles already lost contribute (on the first form, only the particle lost at
+$t_M$), and it jumps where the set of lost particles or their order changes.
+`trace_boozer` returns NumPy loss times, so there the objective needs a
+derivative-free optimizer, as in the paper.
 
 The `loss_particle_*` functions trace guiding centres (or full orbits, with
 their guiding centres taken from the states) and penalize the drift off the
-axis in the $(R, Z)$ plane. `_orbit` uses `GuidingCenterAdaptative`,
+axis in the $(R, Z)$ plane about the fixed point (`field.r_axis`,
+`field.z_axis`). For a `BiotSavart` field that point is the mean radius of the
+coil centres, not the magnetic axis, and it does not follow the axis as the
+toroidal angle changes. `_orbit` uses `GuidingCenterAdaptative`,
 `timestep=1e-8`, `maxtime=1e-5`, 300 saved states and `trace_tolerance=1e-5`
 unless you pass others. With $(\Delta R, \Delta Z)$ the offset of the orbit from
 the axis, $r_\times = \sqrt{\Delta R^2 + \Delta Z^2}$, $\alpha = \operatorname{atan2}(\Delta Z, \Delta R)$,
@@ -107,10 +129,22 @@ and $\overline{\Delta f}$ the mean step of $f$ over the saved states:
 | `loss_particle_radial_drift` | $\sum_i\overline{\Delta r_\times}^{\,2}$ over particles |
 | `loss_particle_radial_drift_fullorbit` | the same, after converting the particles to full orbits |
 | `loss_particle_alpha_drift` | $\sum_i\overline{\Delta\alpha}^{\,2}$ |
-| `loss_particle_drift_angle` | $\max_i\frac{2}{\pi}\left|\operatorname{atan2}(\overline{\Delta r_\times}, \overline{\Delta\alpha})\right|$, 0 for a closed poloidal orbit and 1 for a purely radial drift |
+| `loss_particle_drift_angle` | $\max_i\frac{2}{\pi}\lvert\operatorname{atan2}(\overline{\Delta r_\times}, \overline{\Delta\alpha})\rvert$, in $[0, 2]$: 0 for a closed orbit with $\overline{\Delta\alpha} > 0$, 1 for a purely radial drift, and 2 for a closed orbit with $\overline{\Delta\alpha} < 0$ |
 | `loss_particle_rcross_final` | norm over particles of the time average of $r_\times$ |
-| `loss_particle_Br` | $\sum|B_r|$ over states and particles, with $B_r$ the covariant $\mathbf B$ projected on the unit offset from the axis |
-| `loss_particle_iota(target_iota=0.41)` | $\sum\max(\iota_{\rm target} - B_\theta/B_\phi,\,0)$ over states and particles |
+| `loss_particle_Br` | $\sum\lvert B_r\rvert$ over states and particles, with $B_r$ the Cartesian $\mathbf B$ projected on the unit offset from the axis |
+| `loss_particle_iota(target_iota=0.41)` | $\sum\max(\iota_{\rm target} - \mathbf B\cdot\nabla\alpha/\mathbf B\cdot\nabla\phi,\,0)$ over states and particles |
+
+Here $\alpha$ is the angle atan2$(\Delta Z, \Delta R)$ about the fixed point
+above. `loss_particle_iota` penalizes the local pitch
+$d\alpha/d\phi = R B_\theta/(r_\times B_\phi)$ of the field at each saved
+guiding-centre position, about that fixed circle. It is not the rotational
+transform: it varies along a line and uses a fixed reference, so it needs a
+nonzero toroidal field and a nearly circular geometry about the point to mean
+anything like $\iota$. Use `essos.rotational_transform` for $\iota$. The angle
+uses raw wrapped differences, and $\Delta r_\times$ is in m while
+$\Delta\alpha$ is in rad, so `loss_particle_drift_angle` mixes units.
+`loss_particle_radial_drift_fullorbit` converts the particles but uses the
+guiding-centre model unless a full-orbit `model` is passed.
 
 ## The case-file objective
 
@@ -141,12 +175,16 @@ a base coil:
 | net force | `net_force_weight` (0) | $\langle\max(\lvert F\rvert/F_0 - 1,\,0)^2\rangle$ |
 | net torque | `net_torque_weight` (0) | $\langle\max(\lvert T\rvert/T_0 - 1,\,0)^2\rangle$ |
 
-A term with weight 0 is not evaluated. The forces use the currents scaled to the
+A term with weight 0 is not evaluated, except that net force and net torque are
+computed together when either weight is positive. The forces use the currents scaled to the
 equilibrium (see below) and the self-force of a conductor of radius
 `conductor_radius_m`.
 
 **Margins.** A quadratic penalty leaves a small violation at its optimum, so
-each acts 5% inside its limit: $L_0 = 0.95\,L_{\max}$, $k_0 = 0.95\,\kappa_{\max}$,
+each acts 5% inside its limit. These margins are heuristics: they do not
+guarantee that the optimum meets a limit. The forces are in N/m, N and N m, and
+`max_evaluations` is SciPy's `maxfun` for L-BFGS-B, with one extra initial
+evaluation outside it: $L_0 = 0.95\,L_{\max}$, $k_0 = 0.95\,\kappa_{\max}$,
 $f_0 = 0.95\,f_{\max}$, $F_0 = 0.95\,F_{\max}$, $T_0 = 0.95\,T_{\max}$, and
 $d_c = 1.05\,d_{c,\min}$, $d_s = 1.05\,d_{s,\min}$.
 

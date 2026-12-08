@@ -17,7 +17,9 @@ $$
 with $R$, $Z$ in m and $\phi$ in rad. The code integrates this with the fixed-step
 classical Runge-Kutta method (RK4), `steps` steps per field period,
 $h = 2\pi/(n_{fp}\,\mathrm{steps})$, so the error is of fourth order in
-$1/\mathrm{steps}$. The equations need $B_\phi \ne 0$ along the line.
+$1/\mathrm{steps}$. The equations need $B_\phi \ne 0$ along the line. The angle increment of a step
+is valid when the offset from the axis stays nonzero and the increment is below
+$\pi$ in magnitude.
 `field_period_map(field, RZ, nfp, steps=64)` advances points $(R, Z)$ at $\phi_0$
 by one field period, $2\pi/n_{fp}$.
 
@@ -41,7 +43,13 @@ not given, starting from $(R, Z) = (\mathrm{field.r\_axis}, 0)$.
 
 The poloidal angle $\theta$ of a line about the axis is the argument of
 $(R - R_{\rm axis}) + i\,(Z - Z_{\rm axis})$ in the $(R, Z)$ plane at fixed
-$\phi$, so its sign follows that orientation with $\phi$ increasing. Its
+$\phi$, so its sign follows that orientation with $\phi$ increasing: $\theta$ increases
+from the outboard side to the top, and $\phi$ is counter-clockwise seen from
+above. This is the orientation of VMEC's $\theta$ for `signgs = -1`, so $\iota$
+has the sign of the wout's `iotaf` for a normally wound nested surface (checked in
+`tests/test_flux_conventions.py` and `tests/test_rotational_transform.py`).
+VMEC's straightening angle differs from this geometric angle by a periodic
+function, which does not change the asymptotic winding. Its
 increment over each RK4 step is the argument of the ratio of consecutive
 values, which is small and unambiguous. Summed over the steps of field period
 $n$ it gives $\Delta\theta_n$. On a flux surface $\Delta\theta_n$ is a smooth
@@ -56,9 +64,12 @@ $$
 with $N = $ `n_periods`. The factor $n_{fp}/2\pi$ turns the angle per field
 period into poloidal turns per toroidal turn. The weights vanish with all
 derivatives at both ends, so the error of the average decays faster than any
-power of $N$ for a smooth function on a quasi-periodic orbit (Das et al. 2017;
+power of $N$ for a smooth function on a quasi-periodic orbit with a Diophantine
+rotation (Das et al. 2017 for the method; Das and Yorke 2018 for the proof;
 Ruth and Bindel 2024), where the plain average, `weighted=False`, with
-$w_n = 1/N$ converges as $1/N$.
+$w_n = 1/N$ converges as $1/N$. The code uses the weight of the 2017 paper at
+midpoints $t_n$. The fixed RK4 step, round-off and an inaccurate axis can limit
+the observed convergence of either average.
 
 ## Defaults
 
@@ -71,8 +82,11 @@ $w_n = 1/N$ converges as $1/N$.
 | `axis` | `None` | found with `magnetic_axis` |
 
 `R0` and `Z0` may be arrays; each point is one field line, and the result has
-their shape. The cost is `n_periods * steps` field evaluations per line, times
-four for RK4, and one more line for the axis.
+their broadcast shape. The cost is `n_periods * steps` field evaluations per line,
+times four for RK4, plus the axis. When `axis` is not given, the axis solve adds
+`centroid_rounds` times 24 field-period maps and `newton_iterations` Newton steps,
+each with a Jacobian. Its convergence is heuristic, and the implicit derivative
+assumes a converged, nonsingular fixed point.
 
 Points on or near an island or a chaotic region do not lie on a smooth
 surface, and the average does not converge there.
@@ -80,4 +94,5 @@ surface, and the average does not converge there.
 ## References
 
 - S. Das, Y. Saiki, E. Sander and J. A. Yorke, Quantitative quasiperiodicity, Nonlinearity 30, 4111 (2017).
+- S. Das and J. A. Yorke, Super convergence of ergodic averages for quasiperiodic orbits, Nonlinearity 31, 491 (2018).
 - M. Ruth and D. Bindel, Finding Birkhoff averages via adaptive filtering, Chaos 34, 123109 (2024).
