@@ -1,3 +1,4 @@
+"""Trace collisional guiding-center protons from s = 0.25 of a VMEC equilibrium and plot speed and pitch statistics."""
 import os
 from time import time
 import jax.numpy as jnp

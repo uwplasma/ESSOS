@@ -16,11 +16,17 @@ then falls from 25-39 % to 5.5-13.9 % on six starts.
 """
 import os
 import tempfile
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import minimize
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 try:
     import vmex as vj
@@ -36,22 +42,18 @@ from essos.dynamics import Particles, Tracing
 from essos.fields import Vmec
 from essos.objective_functions import inside_lcfs, loss_particle_frozen_drift
 
-ASPECT, IOTA_MIN = 6.0, 0.42                      # constraints
-MODES, ITERATIONS = (1, 2), (4, 3)                # max boundary mode, iterations per mode in stage 1 and in stage 2
-BOX, STEP, DECAY = 0.05, 3e-3, 0.93               # stage 1 box and stage 2 first step and decay, in scaled coordinates
-N_DRIFT, WINDOW, SAVED = 128, 5e-5, 101           # stage 2: fresh alphas, window [s], saved points
-N_JUDGE, TMAX = 128, 1e-3                         # alphas per selection / report sample, loss horizon [s]
-A_REF, B_REF = 1.7044, 5.8646                     # ARIES-CS minor radius [m] and volume-RMS field [T]
+CASE_FILE = Path(__file__).with_suffix(".toml")
+with CASE_FILE.open("rb") as case_file:
+    case = tomllib.load(case_file)
 if os.environ.get("ESSOS_EXAMPLES_CI") == "1":    # smoke test
-    ITERATIONS, N_DRIFT, N_JUDGE, TMAX = (1, 1), 8, 8, 1e-5
-
-DECK = """&INDATA
-NFP = 2, MPOL = 5, NTOR = 5, NS_ARRAY = 31, NITER_ARRAY = 5500, FTOL_ARRAY = 1e-13
-PHIEDGE = 0.03295687309, NCURR = 1, CURTOR = 0.0, DELT = 0.5
-RBC(0,0) = 1.0, ZBS(0,0) = 0.0, RBC(0,1) = 0.1, ZBS(0,1) = 0.1
-RBC(1,1) = 0.001, ZBS(1,1) = 0.001, RBC(-1,1) = -0.05, ZBS(-1,1) = 0.05
-/
-"""
+    case.update(case["smoke"])
+ASPECT, IOTA_MIN = case["aspect"], case["iota_min"]
+MODES, ITERATIONS = tuple(case["modes"]), tuple(case["iterations"])
+BOX, STEP, DECAY = case["box"], case["step"], case["decay"]
+N_DRIFT, WINDOW, SAVED = case["n_drift"], case["window"], case["saved"]
+N_JUDGE, TMAX = case["n_judge"], case["tmax"]
+A_REF, B_REF = case["a_ref"], case["b_ref"]
+DECK = case["deck"]
 
 
 def essos_field(state, runtime):
@@ -179,7 +181,7 @@ def descend(mode, loss, x, iterations, step, decay):
         d = -(g - rows.T @ np.linalg.solve(rows @ rows.T, rows @ g))
         u, rows = feasible(u + step * decay**k * d / np.linalg.norm(d))
         path.append(u)
-        print(f"  iteration {k}: loss {value:.4g}", flush=True)
+        print(f"  iteration {k}: loss {value:.4g}")
     return [p.embed(u * p.scales) for u in path]
 
 
@@ -192,7 +194,7 @@ def reduce_ripple(mode, x, iterations):
     result = minimize(lambda u: value_grad(p, u), u0, jac=True, method="SLSQP", options=dict(maxiter=iterations),
                       bounds=[(c - BOX, c + BOX) for c in u0],
                       constraints=[constraint(aspect, "eq", ASPECT), constraint(iota, "ineq", IOTA_MIN)])
-    print(f"  mode {mode}: sum ln eps_eff^(3/2) {result.fun:.4g} after {result.nit} iterations", flush=True)
+    print(f"  mode {mode}: sum ln eps_eff^(3/2) {result.fun:.4g} after {result.nit} iterations")
     return p.embed(result.x * p.scales)
 
 
