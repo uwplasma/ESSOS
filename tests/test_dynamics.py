@@ -1181,6 +1181,97 @@ def test_connection_length_flags_outside_seeds_and_step_exhaustion():
     assert jnp.all(jnp.isnan(result["lengths"])) and not jnp.any(result["hit"])
 
 
+def test_connection_length_over_devices_and_in_chunks_matches_one_device():
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [12.0, 0.0, 0.0], [0.3, 0.3, 0.1], [1.0, 0.0, 1.5]])
+    trace = lambda **kwargs: connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2,  # noqa: E731
+                                               max_length=20.0, **kwargs)
+    one = trace(devices=devices[:1])
+    for kwargs in ({"devices": devices[:2]}, {"devices": devices[:2], "chunk_size": 3},
+                   {"devices": devices[:1], "chunk_size": 2}):
+        result = trace(**kwargs)
+        np.testing.assert_allclose(result["lengths"], one["lengths"], rtol=1e-9)
+        np.testing.assert_allclose(result["strike_points"], one["strike_points"], atol=1e-9)
+        assert (result["hit"] == one["hit"]).all()
+        assert result["lengths"].devices() == {devices[0]}
+    with pytest.raises(ValueError, match="chunk_size"):
+        trace(chunk_size=0)
+
+
+def test_connection_length_in_chunks_differentiates_to_the_closed_form():
+    # forward length (1 - z) |B| / pitch, so d/dz = -|B| / pitch for seeds that hit the wall
+    pitch, seeds = 0.5, jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [0.3, 0.3, 0.1]])
+    loss = lambda z: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(pitch), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=2)["lengths"][:, 0])
+    np.testing.assert_allclose(jax.grad(loss)(seeds[:, 2]), -jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch,
+                               rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
+
+
+@jax.tree_util.register_pytree_node_class
+class PytreeHelicalSlabField(HelicalSlabField):
+    def tree_flatten(self):
+        return (self.pitch,), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        return cls(*children)
+
+
+class SlabWall:
+    def __init__(self, height):
+        self.height = height
+
+    def evaluate_xyz(self, xyz):
+        return self.height**2 - xyz[2] ** 2
+
+
+def test_connection_length_sees_fields_and_walls_changed_in_place():
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.3]])
+    lengths = lambda field, wall: connection_length(field, seeds, wall, max_length=20.0)["lengths"]  # noqa: E731
+    expected = lambda pitch, height: (  # noqa: E731
+        (height - seeds[:, 2]) * jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch)
+    field, wall = HelicalSlabField(0.5), SlabWall(1.0)
+    for pitch, height in ((0.5, 1.0), (0.25, 1.0), (0.25, 0.5)):  # a plain field and wall, compiled on every call
+        field.pitch, wall.height = pitch, height
+        np.testing.assert_allclose(lengths(field, wall)[:, 0], expected(pitch, height), rtol=1e-7)
+    field = PytreeHelicalSlabField(jnp.array(0.5))  # pytree field and closure-free wall: compiled once, pitch traced
+    for pitch in (0.5, 0.25):
+        field.pitch = jnp.array(pitch)
+        np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
+
+
+def test_connection_length_chunks_bound_reverse_mode_memory_and_split_over_devices(monkeypatch):
+    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), jnp.linspace(-0.5, 0.5, 16)], axis=1)
+    loss = lambda z, chunk, devices=None: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(0.5), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=chunk, devices=devices)["lengths"])
+    temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
+        seeds[:, 2], chunk).compile().memory_analysis().temp_size_in_bytes
+    assert temp(2) < temp(None) / 4
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    constraints = []
+    constrain = jax.lax.with_sharding_constraint
+    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
+                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
+    loss(seeds[:, 2], 5, devices[:2])
+    # 16 seeds in chunks of at most 5 over 2 devices: 4 chunks of 4, no padded seeds, each chunk over both devices
+    assert constraints == [((4, 4, 3), list(devices[:2]), (None, "dev"))]
+    grads = [jax.grad(loss)(seeds[:, 2], *args) for args in ((None, devices[:1]), (5, devices[:2]))]
+    np.testing.assert_allclose(grads[1], grads[0], rtol=1e-12)
+
+
+def test_trace_field_lines_in_batches_matches_one_batch():
+    seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
+    lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
+                               particle_batch_size=size).trajectories for size in (None, 2)]
+    np.testing.assert_allclose(lines[1], lines[0], rtol=1e-12)
+
+
 class _UniformCartesianField:
     def __init__(self, direction, magnitude=1.0):
         direction = jnp.asarray(direction, dtype=float)
