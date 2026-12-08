@@ -95,21 +95,36 @@ $$
 u_{\rm new} = \left(v + (-\nu_s v + D')\,dt + \sqrt{2D\,dt}\,\xi_0\right)^2 + 2D\,dt\,(\xi_2^2 + \xi_3^2).
 $$
 
-The deflection rate $\nu_D$ does not enter this step. In velocity space the
-perpendicular diffusion $D_\perp = v^2\nu_D/2$ adds $4D_\perp$ to $d\langle v^2\rangle/dt$,
+Its mean and variance are those of the $u$ equation to first order in $dt$,
+and $u_{\rm new}$ is never negative. The deflection rate $\nu_D$ does not enter
+this step. In velocity space the perpendicular diffusion $D_\perp = v^2\nu_D/2$ adds $4D_\perp$ to $d\langle v^2\rangle/dt$,
 and the divergence of the diffusion tensor removes the same $4D_\perp$ from the
 drift, so the speed obeys the equation above alone and the pitch step below
 carries the deflection.
 
-Its mean and variance are those of the $u$ equation to first order in $dt$,
-and $u_{\rm new}$ is never negative. The pitch step is
+The pitch follows the Lorentz operator
+$(\nu_D/2)\,\partial_\lambda(1 - \lambda^2)\partial_\lambda$, diffusion of the
+velocity direction on the unit sphere, whose eigenfunctions are the Legendre
+polynomials with eigenvalues $-l(l+1)\nu_D/2$ (Helander and Sigmar 2002, ch. 3).
+The kick turns the direction by an angle $\theta$ about a uniformly random
+azimuth $\phi$:
 
 $$
-\lambda_{\rm new} = \lambda - \lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_1,
+\lambda_{\rm new} = \lambda\cos\theta + \sqrt{(1 - \lambda^2)\sin^2\theta}\,\cos\phi,
 $$
 
-reflected back into $[-1, 1]$, with $\xi_{0,1,2,3}$ independent standard
-normals. Near rest $D$ tends to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$, with
+with $w = \cos\theta$ drawn from the von Mises-Fisher law $p(w) \propto e^{\kappa w}$
+on $[-1, 1]$ by inverting its distribution, and $\kappa$ solved by Newton's
+method so that $\langle w\rangle = \coth\kappa - 1/\kappa = e^{-\nu_D\,dt}$. The
+mean pitch then decays as $e^{-\nu_D\,dt}$ for any step, the exact rate of the
+$l = 1$ mode, and a uniform pitch stays uniform. For $\nu_D\,dt \ll 1$ the change
+has mean $-\lambda\nu_D\,dt$ and variance $(1 - \lambda^2)\nu_D\,dt$, the moments of
+$d\lambda = -\lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D}\,dW$; for
+$\nu_D\,dt \gg 1$, as near rest, the new pitch is uniform. The kick uses five
+independent standard normals: three for the speed, and two mapped to the
+uniform variates of $w$ and $\phi$ by the normal distribution function.
+
+Near rest $D$ tends to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$, with
 $G'(0) = 2/(3\sqrt\pi)$ and $\gamma_{ab}$ at the rest value of the Coulomb
 logarithm, and $\nu_D \to \nu_\parallel$: collisions are isotropic diffusion in
 velocity, the speed step above is exact in that limit, and the mean of $v^2$

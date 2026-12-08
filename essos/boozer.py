@@ -387,26 +387,65 @@ def _collision_rates(species, mass, charge, v, point):
     return total(nu_D_ab), total(nu_s_ab), total(nu_par_ab), total(d_nu_par_ab)
 
 
+def _langevin(kappa):
+    """L(kappa) = coth(kappa) - 1/kappa, the mean cosine of a von Mises-Fisher direction on the sphere, and dL/dkappa."""
+    small = kappa < 1e-2
+    k = jnp.where(small, 1.0, kappa)
+    t, d = jnp.exp(-2 * k), -jnp.expm1(-2 * k)  # coth = (1 + t)/d and 1/sinh^2 = 4 t/d^2 do not overflow
+    direct = (1 + t) / d - 1 / k, 1 / k**2 - 4 * t / d**2
+    q = kappa * kappa
+    series = kappa * (1 / 3 - q / 45 + 2 * q * q / 945), 1 / 3 - q / 15 + 2 * q * q / 189
+    return tuple(jnp.where(small, b, a) for a, b in zip(direct, series))
+
+
+def _pitch_concentration(s):
+    """kappa with L(kappa) = exp(-s): Cohen's Pade start and Newton steps."""
+    y, one_minus_y = jnp.exp(-s), -jnp.expm1(-s)
+    kappa = y * (3 - y * y) / (one_minus_y * (1 + y))
+    for _ in range(6):
+        value, slope = _langevin(kappa)
+        kappa = jnp.maximum(kappa - (value - y) / slope, 0.5 * kappa)
+    return kappa
+
+
 def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
-    """One Ito step of the Lorentz and energy-scattering operator; ``noise`` holds four standard normals.
+    """One step of the Lorentz and energy-scattering operator; ``noise`` holds five standard normals.
 
     The speed obeys ``dv = (-nu_s v + v^-2 d(v^2 D)/dv) dt + sqrt(2 D) dW`` with ``D = v^2 nu_par / 2``, that is
     ``du = (-2 nu_s v^2 + 6 D + 2 v dD/dv) dt + 2 v sqrt(2 D) dW`` for ``u = v^2``. The step moves the velocity
     by ``(-nu_s v + dD/dv) dt`` along itself plus an isotropic Gaussian of variance ``2 D dt`` per direction:
     ``u = (v + (-nu_s v + dD/dv) dt + sqrt(2 D dt) xi_0)^2 + 2 D dt (xi_2^2 + xi_3^2)``. Its mean and variance
     are those of the ``u`` equation to first order in ``dt``, ``u`` is never negative, and near rest, where
-    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact. The pitch obeys
-    ``dlambda = -lambda nu_D dt + sqrt((1 - lambda^2) nu_D dt) xi_1``.
+    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact.
+
+    The pitch follows the Lorentz operator ``(nu_D / 2) d/dlambda (1 - lambda^2) d/dlambda``, diffusion of the
+    velocity direction on the sphere. The step turns the direction by an angle ``theta`` about a uniformly random
+    azimuth ``phi = 2 pi Phi(xi_4)``, with ``w = cos(theta)`` from the von Mises-Fisher law ``p(w) ~ exp(kappa w)``
+    (by inversion of its distribution, ``U = Phi(xi_1)``) and ``kappa`` such that ``<w> = exp(-nu_D dt)``. The mean
+    pitch then decays as ``exp(-nu_D dt)``, the exact rate of the first Legendre mode, for any step; a uniform pitch
+    stays uniform; and for small ``nu_D dt`` the mean and variance of the change are those of
+    ``dlambda = -lambda nu_D dt + sqrt((1 - lambda^2) nu_D) dW``.
     """
-    if jnp.shape(noise) != (4,):
-        raise ValueError(f"collision_kick needs 4 standard normals, got shape {jnp.shape(noise)}")
+    if jnp.shape(noise) != (5,):
+        raise ValueError(f"collision_kick needs 5 standard normals, got shape {jnp.shape(noise)}")
     nu_D, nu_s, nu_par, dnu_par = _collision_rates(species, mass, charge, v, point)
     D = 0.5 * v * v * nu_par
     dD = v * nu_par + 0.5 * v * v * dnu_par
     w = v + (-nu_s * v + dD) * dt + jnp.sqrt(2 * D * dt) * noise[0]
     v_new = jnp.sqrt(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
-    lam = pitch - pitch * nu_D * dt + jnp.sqrt(jnp.maximum(1 - pitch**2, 0.0) * nu_D * dt) * noise[1]
-    lam = jnp.where(jnp.abs(lam) > 1, jnp.sign(lam) * (2 - jnp.abs(lam)), lam)
+    scattering = nu_D * dt > 0  # without deflection the direction is kept
+    kappa = _pitch_concentration(jnp.where(scattering, nu_D * dt, 1.0))
+    flat = kappa < 1e-12  # the law is uniform to O(kappa): cos(theta) = 2 U - 1
+    k = jnp.where(flat, 1.0, kappa)
+    upper = jax.scipy.special.ndtr(-noise[1])  # 1 - U
+    cos_theta = jnp.where(flat, 1 - 2 * upper, 1 + jnp.log1p(jnp.expm1(-2 * k) * upper) / k)
+    cos_theta = jnp.where(scattering, jnp.clip(cos_theta, -1.0, 1.0), 1.0)
+
+    def root(x):  # sqrt with a finite derivative where x = 0
+        return jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.0)), 0.0)
+
+    phi = 2 * jnp.pi * jax.scipy.special.ndtr(noise[4])
+    lam = pitch * cos_theta + root((1 - pitch**2) * (1 - cos_theta**2)) * jnp.cos(phi)
     return v_new, jnp.clip(lam, -1.0, 1.0)
 
 
@@ -513,8 +552,8 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 # the noise does not depend on the orbit steps.
                 j0, j1 = (jnp.floor(x / dt * (1 + 1e-12)).astype(jnp.int32) for x in (t, t + h))
                 ticks = jnp.maximum(j1 - j0, 1)
-                noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (4,)),
-                                          jnp.zeros(4))
+                noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (5,)),
+                                          jnp.zeros(5))
                 kick = j1 > j0
                 v_kick, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, ticks * dt,
                                              noise / jnp.sqrt(ticks))
