@@ -1,0 +1,17 @@
+coil_radius_m = 0.6
+n_segments = 32
+initial_coil_current_a = 10000.0
+target_coil_current_a = 25000.0
+target_coil_center_z_m = 0.15
+axis_z_m = [-0.3, 0.4]
+
+# Use print(coils.dof_names) in the driver to list the selectable variables.
+# This order-one case has coil[0].xc(0), coil[0].yc(0), and coil[0].zc(0)
+# for the center, coil[0].xs(1), coil[0].ys(1), and coil[0].zs(1) for sin(t),
+# coil[0].xc(1), coil[0].yc(1), and coil[0].zc(1) for cos(t), and coil[0].current.
+# The first x harmonic (x1) splits into xc(1) * cos(t) and xs(1) * sin(t).
+# To vary the x radius, add its cosine coefficient.
+# free_dofs = ["coil[0].zc(0)", "coil[0].current", "coil[0].xc(1)"]
+# To vary the x harmonic's phase and amplitude, add its sine coefficient.
+# free_dofs = ["coil[0].zc(0)", "coil[0].current", "coil[0].xs(1)"]
+free_dofs = ["coil[0].zc(0)", "coil[0].current"]

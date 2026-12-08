@@ -1,4 +1,5 @@
 #!/usr/bin/env python3.11
+"""Build coils from the Boozer-coordinate surface of a VMEC equilibrium, trace field lines and plot Poincare sections."""
 import os
 number_of_processors_to_use = 6 # Parallelization, this should divide nfieldlines
 import numpy as np
@@ -37,7 +38,7 @@ os.makedirs(output_dir, exist_ok=True)
 wout_filename = os.path.join(input_dir, 'wout_'+file_to_use+'.nc')
 boozmn_filename = os.path.join(output_dir, 'boozmn_'+file_to_use+'.nc')
 
-print(f"Computing {boozmn_filename}")
+print(f"Computing {boozmn_filename}", flush=True)
 vmec = Vmec(wout_filename, verbose=False)
 b = Boozer(vmec, mpol=64, ntor=64, verbose=True)
 time0 = time()
@@ -45,7 +46,7 @@ b.register([1])
 b.run()
 # b.bx.write_boozmn(boozmn_filename)
 b = b.bx
-print(f"Computing Boozer harmonics took {time()-time0:.2f} seconds")
+print(f"Computing Boozer harmonics took {time()-time0:.2f} seconds", flush=True)
 
 current_on_each_coil = current_on_each_coil / ncoils*vmec.wout.Aminor_p**2/1.7**2
 nfieldlines = number_of_processors_to_use*nfieldlines_per_core
@@ -114,11 +115,12 @@ for i in range(ncoils):
     coils_gamma[i, :, 2] = Z[:, i]
     
 time0 = time()
+print("Fitting Fourier coefficients to the Boozer-space coils.", flush=True)
 dofs, gamma_uni = fit_dofs_from_coils(coils_gamma[:ncoils], order=order_Fourier_coils, n_segments=ntheta, assume_uniform=True)
 curves = Curves(dofs=dofs, n_segments=ntheta, nfp=b.nfp, stellsym=True)
 coils = Coils(curves=curves, currents=[-current_on_each_coil]*(ncoils))
 field_coils_DOFS = BiotSavart(coils)
-print(f"Fitting coils took {time()-time0:.2f} seconds")
+print(f"Fitting coils took {time()-time0:.2f} seconds", flush=True)
 
 data=[]
 
@@ -183,11 +185,12 @@ if plot_fieldlines_constant_phi:
         coils_gamma_phi[i, :, 2] = Z_phi[:, i]
         
     time0 = time()
+    print("Fitting Fourier coefficients to the geometric-phi coils.", flush=True)
     dofs_phi, gamma_uni_phi = fit_dofs_from_coils(coils_gamma_phi[:ncoils], order=order_Fourier_coils, n_segments=ntheta, assume_uniform=True)
     curves_phi = Curves(dofs=dofs_phi, n_segments=ntheta, nfp=b.nfp, stellsym=True)
     coils_phi = Coils(curves=curves_phi, currents=[-current_on_each_coil]*(ncoils))
     field_coils_phi = BiotSavart(coils_phi)
-    print(f"Fitting coils took {time()-time0:.2f} seconds")
+    print(f"Fitting coils took {time()-time0:.2f} seconds", flush=True)
 
 R0 = jnp.linspace(sum(vmec.wout.rmnc)[0], sum(vmec.wout.rmnc)[-1], nfieldlines)
 Z0 = jnp.zeros(nfieldlines)
@@ -197,13 +200,13 @@ initial_xyz=jnp.array([R0*jnp.cos(phi0), R0*jnp.sin(phi0), Z0]).T
 time0 = time()
 tracing_coils_DOFS = block_until_ready(Tracing(field=field_coils_DOFS, model='FieldLineAdaptative', initial_conditions=initial_xyz,
                     maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance))
-print(f"ESSOS tracing coils_DOFS took {time()-time0:.2f} seconds")
+print(f"ESSOS tracing coils_DOFS took {time()-time0:.2f} seconds", flush=True)
 trajectories_coils_DOFS = tracing_coils_DOFS.trajectories
 if plot_fieldlines_constant_phi:
     time0 = time()
     tracing_coils_phi = block_until_ready(Tracing(field=field_coils_phi, model='FieldLineAdaptative', initial_conditions=initial_xyz,
                     maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance))
-    print(f"ESSOS tracing coils_phi took {time()-time0:.2f} seconds")
+    print(f"ESSOS tracing coils_phi took {time()-time0:.2f} seconds", flush=True)
     trajectories_coils_phi = tracing_coils_phi.trajectories
 
 # Add fieldline traces from fitted coils

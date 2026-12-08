@@ -1,49 +1,10 @@
 import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
-from jax import jit, vmap
+from jax import jit
 from jaxtyping import Array, Float  # https://github.com/google/jaxtyping
 from essos.coils import Curves, Coils, DiscretizedCoils, fit_dofs_from_coils
 from functools import partial
-
-
-#def ldl_decomposition(A):
-#    """
-#    Performs LDLᵀ decomposition on a symmetric positive-definite matrix A.
-#    A = L D Lᵀ where:
-#      - L is lower triangular with unit diagonal
-#      - D is diagonal
-#
-#    Args:
-#        A: (n, n) symmetric matrix
-#
-#    Returns:
-#        L: (n, n) lower-triangular matrix with unit diagonal
-#        D: (n,) diagonal elements of D
-#    """
-#    n = A.shape[0]
-#    L = jnp.eye(n)
-#    D = jnp.zeros(n)
-
-#    def body_fun(k, val):
-#        L, D = val
-
-        # Compute D[k]
-#        D_k = A[k, k] - jnp.sum((L[k, :k] ** 2) * D[:k])
-#        D = D.at[k].set(D_k)
-
-#        def inner_body(i, L):
-#            L_ik = (A[i, k] - jnp.sum(L[i, :k] * L[k, :k] * D[:k])) / D_k
-#            return L.at[i, k].set(L_ik)
-
-        # Update column k of L below diagonal
-#        L = jax.lax.fori_loop(k + 1, n, inner_body, L)
-
-#        return (L, D)
-
-#    L, D = jax.lax.fori_loop(0, n, body_fun, (L, D))
-
-#    return L, D
 
 
 @jit
@@ -168,10 +129,8 @@ class GaussianSampler():
     @partial(jit, static_argnames=['self'])
     def draw_sample(self, key=0):
 
-        n = len(self.points)
         z = jax.random.normal(key=key,shape=(len(self.points)*(self.n_derivs+1), 3))
         L=self.get_covariance_matrix()
-        curve_and_derivs = jnp.matmul(L,z)
         if self.n_derivs ==0:            
             return jnp.reshape(jnp.matmul(L,z),(1,len(self.points),3))
         elif self.n_derivs ==1:            

@@ -63,6 +63,33 @@ class DummyField:
                    iota=iota, elongation=elongation, r_axis=r_axis, z_axis=z_axis)
 
 
+
+def _circular_coils(radii, n_segments=64):
+    from essos.coils import Coils, Curves
+    dofs = jnp.zeros((len(radii), 3, 3))
+    dofs = dofs.at[:, 0, 2].set(jnp.array(radii)).at[:, 1, 1].set(jnp.array(radii))
+    return Coils(Curves(dofs, n_segments, nfp=1, stellsym=False), jnp.ones(len(radii)))
+
+
+def test_coil_length_loss_is_a_two_sided_target():
+    coils = _circular_coils([1.0, 2.0])
+    target = 3 * jnp.pi
+    loss = objf.loss_coil_length(coils, max_coil_length=float(target))
+    np.testing.assert_allclose(loss, 2 * (1 / 3) ** 2, rtol=1e-5)
+    assert objf.loss_coil_length(coils, max_coil_length=0) == 0.0
+
+
+def test_coil_curvature_loss_is_scalar():
+    loss = objf.loss_coil_curvature(_circular_coils([1.0, 2.0]), max_coil_curvature=0.75)
+    assert loss.shape == ()
+    np.testing.assert_allclose(loss, 0.25 ** 2 * 2 * jnp.pi, rtol=1e-5)
+
+
+def test_normB_axis_samples_one_full_period_without_duplicates():
+    field = DummyField(r_axis=1.0)
+    np.testing.assert_allclose(objf.loss_normB_axis_average(field, npoints=4, target_B=5.7), 0.0, atol=1e-12)
+
+
 class DummyParticles:
     def __init__(self):
         self.energy = 1.0
@@ -215,7 +242,7 @@ class TestObjectiveFunctions(unittest.TestCase):
         self.assertTrue(jnp.isfinite(objf.loss_particle_radial_drift(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_radial_drift_fullorbit(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_alpha_drift(self.field, self.particles)))
-        self.assertTrue(jnp.isfinite(objf.loss_particle_gammac(self.field, self.particles)))
+        self.assertTrue(jnp.isfinite(objf.loss_particle_drift_angle(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_rcross_final(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_Br(self.field, self.particles)))
         self.assertTrue(jnp.isfinite(objf.loss_particle_iota(self.field, self.particles)))
@@ -320,8 +347,15 @@ class TestObjectiveFunctions(unittest.TestCase):
         self.assertTrue(jnp.isfinite(objf.rectangular_xsection_delta(2.0, 1.0)))
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_composite_loss_value_and_grad():
+    from essos.losses import custom_loss
+    loss = (custom_loss(lambda a, b: jnp.sum(a**2 * b), "a", "b") + custom_loss(lambda a: jnp.sum(jnp.sin(a)), "a"))
+    loss.dependencies = {"a": jnp.array([0.3, -1.2]), "b": jnp.array([2.0, 0.5])}
+    dofs = loss.starting_dofs
+    value, grad = loss.value_and_grad(dofs)
+    a, b = dofs[:2], dofs[2:]
+    assert jnp.isclose(value, loss(dofs)) and jnp.isclose(value, jnp.sum(a**2 * b) + jnp.sum(jnp.sin(a)))
+    assert jnp.allclose(grad, jnp.concatenate([2 * a * b + jnp.cos(a), a**2])) and jnp.allclose(grad, loss.grad(dofs))
 
 
 @jax.tree_util.register_dataclass
@@ -454,3 +488,170 @@ def test_loss_algebra_values_gradients_and_errors():
         a.dependencies = [1.0]
     with pytest.raises(AssertionError):
         total.dependencies = 3
+
+
+def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():
+    from essos.coils import Coils, Curves
+    rng = np.random.default_rng(1)
+    dofs = jnp.zeros((2, 3, 5)).at[:, 0, 0].set([1.0, 1.1]).at[:, 0, 2].set(0.3).at[:, 2, 1].set(0.3)
+    dofs = dofs.at[:, 1, 0].set([0.2, 0.6]) + 0.02 * rng.standard_normal((2, 3, 5))
+    sym = Coils(curves=Curves(dofs, 24, 3, True), currents=jnp.array([1e6, 1.2e6]))
+    as_all = lambda x: Coils(curves=Curves(Curves(x, 24, 3, True).curves, 24, 1, False), currents=sym.currents)
+    as_sym = lambda x: Coils(curves=Curves(x, 24, 3, True), currents=sym.dofs_currents * sym.currents_scale)
+    for loss in (lambda c: objf.loss_lorentz_force_coils(c, p=2, threshold=1e4, conductor_radius=0.05),
+                 lambda c: objf.loss_coil_separation(c, 1.0),
+                 lambda c: objf.loss_linkingnumber(c)):
+        np.testing.assert_allclose(loss(as_sym(dofs)), loss(as_all(dofs)), rtol=1e-9, atol=1e-14)
+        g_all = jax.grad(lambda x: loss(as_all(x)))(dofs)
+        np.testing.assert_allclose(jax.grad(lambda x: loss(as_sym(x)))(dofs), g_all, atol=1e-6 * float(jnp.abs(g_all).max()))
+
+
+def test_map_blocks_matches_vmap_over_more_than_one_batch():
+    # 150 items: two batches of 64 and a remainder of 22, in value and in reverse mode.
+    xs = jnp.linspace(0.1, 1.0, 150 * 3).reshape(150, 3)
+    valid = jnp.arange(150) % 7 != 0
+    fn = lambda x, v: v * jnp.sum(jnp.sin(x) ** 2, axis=-1)
+    np.testing.assert_allclose(objf._map_blocks(fn, xs, valid), jax.vmap(fn)(xs, valid), rtol=1e-14)
+    got = jax.grad(lambda a: jnp.sum(objf._map_blocks(fn, a, valid)))(xs)
+    np.testing.assert_allclose(got, jax.grad(lambda a: jnp.sum(jax.vmap(fn)(a, valid)))(xs), rtol=1e-14)
+
+
+def test_linking_number_is_the_integer_gauss_linking_number():
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # unit circle in the xy plane; unit circles in the xz plane centred at x = 1 (Hopf link with it) and x = 3.5 (unlinked)
+    dofs = jnp.zeros((3, 3, 3)).at[:, 0, 2].set(1).at[0, 1, 1].set(1).at[1:, 2, 1].set(1).at[1:, 0, 0].set(jnp.array([1, 3.5]))
+    linking = lambda d: objf.loss_linkingnumber(Coils(Curves(d, 32, 1, False), jnp.ones(3)))
+    assert linking(dofs) == 1
+    np.testing.assert_array_equal(jax.grad(linking)(dofs), 0)  # topological invariant: no gradient
+    t = 2 * jnp.pi * jnp.arange(64)[:, None] / 64
+    torus = lambda a: jnp.hstack([(2 + jnp.cos(2 * t + a)) * jnp.cos(t), (2 + jnp.cos(2 * t + a)) * jnp.sin(t), jnp.sin(2 * t + a)])
+    assert objf.loss_linkingnumber(DiscretizedCoils(jnp.stack([torus(0), torus(jnp.pi)]), jnp.ones(2))) == 2  # (2,4) torus link
+
+
+def test_linking_number_is_exact_for_coils_closer_than_the_quadrature_spacing():
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # As above with the second circle centred at x = 2 -+ 0.01: 0.01 from the first, 1/20 of the spacing 2 pi / 32
+    dofs = jnp.zeros((2, 3, 3)).at[:, 0, 2].set(1).at[0, 1, 1].set(1).at[1, 2, 1].set(1)
+    for x, linked in ((1.99, 1), (2.01, 0)):
+        assert objf.loss_linkingnumber(Coils(Curves(dofs.at[1, 0, 0].set(x), 32, 1, False), jnp.ones(2))) == linked
+    # Squares whose edges pass 0.01 apart, away from every vertex: linked on one side, unlinked on the other
+    square = jnp.array([[1., -1, 0], [1, 1, 0], [-1, 1, 0], [-1, -1, 0]])
+    for x, linked in ((0.99, 1), (1.01, 0)):
+        other = jnp.array([[x, 0, -1], [x + 2, 0, -1], [x + 2, 0, 1], [x, 0, 1]])
+        coils = DiscretizedCoils(jnp.stack([square, other]), jnp.ones(2))
+        assert objf.loss_linkingnumber(coils) == linked
+        np.testing.assert_allclose(objf.coil_separation(coils), 0.01, rtol=1e-12)  # vertices are sqrt(2) apart
+
+
+def test_coil_separation_is_the_exact_polyline_distance():
+    d2 = lambda *s: objf._segment_distance_squared(*map(jnp.array, s))
+    o, x = [0., 0, 0], [1., 0, 0]
+    np.testing.assert_allclose(d2(o, x, [.5, 1, -1], [.5, 1, 1]), 1)  # skew, interior closest points
+    np.testing.assert_allclose(d2(o, x, [.5, 2, 0], [2, 2, 0]), 4)  # parallel and overlapping
+    np.testing.assert_allclose(d2(o, x, [2, 1, 0], [3, 5, 0]), 2)  # closest at two endpoints
+    np.testing.assert_allclose(d2(o, x, [.5, -1, 0], [.5, 1, 0]), 0, atol=1e-30)  # crossing
+    np.testing.assert_allclose(d2(o, x, [.5, 1, 0], [.5, 1, 0]), 1)  # a point
+    from essos.coils import Coils, Curves, DiscretizedCoils
+    # Unit circles in z = 0 and z = 0.5, 0.3 apart in x: their 16-gons cross in projection, so they are 0.5 apart
+    dofs = jnp.zeros((2, 3, 3)).at[:, 0, 2].set(1).at[:, 1, 1].set(1).at[1, 0, 0].set(0.3).at[1, 2, 0].set(0.5)
+    separation = lambda d: objf.coil_separation(Coils(Curves(d, 16, 1, False), jnp.ones(2)))
+    np.testing.assert_allclose(separation(dofs), 0.5, rtol=1e-12)
+    key, other = jax.random.split(jax.random.PRNGKey(0))
+    dofs = dofs + 0.05 * jax.random.normal(key, dofs.shape)  # a single closest pair of segments
+    direction = jax.random.normal(other, dofs.shape)
+    step = 1e-6
+    fd = (separation(dofs + step * direction) - separation(dofs - step * direction)) / (2 * step)
+    np.testing.assert_allclose(jnp.vdot(jax.grad(separation)(dofs), direction), fd, rtol=1e-6)
+    # Crossing squares: separation 0 with a finite gradient
+    square = jnp.array([[0., 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    crossing = jnp.array([[.5, 0, -1], [.5, 0, 1], [.5, -1, 1], [.5, -1, -1]])
+    touching = lambda g: objf.coil_separation(DiscretizedCoils(g, jnp.ones(2)))
+    assert touching(jnp.stack([square, crossing])) == 0
+    assert jnp.isfinite(jax.grad(touching)(jnp.stack([square, crossing]))).all()
+
+
+def test_alpha_loss_objective_closed_form():
+    """Eq. (9) of Landreman et al. (2026): both branches, their continuity at L(tmax) = M, and the gradient."""
+    import numpy as np
+    from essos.objective_functions import alpha_loss_objective
+    t = np.full(100, -1.0)
+    t[:4] = [0.01, 0.02, 0.03, np.nan]  # NaN: failed, not lost
+    assert float(alpha_loss_objective(t)) == pytest.approx(-np.log10(0.03))  # L reaches 0.02 at the third loss
+    assert float(alpha_loss_objective(t[1:])) == pytest.approx(  # 99 particles, two lost: L(tmax) < M
+        np.log10((np.exp(-0.2) + np.exp(-0.3)) / 99 + 1 / 25000) + 1 - np.log10(0.02 + 1 / 25000))
+    # one of 50 lost at tmax without decay: L(tmax) = M, where both branches give -log10(tmax)
+    assert float(alpha_loss_objective(np.r_[0.1, -np.ones(49)], tau=1e9)) == pytest.approx(1.0)
+    g = jax.grad(alpha_loss_objective)(jnp.asarray(t))
+    assert float(g[2]) == pytest.approx(-1 / (0.03 * np.log(10)))
+
+
+def _ellipse(a, b, n=64):
+    from essos.coils import Coils, Curves
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(a).at[0, 1, 1].set(b)
+    return Coils(curves=Curves(dofs, n, 1, False), currents=jnp.array([1.0]))
+
+
+def test_arclength_variation_and_mean_squared_curvature_of_an_ellipse_and_a_circle():
+    from scipy.special import ellipe
+    a, b = 2.0, 1.0
+    length = 4 * a * ellipe(1 - b**2 / a**2)
+    mean_square_speed = (2 * np.pi) ** 2 * (a**2 + b**2) / 2  # <|gamma'|^2> over t in [0, 1)
+    np.testing.assert_allclose(objf.loss_arclength_variation(_ellipse(a, b)), mean_square_speed - length**2, rtol=1e-12)
+    assert abs(float(objf.loss_arclength_variation(_ellipse(b, b)))) < 1e-12
+    np.testing.assert_allclose(objf.loss_mean_squared_curvature(_ellipse(b, b), threshold=0.25), 0.5 * 0.75**2, rtol=1e-12)
+    assert float(objf.loss_mean_squared_curvature(_ellipse(b, b), threshold=1.5)) == 0.0
+
+
+def test_net_force_between_coaxial_loops_matches_the_elliptic_integral_formula():
+    from scipy.special import ellipe, ellipk
+    radius, current, z = 1.3, 2.0e6, 0.7
+    coils, _, _ = _two_distant_loops(256, radius, current, separation=z)
+    m = 4 * radius**2 / (4 * radius**2 + z**2)
+    # Attraction of two coaxial loops with equal currents (e.g. Babic and Akyel, IEEE Trans. Magn. 44, 445 (2008)).
+    exact = 4e-7 * np.pi * current**2 * z / np.sqrt(4 * radius**2 + z**2) * (
+        -ellipk(m) + (2 * radius**2 + z**2) / z**2 * ellipe(m))
+    force, torque = objf.coil_net_force_torque(coils)
+    np.testing.assert_allclose(force[0], [0, 0, exact], atol=1e-9 * exact)
+    np.testing.assert_allclose(force[1], [0, 0, -exact], atol=1e-9 * exact)
+    np.testing.assert_allclose(torque, 0, atol=1e-9 * exact)
+
+
+def test_coil_surface_distance_is_the_closest_point_distance():
+    coils = _ellipse(1.0, 1.0)
+    surface = SimpleNamespace(gamma=jnp.array([[[4.0, 0.0, 0.0], [0.0, 0.0, 2.5]]]))
+    np.testing.assert_allclose(objf.coil_surface_distance(coils, surface), np.hypot(1.0, 2.5), rtol=1e-12)
+
+
+def test_fullorbit_radial_drift_is_the_guiding_centre_drift_whatever_the_gyrophase_and_step():
+    """B = B0 R0 / R along phi: the guiding centre rises at v_d = m (v_par^2 + v_perp^2 / 2) / (q B R0), so after T the
+    distance to the axis circle is v_d T and the loss is the sum of (v_d T / (n - 1))^2 over the particles. The distance
+    of the particle itself moves by a gyroradius (4 cm), which changed the loss by 3.4x with the gyrophase."""
+    from essos.constants import ALPHA_PARTICLE_CHARGE as q, ALPHA_PARTICLE_MASS as m
+    from essos.dynamics import Particles
+
+    B0, R0, T, n = 5.7, 7.74, 1e-6, 5
+
+    class Toroidal:
+        r_axis, z_axis = R0, 0.0
+
+        def to_xyz(self, xyz):
+            return xyz
+
+        def B_contravariant(self, xyz):
+            return B0 * R0 * jnp.array([-xyz[1], xyz[0], 0.0]) / (xyz[0] ** 2 + xyz[1] ** 2)
+
+    pitch = jnp.array([-0.9, -0.3, 0.0, 0.5, 0.95])
+    xyz = jnp.tile(jnp.array([R0, 0.0, 0.0]), (len(pitch), 1))
+    speed2 = 2 * Particles(initial_xyz=xyz).energy / m
+    v_d = m * speed2 * (pitch**2 + (1 - pitch**2) / 2) / (q * B0 * R0)
+    expected = float(jnp.sum((v_d * T / (n - 1)) ** 2))
+    gyroperiod = 2 * jnp.pi * m / (q * B0)
+    losses = {}
+    for phase in (0.0, jnp.pi / 2, jnp.pi, 3 * jnp.pi / 2):
+        for steps in (20, 40):
+            losses[phase, steps] = float(objf.loss_particle_radial_drift_fullorbit(
+                Toroidal(), Particles(initial_xyz=xyz, initial_vparallel_over_v=pitch, phase_angle_full_orbit=phase),
+                timestep=float(gyroperiod / steps), maxtime=T, num_steps=n, model="FullOrbit_Boris"))
+    values = np.array(list(losses.values()))
+    np.testing.assert_allclose(values, expected, rtol=0.03)
+    assert values.max() / values.min() < 1.02

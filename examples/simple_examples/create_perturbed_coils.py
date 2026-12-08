@@ -1,9 +1,10 @@
+"""Perturb stellarator coils with systematic and statistical Gaussian errors and plot them against the originals."""
 
 import os
 number_of_processors_to_use = 8 # Parallelization, this should divide nparticles
 from time import time
 import jax
-print(jax.devices())
+print(jax.devices(), flush=True)
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
@@ -30,6 +31,7 @@ coils_initial = Coils(curves=curves, currents=[current_on_each_coil]*number_coil
 
 
 
+print("Preparing Gaussian perturbations for the coils.", flush=True)
 g=GaussianSampler(coils_initial.curves.quadpoints,sigma=0.2,length_scale=0.1,n_derivs=2)
 
 #Split the key for reproducibility  
@@ -47,6 +49,7 @@ coils_perturbed = perturb_curves(coils_perturbed, g, key=split_keys[0], perturba
 coils_perturbed = perturb_curves(coils_perturbed, g, key=split_keys[1], perturbation_type='statistical')
 
 
+print("Coil perturbations complete.", flush=True)
 fig = plt.figure(figsize=(9, 8))
 ax1 = fig.add_subplot(111, projection='3d')
 coils_initial.plot(ax=ax1, show=False,color='brown',linewidth=1,label='Initial coils')

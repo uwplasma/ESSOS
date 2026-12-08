@@ -1,6 +1,7 @@
 import unittest
 import pytest
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 
 from essos.augmented_lagrangian import (
@@ -330,5 +331,77 @@ def test_alm_lbfgs_supports_infinite_and_fixed_bounds(bounds, start, target):
     assert bool(jnp.allclose(params[0], target, rtol=1e-3, atol=1e-3))
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+# Hock and Schittkowski, Test Examples for Nonlinear Programming Codes (1981). Problem 71:
+# min x1 x4 (x1 + x2 + x3) + x3, x1 x2 x3 x4 >= 25, |x|^2 = 40, 1 <= x <= 5; standard start (1, 5, 5, 1).
+# The multipliers follow from stationarity at x* with x1 on its bound (IPOPT's hs071 example prints them with the
+# opposite sign); ESSOS writes the Lagrangian f - l c + mu c^2 / 2. Problem 35: x* = (4/3, 7/9, 4/9), x >= 0.
+HS71_X, HS71_F = [1.0, 4.7429994, 3.8211503, 1.3794082], 17.0140173
+HS71_MULTIPLIERS = [0.55229366, -0.16146857]
+
+
+def _hs_solve(problem, start, outer=100, state=None, **options):
+    if problem == 71:
+        loss = lambda x: x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+        constraint = combine(ineq(lambda x: jnp.prod(x) - 25.0), eq(lambda x: jnp.sum(x**2) - 40.0))
+        bounds = (1.0, 5.0)
+    else:
+        loss = lambda x: 9 - 8 * x[0] - 6 * x[1] - 4 * x[2] + 2 * x[0]**2 + 2 * x[1]**2 + x[2]**2 \
+            + 2 * x[0] * x[1] + 2 * x[0] * x[2]
+        constraint = combine(ineq(lambda x: 3 - x[0] - x[1] - 2 * x[2]))
+        bounds = (0.0, 5.0)
+    x = jnp.asarray(start)
+    params = x, constraint.init(x)
+    solver = ALM_model_lbfgs(constraint, loss=loss, bounds=bounds, inner_maxiter=500, **options)
+    first, gradient, info = solver.init(params)
+    state = first if state is None else state
+    path = []
+    for _ in range(outer):
+        params, state, gradient, info = solver.update(params, state, gradient, info)
+        path.append(params[0])
+    return jnp.stack(path), [float(m['lambda'].value) for m in params[1]], float(loss(params[0]))
+
+
+@pytest.mark.parametrize("model_mu,start", [("Mu_Tolerance", [1.5, 4.5, 3.5, 1.5]),
+                                            ("Mu_Adaptative_1", [1.5, 4.5, 3.5, 1.5]),
+                                            ("Mu_Tolerance", [1.0, 5.0, 5.0, 1.0]),
+                                            ("Mu_Tolerance", [5.0, 5.0, 5.0, 5.0])])
+def test_hs71_reaches_the_published_solution_from_inside_and_from_the_bound(model_mu, start):
+    path, multipliers, f = _hs_solve(71, start, model_mu=model_mu, eta_tol=1e-10, omega_tol=1e-12)
+    assert jnp.allclose(path[-1], jnp.array(HS71_X), rtol=0, atol=1e-6)
+    assert abs(f - HS71_F) < 1e-6
+    # From the bound the multipliers are 1.3e-6 off after 100 outer iterations.
+    assert jnp.allclose(jnp.array(multipliers), jnp.array(HS71_MULTIPLIERS), rtol=0, atol=1e-6 if start[1] < 5 else 1e-5)
+
+
+@pytest.mark.parametrize("start", [[0.5, 0.5, 0.5], [0.0, 0.0, 0.0], [0.01, 0.01, 0.01]])
+def test_hs35_reaches_the_published_solution(start):
+    # The constraint is active with multiplier 2/9. Starts on or near x >= 0 used to stall (error 0.27 after 100 updates).
+    path, multipliers, f = _hs_solve(35, start)
+    assert jnp.allclose(path[-1], jnp.array([4 / 3, 7 / 9, 4 / 9]), rtol=0, atol=1e-6)
+    assert abs(f - 1 / 9) < 1e-6
+    assert abs(multipliers[0] - 2 / 9) < 1e-6
+
+
+def test_only_a_start_on_a_bound_is_pushed_inside():
+    from essos.augmented_lagrangian import _bound_reparametrization
+    import optax
+    x = jnp.array([1.0, 5.0, 1.5, 4.9])
+    to_x, z = _bound_reparametrization(x, (1.0, 5.0), push=True)
+    assert jnp.allclose(to_x(z)[:2], jnp.array([1.01, 4.96]), rtol=1e-14, atol=0)
+    assert jnp.all(z[2:] == jnp.arcsin((x[2:] - 3.0) / 2.0))
+    # An interior start follows the unpushed path bit for bit.
+    start = [1.5, 4.5, 3.5, 1.5]
+    assert jnp.array_equal(_hs_solve(71, start, 30)[0], _hs_solve(71, start, 30, state=optax.EmptyState())[0])
+
+def test_alm_lbfgs_reports_whether_the_inner_solve_converged():
+    # Rosenbrock with a slack equality constraint: one inner L-BFGS step cannot reach omega, 200 can.
+    rosenbrock = lambda x: jnp.sqrt((1 - x[0]) ** 2 + 100 * (x[1] - x[0] ** 2) ** 2)
+    constraint = eq(lambda x: x[0] - x[0])
+    for inner_maxiter, converged in ((1, False), (200, True)):
+        x = jnp.array([-1.2, 1.0])
+        params = x, constraint.init(x)
+        solver = ALM_model_lbfgs(constraint, loss=rosenbrock, inner_maxiter=inner_maxiter, omega_tol=1e-6)
+        state, gradient, info = solver.init(params)
+        params, state, gradient, info = solver.update(params, state, gradient, info)
+        assert bool(info[3]["converged"]) is converged
+        assert 1 <= int(info[3]["steps"]) <= inner_maxiter

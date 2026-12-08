@@ -1,3 +1,4 @@
+"""Optimize coils for B.n on a VMEC surface with an augmented Lagrangian under random coil perturbations."""
 import os
 from time import time
 
@@ -14,6 +15,7 @@ from essos.coil_perturbation import (
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart, Vmec
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_linkingnumber
 from essos.surfaces import BdotN_over_B
 
 
@@ -162,6 +164,8 @@ stochastic_loss_final = L_normal_field(params[0])
 
 print("Mean curvature:", curvature)
 print("Length:", length)
+print(f"Exact coil separation: {coil_separation(coils_optimized):.3f} m")
+print(f"Coil linking number: {round(float(loss_linkingnumber(coils_optimized)))}")
 print(f"Stochastic |BdotN/B| loss before optimization: {stochastic_loss_initial:.2e}")
 print(f"Stochastic |BdotN/B| loss after optimization: {stochastic_loss_final:.2e}")
 print(f"Maximum BdotN/B before optimization: {jnp.max(BdotN_over_B_initial):.2e}")

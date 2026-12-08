@@ -4,6 +4,8 @@ import numpy as np
 from unittest.mock import MagicMock, patch
 import essos.objective_functions as objf
 from essos.losses import custom_loss
+
+pytest.importorskip("optuna", reason="needs essos[multiobjective]")
 from essos.multiobjectiveoptimizer import MultiObjectiveOptimizer
 from essos.coils import Coils,Curves
 from essos.fields import BiotSavart
@@ -70,6 +72,14 @@ def test_custom_loss_named_unraveler():
     assert jnp.array_equal(gradient_tuple["curve_dofs"], gradient["curve_dofs"])
     assert jnp.array_equal(gradient_tuple["current"], gradient["current"])
     assert jnp.array_equal(gradient_tuple["unused"], gradient["unused"])
+
+
+def test_custom_loss_scalar_multiplication_keeps_dependencies():
+    loss = custom_loss(lambda a: jnp.sum(a**2), "a")
+    loss.dependencies = {"a": jnp.array([1.0, 2.0])}
+    scaled = 3 * loss
+    assert scaled.dependencies is loss.dependencies
+    assert scaled(scaled.starting_dofs) == 15.0
 
 
 @pytest.mark.xfail(reason='test_build_available_inputs uses the old optimizer loss API (x, dofs_curves=, currents_scale=); BdotN_over_B now lives in essos.surfaces with signature (surface, field). Needs rewrite to new API.', strict=False)
@@ -301,3 +311,14 @@ def test_composite_first_jit_access_preserves_dofs_and_dependency_gradients(firs
     np.testing.assert_allclose(total(dofs), 23.)
     np.testing.assert_allclose(total.grad(dofs), jnp.array([0., 7., 8., 1.]))
     np.testing.assert_allclose(jax.grad(total)(dofs), total.grad(dofs))
+
+
+def test_import_without_optuna_names_the_extra(monkeypatch):
+    import importlib
+    import sys
+    import essos.multiobjectiveoptimizer as module
+    monkeypatch.setitem(sys.modules, "optuna", None)
+    with pytest.raises(ImportError, match="essos\\[multiobjective\\]"):
+        importlib.reload(module)
+    monkeypatch.undo()
+    importlib.reload(module)
