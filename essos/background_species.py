@@ -157,7 +157,7 @@ def impact_parameters(mass_a, charge_a, mass_b, charge_b, speed, temperature_b,
     """Return (b_min, b_max), using reduced mass and smooth quantum crossover.
 
     ``screening_length`` is specified independently of test-particle speed.
-    The charge product is |q_a q_b|, including unlike charge magnitudes.
+    The charge product is ``|q_a q_b|``, including unlike charge magnitudes.
     """
     reduced_mass = mass_a*(mass_b/(mass_a+mass_b))
     relative_speed_squared = speed**2+3*temperature_b*ELEMENTARY_CHARGE/mass_b
