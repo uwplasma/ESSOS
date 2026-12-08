@@ -1,5 +1,12 @@
 # ESSOS
 
+<p>
+    <img src="https://img.shields.io/github/license/uwplasma/ESSOS?style=default&color=0080ff" alt="license">
+    <img src="https://github.com/uwplasma/ESSOS/actions/workflows/build_test.yml/badge.svg" alt="Build Status">
+    <img src="https://codecov.io/gh/uwplasma/ESSOS/branch/main/graph/badge.svg" alt="Coverage">
+    <img src="https://readthedocs.org/projects/essos/badge/?version=latest" alt="Documentation">
+</p>
+
 ESSOS optimizes stellarator coils and traces charged particles and field lines
 in their fields, in JAX. It computes Biot-Savart fields from coils, reads VMEC
 equilibria and Boozer spectra, traces guiding centres, full orbits and field
@@ -53,6 +60,8 @@ particles = 64
 time_s = 1e-3
 ```
 
+![Radial position and top view of the alpha orbits written by essos alphas.toml](docs/readme_cli_alphas.webp)
+
 **Coils for that boundary.** An empty `[optimize]` table optimizes coils for the
 wout boundary, with coil sizes and penalty thresholds derived from its major
 radius. From [`examples/input_files`](examples/input_files):
@@ -71,12 +80,14 @@ scale_to_aries_cs = true
 max_evaluations = 50
 ```
 
+![Optimized coils over the boundary coloured by B.n/|B|](docs/readme_cli_coils.webp)
+
 Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
-loss fractions or coil properties), `<case>_trace.npz` or
+timings, loss fractions or coil properties), `<case>_trace.npz` or
 `<case>_coils.json`, PNG figures, and ParaView files with `[output] vtk = true`.
 With both `[optimize]` and `[trace]`, particles are traced in the optimized
 coils. `scale_to_aries_cs` in `[field]` scales a wout to
-ARIES-CS size first. This option is on by default and off with coils. The other case files cover alpha
+ARIES-CS size first, as `vmex --scale` does; it is on by default and off with coils. The other case files cover alpha
 losses at reactor size, a Poincare section, slowing down on a deuterium-tritium
 plasma, and full orbits; the
 [command-line page](docs/command_line.rst) documents every key.
@@ -113,6 +124,8 @@ Coils are Fourier curves with currents, repeated by the field periods and
 stellarator symmetry. Losses compose with `+`; `L.grad` is the exact gradient
 and `L.value_and_grad` returns both from one pass. Below, coils for a VMEC
 boundary trading the normal field against length and curvature:
+
+![Coils optimized for a QA boundary](docs/readme_coil_optimization.png)
 
 ```python
 from essos.coils import Coils, CreateEquallySpacedCurves
@@ -156,6 +169,8 @@ Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
 
+![Poincare section of a coil field](docs/readme_fieldlines.png)
+
 ```python
 import jax.numpy as jnp
 from essos.coils import Coils
@@ -170,6 +185,8 @@ tracing = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=s
                   maxtime=8000, times_to_trace=40000, atol=1e-8, rtol=1e-8)
 tracing.poincare_plot(shifts=[0.0])
 ```
+
+![Guiding-centre alpha orbits](docs/readme_particles.png)
 
 ```python
 from essos.constants import ALPHA_PARTICLE_CHARGE, ALPHA_PARTICLE_MASS, ONE_EV
@@ -186,7 +203,9 @@ print(abs(tracing.energy()[:, -1] / particles.energy - 1).max())   # relative en
 Guiding centres in a VMEC field cross the LCFS and continue in a field you
 supply for the outside (coils, an mgrid, or a VMEX `VmecExtender`) until they
 strike a wall or come back
-([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)).
+([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)):
+
+![Guiding centres traced through the LCFS to a wall](docs/readme_wall.png)
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a
 `booz_xform` spectrum, with fixed-step or adaptive Dormand-Prince stepping and
@@ -255,7 +274,8 @@ field-particle response and the guiding-center coordinate transformation.
   vector moments. The [field-line example](examples/fieldline_tracing/trace_fieldlines_point_dipoles.py)
   combines two dipoles with the Landreman-Paul QA coils.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
-  cylindrical grid with a tricubic spline, under `jit` and `grad`
+  cylindrical grid with a tricubic spline, under `jit` and `grad`; faster than
+  Biot-Savart for long traces on a CPU
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
 - **Winding surfaces** (`essos.current_potential`): the REGCOIL problem,
   minimizing `f_B + lambda f_K` for a single-valued current potential. On the QA
@@ -284,7 +304,34 @@ flux; the corresponding action for the `+e_phi` normal follows the clockwise
 boundary in `(R,Z)`. These primitives require separate boundary, quadrature,
 branch and transversality checks before use as a turnstile objective.
 
-ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
+### Alpha-particle confinement
+
+ESSOS, FIRM3D, SIMPLE, SIMSOPT and DESC trace the same 256 collisionless 3.5 MeV
+alpha births per equilibrium, near `s = 0.5` with uniform Boozer angles and
+pitch. Each run follows the particles for up to 10 ms and counts losses at
+`s = 1`. The measurements use one A100 and 32 CPU cores per job and include
+field setup and diagnostics. Each code uses its own integrator, field
+representation and diagnostic sampling. SIMSOPT uses the corrected Boozer
+flux sign, and SIMPLE uses its canonical-flux field (type 0) for the tokamak.
+
+![Wall times for five codes on a circular tokamak and a QA stellarator. Timings are from repeat calls except for the first DESC tokamak call.](docs/readme_matched_benchmark.webp)
+
+All five codes agree on all 256 circular-tokamak fates, including the same 13
+losses. ESSOS takes 13.5 s on repeat. DESC takes 1,011 s on its first call and
+its repeat times out. In the Landreman-Paul quasi-axisymmetric (QA) stellarator,
+ESSOS takes 24.3 s on repeat, matches 252 of the 253 fates shared by SIMPLE and
+FIRM3D, and reports a maximum relative energy error of 6.4 × 10⁻⁷.
+
+Use the [matched benchmark driver](examples/cross_code_benchmark/matched.py)
+to repeat the comparison and
+[`docs/plot_matched_benchmark.py`](docs/plot_matched_benchmark.py) to redraw
+the figure from the measurements recorded in it.
+The [validation page](docs/reference/validation.md) also reports a CPU
+comparison of alpha losses over time.
+
+[`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
+surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
+losses with SIMSOPT on the same inputs.
 
 ### Differentiability
 
@@ -320,18 +367,24 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-## Runtime settings
+![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
 
-See the [device settings](docs/getting_started.rst#cpu-gpu-and-multi-device-defaults)
-for defaults.
+On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
+on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
+[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+
+## Performance and platforms
+
+The defaults are meant to be the fast choice on each device; change them only
+in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defaults)):
 
 | Setting | Change it when |
 |---|---|
 | `ESSOS_CPU_DEVICES=1` | Sharing a node, or a CPU coil loss with separation, distance, linking or force terms (they repeat on every device) |
-| `JAX_PLATFORMS=cpu` | Select the CPU backend |
+| `JAX_PLATFORMS=cpu` | The GPU is busy, or a short trace (compilation dominates) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | Several processes share one GPU |
 | `ESSOS_SURFACE_CHUNK` | A large surface does not fit in memory |
-| `ESSOS_XLA_CACHE=` | Disable the compile cache |
+| `ESSOS_XLA_CACHE=` | The filesystem is slow or small (empty disables the compile cache) |
 | `progress=False` or `ESSOS_PROGRESS=0` | Batch runs |
 
 ### Fields on many points
@@ -353,21 +406,28 @@ loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, c
 value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
 ```
 
-The default, `chunk_size=None`, evaluates all points at once. Biot-Savart
-temporary arrays grow with the chunk size, number of coils and number of
-quadrature points per coil.
+The default, `chunk_size=None`, evaluates all points at once. The Biot-Savart
+temporaries grow as chunk x coils x segments: the gradient takes up to about
+90 bytes per point and coil quadrature point, so 48 coils of 256 segments
+need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
+points. Without a chunk the same gradient at 16,384 points needs about 15 GB
+on an A100 GPU and 9 to 11.5 GB on CPU host cores. On a GPU, chunks of 1024
+to 4096 points cost up to about 12% more time than one batch.
 
 ## Validation
 
-The [validation page](docs/reference/validation.md) lists tests against
-analytic and published references.
+Each row is a test in [`tests`](tests) against a closed form, a published
+number or another code; the [validation page](docs/reference/validation.md)
+lists them all.
 
 | Quantity | Reference | Test |
 |---|---|---|
 | Biot-Savart field of a circular loop, and its derivatives | Elliptic-integral closed form | `test_fields.py` |
+| Squared flux and its coil derivatives | SIMSOPT | `test_surface_integrals.py` |
 | Coil force per unit length | Hoop force of a ring of finite conductor radius | `test_objective_functions.py` |
 | Linking number | Integer Gauss linking number | `test_objective_functions.py` |
 | Guiding-centre drift in a vacuum toroidal field | Analytic drift speed | `test_dynamics.py` |
+| Boozer guiding-centre orbits at finite beta | SIMSOPT 1.10 `gc` and `gc_noK` | `test_boozer.py` |
 | Bounce period of a trapped orbit | Pendulum period | `test_boozer.py` |
 | Alpha slowing down on electrons | Spitzer time (Stix 1972) | `test_boozer.py` |
 | Deflection rate and Coulomb logarithm | Rutherford pitch decay; NRL Formulary | `test_background_species.py` |
