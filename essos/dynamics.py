@@ -389,8 +389,12 @@ def GuidingCenterCollisionsDrift(t,
     d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
     dxdt =  tag_gc*(Ustar + jnp.cross(field.B_covariant(points), F_gc)/jnp.dot(field.B_covariant(points),Bstar)/q/field.sqrtg(points))
 
-    dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
-    dxidt = -jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5
+    # Collisionless rates at fixed mu: d(m v^2/2)/dt = q E . dX/dt, and xi = v_par/v gives
+    # dxi/dt = (dv_par/dt - xi dv/dt)/v; both are singular at v = 0.
+    dvdt_gc = q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v)
+    dvpardt_gc = -jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m*tag_gc
+    dvdt=dvdt_gc+(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
+    dxidt = (dvpardt_gc-xi*dvdt_gc)/v-xi*2.*Diffusion_perp/p**2*0.5
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
