@@ -137,7 +137,7 @@ jobs:
         key: xla-${{ runner.os }}-py3.10-jax0.6.2-${{ github.sha }}
         restore-keys: xla-${{ runner.os }}-py3.10-jax0.6.2-
     - name: Run tests
-      run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
+      run: uv run --no-sync pytest -n 3 --durations=25 ${{ github.event_name == 'pull_request' && '-m "not slow"' || '' }}
 
   # Nightly and manual runs only, so no pull-request code reaches the GPU machine: the whole suite on Linux x86
   # (the other full runs are on macOS arm64) on an office CPU runner, and the GPU-marked tests on its CUDA runner.
