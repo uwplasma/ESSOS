@@ -15,13 +15,12 @@ objectives and adaptive tracing support `jax.grad`, and the same code runs on a
 laptop CPU, a GPU or several nodes. Documentation:
 [essos.readthedocs.io](https://essos.readthedocs.io).
 
-![Coils optimized for the Landreman-Paul QA boundary, which is coloured by the normal field B.n/|B|](docs/gallery/paraview_coils.webp)
+![Coils for the Landreman-Paul QA boundary, which is coloured by the normal field B.n/|B|](docs/gallery/coils.webp)
 
-Coils optimized for a quasi-axisymmetric (QA) boundary, with the boundary
-coloured by the remaining normal field: the short example in
-[Coil optimization](#coil-optimization), three coils per half period and 400
-evaluations, which leaves at most 4.5% of B normal to the boundary. The picture
-is the ParaView files ESSOS writes, rendered with pyvista
+Coils for a quasi-axisymmetric (QA) boundary from
+`essos optimize_coils_2_distances.toml`, 33 s on a laptop CPU. The boundary is
+coloured by the remaining normal field: 0.12% of B on average, 0.88% at most.
+The picture is the ParaView files the run writes, read with pyvista
 ([ParaView files](#paraview-files)).
 
 ## Install
@@ -69,7 +68,12 @@ particles = 64
 time_s = 1e-3
 ```
 
-![Radial position and top view of the alpha orbits written by essos alphas.toml](docs/readme_cli_alphas.webp)
+The run writes `alphas_trace.npz`. With `s = 0.5`, `particles = 192` and
+`time_s = 1e-2` (4 min on a laptop CPU) it gives the loss fraction in time,
+where the lost alphas leave the boundary, the birth pitch of lost and
+confined alphas, sample orbits, the loss times and the energy error:
+
+![Alpha losses from a command-line run: loss fraction, loss locations, birth pitch, orbits, loss times and energy error](docs/gallery/command_line_trace.webp)
 
 **Coils for that boundary.** An empty `[optimize]` table optimizes coils for the
 wout boundary, with coil sizes and penalty thresholds derived from its major
@@ -89,7 +93,8 @@ scale_to_aries_cs = true
 max_evaluations = 50
 ```
 
-![Optimized coils over the boundary coloured by B.n/|B|](docs/readme_cli_coils.webp)
+The image at the top of this page is this case file, run with
+`[output] vtk = true`.
 
 Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
 timings, loss fractions or coil properties), `<case>_trace.npz` or
@@ -231,13 +236,11 @@ supply for the outside (coils, an mgrid, or a VMEX `VmecExtender`) until they
 strike a wall or come back
 ([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)):
 
-![Guiding centres traced through the LCFS to a wall](docs/readme_wall.png)
-
-The figure above is a run of 64 protons. A run of 128 protons of 3 keV from
-`s = 0.5` to `0.95`, traced for 40 µs, shows where they land: 33 stay inside,
-14 cross the LCFS and come back, 78 strike a wall 3 cm outside it (mostly
-below the midplane), and 3 are outside the LCFS at the end. The VMEX solve
-takes 10 s and the trace 66 s on a laptop CPU.
+Below, 128 protons of 3 keV from `s = 0.5` to `0.95` in a VMEX free-boundary
+equilibrium of the QA coils, traced for 40 µs: 33 stay inside, 14 cross the
+LCFS and come back, 78 strike a wall 3 cm outside it, mostly below the
+midplane, and 3 are outside the LCFS at the end. The VMEX solve takes 10 s and
+the trace 66 s on a laptop CPU.
 
 ![Proton orbits near phi = 0 and the toroidal and poloidal angles of the wall strikes](docs/gallery/wall.webp)
 
@@ -305,8 +308,8 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   ([install and details](docs/explanation/fields.md#mrx)).
 
 Two point dipoles next to the QA coils, from the field-line example above,
-break up the outer flux surfaces; the scattered points are field lines that
-no longer stay on a surface:
+break up the outer flux surfaces (grey: the coils alone; colour: with the
+dipoles; scattered points are field lines that no longer stay on a surface):
 
 ![Poincare sections of the QA coils alone and with two point dipoles](docs/gallery/dipoles.webp)
 
@@ -317,36 +320,10 @@ field and the vertices
 
 ### Alpha-particle confinement
 
-ESSOS, FIRM3D, SIMPLE, SIMSOPT and DESC trace the same 256 collisionless 3.5 MeV
-alpha births per equilibrium, near `s = 0.5` with uniform Boozer angles and
-pitch. Each run follows the particles for up to 10 ms and counts losses at
-`s = 1`. The measurements use one A100 and 32 CPU cores per job and include
-field setup and diagnostics. Each code uses its own integrator, field
-representation and diagnostic sampling. SIMSOPT uses the corrected Boozer
-flux sign, and SIMPLE uses its canonical-flux field (type 0) for the tokamak.
-
-![Wall times for five codes on a circular tokamak and a QA stellarator. Timings are from repeat calls except for the first DESC tokamak call.](docs/readme_matched_benchmark.webp)
-
-All five codes agree on all 256 circular-tokamak fates, including the same 13
-losses. ESSOS takes 13.5 s on repeat. DESC takes 1,011 s on its first call and
-its repeat times out. In the Landreman-Paul quasi-axisymmetric (QA) stellarator,
-ESSOS takes 24.3 s on repeat, matches 252 of the 253 fates shared by SIMPLE and
-FIRM3D, and reports a maximum relative energy error of 6.4 × 10⁻⁷.
-
-Use the [matched benchmark driver](examples/cross_code_benchmark/matched.py)
-to repeat the comparison and
-[`docs/plot_matched_benchmark.py`](docs/plot_matched_benchmark.py) to redraw
-the figure from the measurements recorded in it.
-The [validation page](docs/reference/validation.md) also reports a CPU
-comparison of alpha losses over time.
-
-On 8 CPU cores of an Apple M4, with compilation and field set-up excluded,
-ESSOS, SIMPLE, FIRM3D and SIMSOPT lose 7.0 to 8.2% of 256 alphas in 10 ms in
-the QA, 21.5 to 23.8% in ARIES-CS and 25.8 to 28.9% in W7-X; the standard error
-with 256 alphas is 1.6 to 2.8%. DESC traced 32 alphas. The table, methods and
-fate agreement are on the [validation page](docs/reference/validation.md).
-
-![Alpha losses and wall times of five codes in three equilibria](docs/gallery/cross_code.webp)
+ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
+alpha losses of the QA, ARIES-CS and W7-X equilibria. The
+[validation page](docs/reference/validation.md) has the comparison, and
+[`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
@@ -362,8 +339,9 @@ surface.to_vtk("surface", field=BiotSavart(coils))     # surface.vts, with B_dot
 tracing.to_vtk("orbits")                               # orbits.vtu
 ```
 
-The picture at the top is the first two files read with pyvista
-([`make_gallery.py`](docs/gallery/make_gallery.py), panel `coils`).
+The picture at the top is the coils and boundary files of a command-line run,
+read with pyvista ([`make_gallery.py`](docs/gallery/make_gallery.py), panel
+`coils`).
 
 ### Differentiability
 
@@ -399,11 +377,8 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
-
-On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
-on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
-[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+Launching on GPUs and Slurm nodes is described in
+[run on GPUs and HPC](docs/howto/run-on-gpu-and-hpc.md).
 
 ## Performance and platforms
 
@@ -431,9 +406,9 @@ time, so memory follows the chunk and not the number of points, also under
 ## Gallery
 
 Every image and movie above comes from
-[`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py) or
-[`docs/make_readme_figures.py`](docs/make_readme_figures.py). Each panel takes
-under two minutes on a laptop CPU; the wall panel needs VMEX.
+[`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py), which reruns
+each calculation: under two minutes per panel on a laptop CPU, four for the
+command-line trace. The wall panel needs VMEX and the coils panel pyvista.
 
 ```sh
 python docs/gallery/make_gallery.py                           # every panel

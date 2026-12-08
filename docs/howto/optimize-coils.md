@@ -114,10 +114,10 @@ terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
 devices, so each device repeats those terms.
 
 Three coils per half period fitted to the QA boundary with the normal-field,
-length and curvature terms of the README example (`python docs/make_readme_figures.py`,
-panel `coils`):
+length and curvature terms of the README example, after 341 L-BFGS-B
+iterations (`python docs/gallery/make_gallery.py`, panel `coil_movie`):
 
-![Initial and optimized coils for a QA boundary](../readme_coil_optimization.png)
+![Coils fitted to a QA boundary, which is coloured by B.n/|B|, and the loss at each iteration](../readme_coil_optimization.png)
 
 ## Other optimizers and targets
 

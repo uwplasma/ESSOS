@@ -9,10 +9,9 @@ equilibrium from `examples/input_files`.
 Copy `wout_LandremanPaul2021_QA_reactorScale_lowres.nc` into an empty folder
 and save this as `alphas.toml` next to it:
 
-```{literalinclude} ../make_readme_figures.py
+```{literalinclude} ../../examples/input_files/trace_alphas_vmec.toml
 :language: toml
-:start-after: 'ALPHAS_TOML = '
-:end-before: '"""'
+:start-at: [field]
 ```
 
 Run it:

@@ -41,10 +41,6 @@ alphas only, on `VMECIO.load(wout, L=24, M=8, N=8)` with the half-mesh lambda fi
 PlasmaControl/DESC#2352, and its times were taken with other DESC runs sharing the
 machine. Run with `examples/cross_code_benchmark/benchmark.py`.
 
-![Alpha losses against time in three equilibria](../cross_code_losses.png)
-
-![Run time, energy error and fate agreement per code](../cross_code_bars.png)
-
 | Equilibrium | Code | Method | Run time | Lost | Same fate as SIMPLE and FIRM3D | max \|E/E0 - 1\| |
 |---|---|---|---|---|---|---|
 | QA | ESSOS `trace_boozer` | Dopri8, `dt = 2.1e-07 s` (default) | 19 s | 7.0 ± 1.6% | 100.0% | 1e-05 |

@@ -49,13 +49,14 @@ beyond the boundary to a wall, pass `exterior_field=` and `wall=`; see
 
 ## Field lines and orbits in a coil field
 
-The same calls work in the field of a coil set. A Poincare section of the
-Landreman-Paul QA coils, and 4 keV guiding-centre alphas in the same field
-(`python docs/make_readme_figures.py`, panels `fieldlines` and `particles`):
+The same calls work in the field of a coil set. The two README snippets as
+written, 8 field lines and 8 guiding centres of 4 keV alphas in the
+Landreman-Paul QA coils (`python docs/gallery/make_gallery.py`, panel
+`docs_snippets`):
 
-![Poincare section of a coil field](../readme_fieldlines.png)
+![Poincare section of the QA coil field at phi = 0](../readme_fieldlines.png)
 
-![Guiding-centre alpha orbits in a coil field](../readme_particles.png)
+![Guiding-centre alpha orbits in the QA coil field, from above and in R and Z](../readme_particles.png)
 
 ## Boozer coordinates
 
