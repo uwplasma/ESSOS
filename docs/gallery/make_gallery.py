@@ -284,7 +284,7 @@ def coils():
         draw_coils_and_surface(ax3d, coils_k, full, bn, 0.1, f"iteration {k}, max |B.n|/|B| = {np.abs(bn).max():.3f}")
         bar = fig.colorbar(plt.cm.ScalarMappable(matplotlib.colors.Normalize(-0.1, 0.1), cmap="PuOr_r"), ax=ax3d,
                            shrink=0.55, pad=0.0, ticks=[-0.1, 0, 0.1])
-        bar.set_label("B.n/|B|", fontsize=9)
+        bar.ax.set_title("B.n/|B|", fontsize=8)
         ax = fig.add_subplot(gs[1])
         it = np.arange(1, len(losses) + 1)
         ax.loglog(it, losses, color="0.7", lw=1)
@@ -293,7 +293,7 @@ def coils():
         ax.set_xlabel("L-BFGS-B iteration + 1")
         ax.set_ylabel("loss")
         ax.set_title("normal field, length, curvature", fontsize=9)
-        fig.subplots_adjust(left=0.0, right=0.97, bottom=0.15, top=0.88, wspace=0.12)
+        fig.subplots_adjust(left=0.0, right=0.97, bottom=0.15, top=0.88, wspace=0.32)
         frames.append(frame(fig))
         plt.close(fig)
     save_movie(frames, "coil_optimization.webp", 150, quality=30)
