@@ -18,8 +18,11 @@ laptop CPU, a GPU or several nodes. Documentation:
 ![Coils optimized for the Landreman-Paul QA boundary, which is coloured by the normal field B.n/|B|](docs/gallery/paraview_coils.webp)
 
 Coils optimized for a quasi-axisymmetric (QA) boundary, with the boundary
-coloured by the remaining normal field. The picture is the ParaView files
-ESSOS writes, rendered with pyvista ([ParaView files](#paraview-files)).
+coloured by the remaining normal field: the short example in
+[Coil optimization](#coil-optimization), three coils per half period and 400
+evaluations, which leaves at most 4.5% of B normal to the boundary. The picture
+is the ParaView files ESSOS writes, rendered with pyvista
+([ParaView files](#paraview-files)).
 
 ## Install
 
@@ -212,7 +215,9 @@ print(abs(tracing.energy()[:, -1] / particles.energy - 1).max())   # relative en
 
 In a VMEC equilibrium the start points are `(s, theta, phi)`. A passing and a
 trapped 3.5 MeV alpha from `s = 0.3` of the QA equilibrium at reactor size: the
-trapped one makes a banana and its parallel velocity changes sign.
+trapped one makes a banana and its parallel velocity changes sign. The middle
+panel overlays R and Z from all toroidal angles, so it spans the rotating
+cross-section.
 
 ![A passing and a trapped alpha: orbit in VMEC coordinates, in R and Z, and parallel velocity in time](docs/gallery/orbits.webp)
 
@@ -228,9 +233,11 @@ strike a wall or come back
 
 ![Guiding centres traced through the LCFS to a wall](docs/readme_wall.png)
 
-Where they land: 128 protons of 3 keV from `s = 0.5` to `0.95`, traced for 40
-µs; 78 strike a wall 3 cm outside the LCFS, mostly below the midplane. The
-VMEX solve takes 10 s and the trace 66 s on a laptop CPU.
+The figure above is a run of 64 protons. A run of 128 protons of 3 keV from
+`s = 0.5` to `0.95`, traced for 40 µs, shows where they land: 33 stay inside,
+14 cross the LCFS and come back, 78 strike a wall 3 cm outside it (mostly
+below the midplane), and 3 are outside the LCFS at the end. The VMEX solve
+takes 10 s and the trace 66 s on a laptop CPU.
 
 ![Proton orbits near phi = 0 and the toroidal and poloidal angles of the wall strikes](docs/gallery/wall.webp)
 
@@ -298,7 +305,8 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   ([install and details](docs/explanation/fields.md#mrx)).
 
 Two point dipoles next to the QA coils, from the field-line example above,
-break up the outer flux surfaces:
+break up the outer flux surfaces; the scattered points are field lines that
+no longer stay on a surface:
 
 ![Poincare sections of the QA coils alone and with two point dipoles](docs/gallery/dipoles.webp)
 
@@ -332,9 +340,11 @@ the figure from the measurements recorded in it.
 The [validation page](docs/reference/validation.md) also reports a CPU
 comparison of alpha losses over time.
 
-On 8 CPU cores of an Apple M4, the same 256 alphas lose the same share in
-ESSOS, SIMPLE, FIRM3D and SIMSOPT to within about two standard errors in the
-QA, ARIES-CS and W7-X equilibria; DESC traced 32 alphas.
+On 8 CPU cores of an Apple M4, with compilation and field set-up excluded,
+ESSOS, SIMPLE, FIRM3D and SIMSOPT lose 7.0 to 8.2% of 256 alphas in 10 ms in
+the QA, 21.5 to 23.8% in ARIES-CS and 25.8 to 28.9% in W7-X; the standard error
+with 256 alphas is 1.6 to 2.8%. DESC traced 32 alphas. The table, methods and
+fate agreement are on the [validation page](docs/reference/validation.md).
 
 ![Alpha losses and wall times of five codes in three equilibria](docs/gallery/cross_code.webp)
 

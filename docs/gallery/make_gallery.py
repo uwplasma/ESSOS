@@ -146,7 +146,7 @@ def orbits():
     ax.set_aspect("equal")
     ax.set_xlabel("R [m]")
     ax.set_ylabel("Z [m]")
-    ax.set_title("R, Z at every toroidal angle")
+    ax.set_title("R, Z over all toroidal angles")
 
     ax = fig.add_subplot(gs[2])
     for k, c in enumerate((BLUE, VERMILION)):
@@ -280,8 +280,11 @@ def coils():
         bn = np.asarray(BdotN_over_B(full, BiotSavart(coils_k)))
         fig = plt.figure(figsize=(6.8, 3.1), dpi=90)
         gs = fig.add_gridspec(1, 2, width_ratios=(1.8, 1.0))
-        draw_coils_and_surface(fig.add_subplot(gs[0], projection="3d"), coils_k, full, bn, 0.05,
-                               f"iteration {k}, max |B.n|/|B| = {np.abs(bn).max():.3f}")
+        ax3d = fig.add_subplot(gs[0], projection="3d")
+        draw_coils_and_surface(ax3d, coils_k, full, bn, 0.1, f"iteration {k}, max |B.n|/|B| = {np.abs(bn).max():.3f}")
+        bar = fig.colorbar(plt.cm.ScalarMappable(matplotlib.colors.Normalize(-0.1, 0.1), cmap="PuOr_r"), ax=ax3d,
+                           shrink=0.55, pad=0.0, ticks=[-0.1, 0, 0.1])
+        bar.set_label("B.n/|B|", fontsize=9)
         ax = fig.add_subplot(gs[1])
         it = np.arange(1, len(losses) + 1)
         ax.loglog(it, losses, color="0.7", lw=1)
@@ -352,13 +355,13 @@ def particle_movie():
     for i in list(range(4, len(t), 8)) + [len(t) - 1] * 6:
         fig = plt.figure(figsize=(5.4, 3.4), dpi=90)
         ax = fig.add_subplot(projection="3d")
-        ax.plot_surface(g[..., 0], g[..., 1], g[..., 2], color="0.8", alpha=0.18, linewidth=0, shade=False)
+        ax.plot_surface(g[..., 0], g[..., 1], g[..., 2], color="0.55", alpha=0.25, linewidth=0, shade=False)
         for k in range(n):
             j = min(i, lost_at[k])
             seg = xyz[k, max(0, j - tail):j + 1]
             lost = lost_at[k] <= i
-            ax.plot(*seg.T, color=VERMILION if lost else BLUE, lw=1.0, alpha=0.9)
-            ax.plot(*xyz[k, j], "o", color=VERMILION if lost else BLUE, ms=3.5)
+            ax.plot(*seg.T, color=VERMILION if lost else BLUE, lw=2.2 if lost else 1.2)
+            ax.plot(*xyz[k, j], "o", color=VERMILION if lost else BLUE, ms=6 if lost else 4.5)
         ax.set(xlim=(-14, 14), ylim=(-14, 14), zlim=(-7, 7))
         ax.set_box_aspect((1, 1, 0.5), zoom=1.5)
         ax.view_init(elev=35, azim=-60 + 0.25 * i)
