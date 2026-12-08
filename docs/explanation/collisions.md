@@ -105,12 +105,26 @@ and $-\nu_D\xi$, the Boozer-tracer equations above. The code writes these in
 momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
 
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
-Their diffusion tensor is the velocity-space tensor of the same operator,
-factored with a rotation angle so that it stays finite at $\xi = 0$ and
-$|\xi| = 1$; the Ito drift is its divergence plus slowing down, and the
-Stratonovich form subtracts the noise-induced drift. The tests check each of
-these against the analytic tensor and that a Maxwellian at the background
-temperature has zero flux.
+Their diffusion tensor is the velocity-space tensor of the same operator. Its
+noise amplitude is the speed and pitch noise of the $(v, \xi)$ model mapped to
+$(v_\parallel, \mu)$,
+
+$$
+\sigma = \frac{\partial(v_\parallel, \mu)}{\partial(v, \xi)}
+\begin{pmatrix} v\sqrt{\nu_\parallel} & 0 \\ 0 & \sqrt{(1 - \xi^2)\nu_D}\end{pmatrix},
+\qquad
+\frac{\partial(v_\parallel, \mu)}{\partial(v, \xi)} =
+\begin{pmatrix} \xi & v \\ m_a v(1 - \xi^2)/B & -m_a v^2\xi/B\end{pmatrix},
+$$
+
+which is continuous in the state, as the Stratonovich form and the Milstein
+correction need. The Ito drift is the divergence of the tensor plus slowing
+down. The Stratonovich drift subtracts the noise-induced drift
+$\tfrac12\sum_k \sigma_{jk}\partial_j\sigma_{ik}$, which the code evaluates in
+closed form; with $h = \sqrt{(1 - \xi^2)\nu_D}$ it contains
+$h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
+each of these against the analytic tensor and that a Maxwellian at the
+background temperature has zero flux.
 
 **Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
 
