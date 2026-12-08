@@ -1181,21 +1181,36 @@ def test_connection_length_flags_outside_seeds_and_step_exhaustion():
     assert jnp.all(jnp.isnan(result["lengths"])) and not jnp.any(result["hit"])
 
 
-def test_connection_length_over_devices_and_in_chunks_matches_one_device():
+def test_connection_length_on_two_devices_matches_one_device_and_chunks_match_to_the_tolerance(monkeypatch):
     devices = jax.devices()
     if len(devices) < 2:
         pytest.skip("needs two devices")
     seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [12.0, 0.0, 0.0], [0.3, 0.3, 0.1], [1.0, 0.0, 1.5]])
     trace = lambda **kwargs: connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2,  # noqa: E731
                                                max_length=20.0, **kwargs)
+    constraints = []
+    constrain = jax.lax.with_sharding_constraint
+    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
+                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
     one = trace(devices=devices[:1])
-    for kwargs in ({"devices": devices[:2]}, {"devices": devices[:2], "chunk_size": 3},
-                   {"devices": devices[:1], "chunk_size": 2}):
+    # Each seed follows the same steps on either device, so the results differ only by the rounding of the CPU
+    # kernels for another batch size: eps |L| = 4e-15 per step for lengths up to max_length = 20, summed over the
+    # steps. macOS arm64 gives identical results and Linux x86 with jax 0.10.2 7e-15.
+    two = trace(devices=devices[:2])
+    for key in ("lengths", "strike_points"):
+        np.testing.assert_allclose(two[key], one[key], rtol=0, atol=1e-12)
+    # A chunk is a different batch, which can change the accepted steps and the event iterations, so the results agree
+    # to the solver tolerance (1e-8) rather than to rounding: 3e-13 in lengths and 5e-12 in strike points with jax
+    # 0.12.1 on macOS arm64.
+    for kwargs in ({"devices": devices[:2], "chunk_size": 3}, {"devices": devices[:1], "chunk_size": 2}):
         result = trace(**kwargs)
-        np.testing.assert_allclose(result["lengths"], one["lengths"], rtol=1e-9)
-        np.testing.assert_allclose(result["strike_points"], one["strike_points"], atol=1e-9)
+        for key in ("lengths", "strike_points"):
+            np.testing.assert_allclose(result[key], one[key], rtol=0, atol=1e-8)
         assert (result["hit"] == one["hit"]).all()
         assert result["lengths"].devices() == {devices[0]}
+    assert (two["hit"] == one["hit"]).all() and two["lengths"].devices() == {devices[0]}
+    # 5 seeds in chunks of at most 3 over 2 devices: 2 chunks of 4 (3 padded seeds), each chunk over both devices
+    assert constraints == [((2, 4, 3), list(devices[:2]), (None, "dev"))]
     with pytest.raises(ValueError, match="chunk_size"):
         trace(chunk_size=0)
 
@@ -1243,28 +1258,25 @@ def test_connection_length_sees_fields_and_walls_changed_in_place():
         np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
 
 
-def test_connection_length_chunks_bound_reverse_mode_memory_and_split_over_devices(monkeypatch):
-    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), jnp.linspace(-0.5, 0.5, 16)], axis=1)
-    loss = lambda z, chunk, devices=None: jnp.sum(connection_length(  # noqa: E731
-        HelicalSlabField(0.5), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
-        chunk_size=chunk, devices=devices)["lengths"])
-    temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
-        seeds[:, 2], chunk).compile().memory_analysis().temp_size_in_bytes
+def _summed_lengths(z, chunk):
+    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), z], axis=1)
+    return jnp.sum(connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+                                     chunk_size=chunk)["lengths"])
+
+
+def test_connection_length_chunks_bound_reverse_mode_memory():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    temp = lambda chunk: jax.jit(jax.grad(_summed_lengths), static_argnums=1).lower(  # noqa: E731
+        z, chunk).compile().memory_analysis().temp_size_in_bytes
     assert temp(2) < temp(None) / 4
-    devices = jax.devices()
-    if len(devices) < 2:
-        pytest.skip("needs two devices")
-    constraints = []
-    constrain = jax.lax.with_sharding_constraint
-    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
-                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
-    loss(seeds[:, 2], 5, devices[:2])
-    # 16 seeds in chunks of at most 5 over 2 devices: 4 chunks of 4, no padded seeds, each chunk over both devices
-    assert constraints == [((4, 4, 3), list(devices[:2]), (None, "dev"))]
-    grads = [jax.grad(loss)(seeds[:, 2], *args) for args in ((None, devices[:1]), (5, devices[:2]))]
+
+
+def test_connection_length_gradients_in_one_batch_and_in_chunks_agree_to_rounding():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    grads = [jax.grad(_summed_lengths)(z, chunk) for chunk in (None, 5)]
     # The summed lengths are 2 |B| / pitch for every seed, so the exact gradient is zero and each computed one is the
-    # difference of two terms of size |B| / pitch < 2.3. Under grad both calls run on one device and differ only in
-    # how many seeds are batched, which changes the rounding of the CPU kernels: eps |B| / pitch = 5e-16 per step,
+    # difference of two terms of size |B| / pitch < 2.3. Under grad every call runs on one device, and 16 seeds in
+    # one batch or in chunks of 4 differ only in the rounding of the CPU kernels: eps |B| / pitch = 5e-16 per step,
     # summed over the steps. Linux x86 with jax 0.10.2 gives 5e-14 to 1.3e-13 for tolerances 1e-6 to 1e-10;
     # macOS arm64 gives identical gradients.
     np.testing.assert_allclose(grads[1], grads[0], rtol=0, atol=1e-12)
