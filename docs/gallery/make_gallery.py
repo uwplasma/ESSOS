@@ -287,11 +287,11 @@ def coils():
         ax.plot(k + 1, losses[k], "o", color=VERMILION, ms=5)
         ax.set_xlabel("L-BFGS-B iteration + 1")
         ax.set_ylabel("loss")
-        ax.set_title("normal field + length + curvature")
+        ax.set_title("normal field, length, curvature", fontsize=9)
         fig.subplots_adjust(left=0.0, right=0.97, bottom=0.15, top=0.88, wspace=0.12)
         frames.append(frame(fig))
         plt.close(fig)
-    save_movie(frames, "coil_optimization.webp", 150)
+    save_movie(frames, "coil_optimization.webp", 150, quality=30)
 
     # The final coils and boundary as ParaView files, rendered with pyvista.
     import pyvista as pv
