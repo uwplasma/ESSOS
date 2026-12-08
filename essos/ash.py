@@ -5,9 +5,13 @@ condition. JIT/AD-compatible functions return valid=False and NaN outputs for
 invalid values; shape errors raise ValueError. Core residence excludes recycling
 and pumping. See the README for the model and input contract.
 """
+import hashlib
+import json
+from pathlib import Path
 from typing import NamedTuple
 
 import jax.numpy as jnp
+import numpy
 
 
 class HeliumResidence(NamedTuple):
@@ -229,3 +233,57 @@ def convection_from_marker_drift(drift_m_s, diffusion_m2_s,
     """
     return (jnp.asarray(drift_m_s) - jnp.asarray(diffusion_gradient_m_s) -
             jnp.asarray(diffusion_m2_s)*jnp.asarray(log_volume_gradient_m_inv))
+
+
+_REQUIRED_METADATA = (
+    "equilibrium_sha256", "profiles_id", "source_id", "collision_model",
+    "electric_field", "turbulent_closure", "boundary_model", "volume_origin",
+    "coefficient_status", "trace_validity",
+)
+
+
+def _file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_response(path, wout):
+    """Host-only input audit; no file operations occur in the native evaluator."""
+    from netCDF4 import Dataset
+    path, wout = Path(path), Path(wout)
+    bundle = json.loads(path.read_text())
+    coefficients, metadata = bundle["coefficients"], bundle["metadata"]
+    missing = set(_REQUIRED_METADATA)-metadata.keys()
+    if missing:
+        raise ValueError(f"Missing physical/provenance metadata: {sorted(missing)}")
+    if any(metadata[key] is None or metadata[key] == "" for key in _REQUIRED_METADATA):
+        raise ValueError("Metadata must explicitly describe assumptions or say 'not evaluated'")
+    if metadata["equilibrium_sha256"] != _file_hash(wout):
+        raise ValueError("Coefficient equilibrium hash does not match the supplied WOUT")
+    if coefficients["boundary_kappa_m_s"] is None:
+        coefficients["boundary_kappa_m_s"] = numpy.inf
+    with Dataset(wout) as data:
+        minor_radius = float(numpy.asarray(data.variables["Aminor_p"][:]).squeeze())
+    outer_radius = float(coefficients["radial_edges_m"][-1])
+    if not numpy.isfinite(minor_radius) or minor_radius <= 0 or outer_radius > minor_radius*(1+1.e-10):
+        raise ValueError("Require a positive WOUT minor radius and modeled r <= Aminor_p")
+    metadata = dict(metadata, wout=str(wout.resolve()), coefficient_sha256=_file_hash(path),
+                    radial_coordinate="r=Aminor_p*sqrt(s)",
+                    modeled_boundary_radius_m=outer_radius,
+                    modeled_boundary_s=(outer_radius/minor_radius)**2)
+    return coefficients, metadata
+
+
+def manufactured_response(cells=128):
+    """Unit-cylinder response for testing the pipeline; no stellarator is evaluated."""
+    e = numpy.linspace(0, 1, cells+1)
+    return dict(radial_edges_m=e, cell_volume_m3=numpy.diff(e**2),
+                volume_derivative_m2=2*e, diffusion_m2_s=numpy.ones_like(e),
+                convection_m_s=numpy.zeros_like(e), source_m3_s=numpy.ones(cells),
+                boundary_kappa_m_s=numpy.inf), dict(
+                    scope="Manufactured cylinder only; no stellarator evaluated",
+                    profiles_id="constant unit source", source_id="unit-volume cylinder",
+                    collision_model="not evaluated", electric_field="not evaluated",
+                    turbulent_closure="not evaluated", boundary_model="absorbing at r=1 m",
+                    volume_origin="analytic W=2r, total volume 1 m^3",
+                    coefficient_status="manufactured D=1 m^2/s, V=0",
+                    trace_validity="not evaluated", modeled_boundary_radius_m=1.)

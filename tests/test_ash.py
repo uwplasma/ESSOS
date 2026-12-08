@@ -166,26 +166,28 @@ def test_trace_response_and_marker_drift_correction():
 
 def test_explicit_coefficient_wout_example_and_provenance(tmp_path):
     import hashlib
-    import importlib.util
     import json
     from pathlib import Path
     from netCDF4 import Dataset
-    example_path = Path(__file__).parents[1]/'examples/particle_tracing/helium_ash_removal.py'
-    spec = importlib.util.spec_from_file_location('helium_example', example_path)
-    example = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(example)
+    from essos.ash import load_response, manufactured_response
     # Minimal WOUT metadata is enough here: no claim of a kinetic/equilibrium run.
     wout = tmp_path/'wout.nc'
     with Dataset(wout, 'w') as nc:
         nc.createVariable('Aminor_p', 'f8').assignValue(1.)
-    coefficients, metadata = example.manufactured_response(16)
+    coefficients, metadata = manufactured_response(16)
     coefficients = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in coefficients.items()}
     coefficients['boundary_kappa_m_s'] = None
     metadata['equilibrium_sha256'] = hashlib.sha256(wout.read_bytes()).hexdigest()
     bundle = tmp_path/'response.json'
     bundle.write_text(json.dumps(dict(coefficients=coefficients, metadata=metadata)))
     output = tmp_path/'report.json'
-    report = example.main(['--coefficients', str(bundle), '--wout', str(wout), '--output', str(output)])
+    import runpy
+    example_path = Path(__file__).parents[1]/'examples/particle_tracing/helium_ash_removal.py'
+    source = example_path.read_text().replace('COEFFICIENTS = None', f'COEFFICIENTS = {str(bundle)!r}')
+    source = source.replace('WOUT = None', f'WOUT = {str(wout)!r}').replace('OUTPUT = None', f'OUTPUT = {str(output)!r}')
+    script = tmp_path/'example.py'
+    script.write_text(source)
+    report = runpy.run_path(str(script))['report']
     assert report['pumped_fraction'] == 'not modeled'
     assert report['thermal_orbit_verification'] == 'not evaluated'
     assert report['metadata']['modeled_boundary_s'] == 1.
@@ -193,7 +195,7 @@ def test_explicit_coefficient_wout_example_and_provenance(tmp_path):
     metadata['equilibrium_sha256'] = 'wrong'
     bundle.write_text(json.dumps(dict(coefficients=coefficients, metadata=metadata)))
     with pytest.raises(ValueError, match='hash'):
-        example.load_response(bundle, wout)
+        load_response(bundle, wout)
 
 
 def test_huge_finite_marker_weights_are_normalized_without_overflow():
