@@ -126,10 +126,6 @@ class TestCoilPerturbation(unittest.TestCase):
             self.assertIsInstance(curves, Curves)
             self.assertEqual(curves.gamma.shape, (4, 5, 3))
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def test_gaussian_sampler_derivatives_are_derivatives_of_the_sample():
     n = 32
     sampler = GaussianSampler(jnp.linspace(0, 1, n, endpoint=False), sigma=0.01, length_scale=0.2, n_derivs=2)
