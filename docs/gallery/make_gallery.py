@@ -135,7 +135,7 @@ def draw_coils_and_surface(ax, coils, surface, bn, vmax):
     for curve in np.asarray(coils.gamma):
         ax.plot(*np.vstack([curve, curve[:1]]).T, color="0.2", lw=1.4)
     ax.set(xlim=(-16, 16), ylim=(-16, 16), zlim=(-8, 8))
-    ax.set_box_aspect((1, 1, 0.5), zoom=1.55)
+    ax.set_box_aspect((1, 1, 0.5), zoom=1.35)
     ax.view_init(elev=32, azim=-55)
     ax.set_axis_off()
 
@@ -229,7 +229,7 @@ figures = false
     ax.set_ylim(0, 2 * np.pi)
     ax.set_xlabel(r"toroidal angle $\phi$, one period [rad]")
     ax.set_ylabel(r"poloidal angle $\theta$ [rad]")
-    label(ax, "where losses leave s = 1")
+    label(ax, "where losses leave s = 1, one field period")
 
     ax = axes[0, 2]
     bins = np.linspace(-1, 1, 21)
@@ -365,8 +365,9 @@ def dipoles():
         label(ax, text + r", $\phi = 0$")
     print(f"dipoles: {2 * len(R0)} field lines in {time.perf_counter() - t0:.0f} s")
     axes[1].scatter(np.hypot(positions[:, 0], positions[:, 1]), positions[:, 2], marker="^", s=36,
-                    color=VERMILION, zorder=3, label="point dipoles")
-    axes[1].legend(loc="lower right")
+                    color=VERMILION, zorder=3)
+    axes[1].annotate("point dipoles", (1.58, 0.2), xytext=(-6, 10), textcoords="offset points", ha="center",
+                     color=VERMILION)
     axes[0].set_ylabel("Z [m]")
     fig.tight_layout(w_pad=2.0)
     save(fig, "dipoles.webp")
@@ -417,6 +418,7 @@ def wall():
     fates = {"stay inside": (~crossed, BLUE),
              "cross the LCFS and return": (crossed & ~struck & (np.asarray(trace.returns) > 0), GREEN),
              "strike the wall": (struck, VERMILION)}
+    fates["outside the LCFS at the end"] = (~np.any([m for m, _ in fates.values()], axis=0), PURPLE)
     print(f"wall: {n} protons for 40 us in {time.perf_counter() - t0:.0f} s;",
           {k: int(m.sum()) for k, (m, _) in fates.items()})
 
@@ -452,8 +454,8 @@ def wall():
     ax.set(xlim=(0, 360), ylim=(-180, 180), xticks=np.arange(0, 361, 90), yticks=np.arange(-180, 181, 90))
     ax.set_xlabel("toroidal angle of the strike [deg]")
     ax.set_ylabel("poloidal angle on the wall [deg]\n(0 outboard, 90 top)")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=5, markerscale=6)
-    fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=2.0)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=3, markerscale=6)
+    fig.tight_layout(rect=(0, 0.14, 1, 1), w_pad=2.0)
     save(fig, "wall.webp")
 
 
@@ -501,6 +503,9 @@ def coil_movie():
         ax.loglog(it, losses, color="0.8")
         ax.loglog(it[:k + 1], losses[:k + 1], color=BLUE)
         ax.plot(k + 1, losses[k], "o", color=VERMILION, ms=4)
+        ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1.0, 2.0, 5.0)))
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+        ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
         ax.set_xlabel("iteration + 1")
         ax.set_ylabel("loss")
         frames.append(frame(fig))
