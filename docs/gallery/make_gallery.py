@@ -241,7 +241,7 @@ figures = false
     ax.set_xlabel("time [ms]")
     ax.set_ylabel("normalized flux s")
     ax.plot([], [], color=BLUE, label="confined")
-    ax.plot([], [], color=VERMILION, label="lost after 1 ms")
+    ax.plot([], [], color=VERMILION, label="lost")
     ax.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=2, borderaxespad=0.1)
 
     ax = axes[1, 1]
@@ -344,17 +344,17 @@ def dipoles():
     seeds = jnp.array([R0, 0 * R0, 0 * R0]).T
     fig, ax = plt.subplots(figsize=(WIDTH * 0.55, 3.8))
     t0 = time.perf_counter()
-    for field, colors in ((coils, ["0.78"] * len(R0)),
+    for field, colors in ((coils, ["0.6"] * len(R0)),
                           (CombinedField(coils, PointDipoleField(positions, moments)),
                            plt.get_cmap(SEQUENTIAL)(np.linspace(0, 0.9, len(R0))))):
         trace = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=seeds,
                         maxtime=6000, times_to_trace=40000, atol=1e-9, rtol=1e-9, progress=False)
         for line, c in zip(np.asarray(trace.trajectories_xyz), colors):
-            ax.scatter(*section_points(line, 0.0, 2), s=0.3, color=c, lw=0, rasterized=True)
+            ax.scatter(*section_points(line, 0.0, 2), s=0.5, color=c, lw=0, rasterized=True)
     print(f"dipoles: {2 * len(R0)} field lines in {time.perf_counter() - t0:.0f} s")
     ax.scatter(np.hypot(positions[:, 0], positions[:, 1]), positions[:, 2], marker="^", s=36, color=VERMILION,
                zorder=3, label="point dipoles")
-    ax.scatter([], [], s=12, color="0.78", label="coils alone")
+    ax.scatter([], [], s=12, color="0.6", label="coils alone")
     ax.set_aspect("equal")
     ax.set_xlabel("R [m]")
     ax.set_ylabel("Z [m]")
@@ -474,7 +474,7 @@ def coil_movie():
     print(f"coil movie: {len(iterates) - 1} iterations in {time.perf_counter() - t0:.1f} s, "
           f"loss {losses[0]:.4g} -> {losses[-1]:.4g}")
 
-    full = SurfaceRZFourier.from_wout_file(str(WOUT), s=1, ntheta=36, nphi=96, range_torus="full torus")
+    full = SurfaceRZFourier.from_wout_file(str(WOUT), s=1, ntheta=48, nphi=128, range_torus="full torus")
     picks = np.unique(np.round(np.geomspace(1, len(iterates), 30)).astype(int) - 1)
     it = np.arange(1, len(losses) + 1)
     vmax, frames = 0.1, []
@@ -603,37 +603,48 @@ def cross_code():
     import json
     import re
 
-    driver = HERE.parents[1] / "examples" / "cross_code_benchmark" / "benchmark.py"
-    folder = Path(tempfile.mkdtemp())
-    (folder / "input_files").symlink_to(INPUTS)
-    (folder / "run").mkdir()
-    settings = {"SIMPLE_X": repr(os.environ["SIMPLE_X"]), "FIRM3D_PYTHON": repr(os.environ["FIRM3D_PYTHON"]),
-                "CORES": os.environ.get("GALLERY_CORES", "4"), "CODES": '("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE")'}
-    text = driver.read_text()
-    for key, value in settings.items():
-        text = re.sub(rf"^{key} = .*$", f"{key} = {value}", text, count=1, flags=re.M)
-    text = text.replace("    equilibria = dict(EQUILIBRIA)", '    equilibria = {"QA": WOUT}')  # the QA case only
-    (folder / "run" / "benchmark.py").write_text(text)
-    t0 = time.perf_counter()
-    subprocess.run([sys.executable, "benchmark.py"], cwd=folder / "run", check=True)
-    record = json.loads((folder / "run" / "cross_code_benchmark.json").read_text())
-    shutil.rmtree(folder)
-    print(f"cross code: {time.perf_counter() - t0:.0f} s")
+    saved = os.environ.get("GALLERY_RECORD")  # a record of an earlier run, to redraw it on another machine
+    if saved:
+        record = json.loads(Path(saved).read_text())
+    else:
+        driver = HERE.parents[1] / "examples" / "cross_code_benchmark" / "benchmark.py"
+        folder = Path(tempfile.mkdtemp())
+        (folder / "input_files").symlink_to(INPUTS)
+        (folder / "run").mkdir()
+        settings = {"SIMPLE_X": repr(os.environ["SIMPLE_X"]), "FIRM3D_PYTHON": repr(os.environ["FIRM3D_PYTHON"]),
+                    "CORES": os.environ.get("GALLERY_CORES", "4"),
+                    "CODES": '("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE")'}
+        text = driver.read_text()
+        for key, value in settings.items():
+            text = re.sub(rf"^{key} = .*$", f"{key} = {value}", text, count=1, flags=re.M)
+        text = text.replace("    equilibria = dict(EQUILIBRIA)", '    equilibria = {"QA": WOUT}')  # the QA case only
+        (folder / "run" / "benchmark.py").write_text(text)
+        t0 = time.perf_counter()
+        subprocess.run([sys.executable, "benchmark.py"], cwd=folder / "run", check=True)
+        record = json.loads((folder / "run" / "cross_code_benchmark.json").read_text())
+        keep = Path(tempfile.gettempdir()) / "essos_cross_code_record.json"
+        keep.write_text(json.dumps(record))
+        shutil.rmtree(folder)
+        print(f"cross code: {time.perf_counter() - t0:.0f} s; record kept outside the repository in {keep}")
 
     colors = {"ESSOS": BLUE, "SIMPLE": ORANGE, "FIRM3D": GREEN, "SIMSOPT": PURPLE}
-    fig, axes = plt.subplots(1, len(record), figsize=(WIDTH, 3.0), sharey=False)
-    for ax, (name, rec) in zip(np.atleast_1d(axes), record.items()):
-        t = np.asarray(rec["times"])
-        for code, c in colors.items():
-            if code in rec["codes"]:
-                r = rec["codes"][code]
-                ax.step(t * 1e3, 100 * np.asarray(r["curve"]), where="post", color=c, label=code)
-                print(f"cross code: {name} {code} lost {100 * r['loss_fraction']:.1f} +- {100 * r['sigma']:.1f}%")
-        ax.set_xlabel("time [ms]")
-        ax.set_ylabel("alphas lost [%]")
-        label(ax, f"{name}, {rec['particles']} alphas from s = {rec['s']:.2f}")
-    np.atleast_1d(axes)[0].legend(loc="upper left", bbox_to_anchor=(0.0, 0.92))
-    fig.tight_layout(w_pad=2.0)
+    rec = record["QA"]
+    grid = np.geomspace(1e-6, rec["tmax"], 400)
+    fig, ax = plt.subplots(figsize=(WIDTH * 0.6, 3.0))
+    for code, c in colors.items():
+        r = rec["codes"][code]
+        t_loss = np.array([np.inf if x is None else x for x in r["loss_times"]])
+        ax.step(grid, 100 * (t_loss[:, None] <= grid).mean(0), where="post", color=c,
+                label=f"{code}, {100 * r['loss_fraction']:.1f}%")
+        print(f"cross code: {code} lost {100 * r['loss_fraction']:.1f} +- {100 * r['sigma']:.1f}%, "
+              f"energy error {r['energy_error']}")
+    ax.set_xscale("log")
+    ax.set_xlim(grid[0], grid[-1])
+    ax.set_ylim(0, None)
+    ax.set_xlabel("time [s]")
+    ax.set_ylabel("alphas lost [%]")
+    ax.legend(loc="upper left", title=f"{rec['particles']} alphas from s = {rec['s']:.2f}", alignment="left")
+    fig.tight_layout()
     save(fig, "cross_code.webp")
 
 

@@ -69,9 +69,10 @@ time_s = 1e-3
 ```
 
 The run writes `alphas_trace.npz`. With `s = 0.5`, `particles = 192` and
-`time_s = 1e-2` (4 min on a laptop CPU) it gives the loss fraction in time,
-where the lost alphas leave the boundary, the birth pitch of lost and
-confined alphas, sample orbits, the loss times and the energy error:
+`time_s = 1e-2` (about 4 min on an idle laptop CPU) it gives the loss fraction in
+time with its binomial standard error, where the lost alphas leave the
+boundary, the birth pitch of lost and confined alphas, sample orbits, the loss
+times and the largest and median energy error. 15 of the 192 alphas are lost:
 
 ![Alpha losses from a command-line run: loss fraction, loss locations, birth pitch, orbits, loss times and energy error](docs/gallery/command_line_trace.webp)
 
@@ -139,8 +140,10 @@ stellarator symmetry. Losses compose with `+`; `L.grad` is the exact gradient
 and `L.value_and_grad` returns both from one pass. Below, coils for a VMEC
 boundary trading the normal field against length and curvature. The movie is
 this script: each frame is an L-BFGS-B iterate, with the boundary coloured by
-B.n/|B| and the loss on the right. The loss falls from 204 to 17.4 in 341
-iterations, 6.5 s on a laptop CPU.
+B.n/|B| and the loss (the sum of the three terms) on the right. The loss falls
+from 204 to 17.4 in 341 iterations and leaves at most 4.5% of B normal to the
+boundary; the case file behind the top image, with four coils per half period
+and distance terms, reaches 0.88%.
 
 ![Coil optimization movie: coils, the boundary coloured by B.n/|B|, and the loss at each iteration](docs/gallery/coil_optimization.webp)
 
@@ -234,13 +237,13 @@ the three that leave the boundary turn vermilion.
 Guiding centres in a VMEC field cross the LCFS and continue in a field you
 supply for the outside (coils, an mgrid, or a VMEX `VmecExtender`) until they
 strike a wall or come back
-([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)):
+([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)).
 
 Below, 128 protons of 3 keV from `s = 0.5` to `0.95` in a VMEX free-boundary
 equilibrium of the QA coils, traced for 40 µs: 33 stay inside, 14 cross the
 LCFS and come back, 78 strike a wall 3 cm outside it, mostly below the
-midplane, and 3 are outside the LCFS at the end. The VMEX solve takes 10 s and
-the trace 66 s on a laptop CPU.
+midplane, and 3 are outside the LCFS at the end. The VMEX solve and the trace
+take one to two minutes on a laptop CPU.
 
 ![Proton orbits near phi = 0 and the toroidal and poloidal angles of the wall strikes](docs/gallery/wall.webp)
 
@@ -337,6 +340,13 @@ ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
 alpha losses of the QA, ARIES-CS and W7-X equilibria. The
 [validation page](docs/reference/validation.md) has the comparison, and
 [`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
+Below, the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the QA
+equilibrium, traced for 10 ms by each code; the standard error of each loss
+fraction is about 1.7%. Panel `cross_code` of
+[`make_gallery.py`](docs/gallery/make_gallery.py) reruns it when SIMPLE, FIRM3D
+and SIMSOPT are installed.
+
+![Alpha losses against time in ESSOS, SIMPLE, FIRM3D and SIMSOPT for the same births in the QA equilibrium](docs/gallery/cross_code.webp)
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
@@ -420,8 +430,10 @@ time, so memory follows the chunk and not the number of points, also under
 
 Every image and movie above comes from
 [`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py), which reruns
-each calculation: under two minutes per panel on a laptop CPU, four for the
-command-line trace. The wall panel needs VMEX and the coils panel pyvista.
+each calculation: under two minutes per panel on a laptop CPU, about four for
+the command-line trace. The wall panel needs VMEX and the coils panel pyvista. The
+cross-code panel runs only when asked, needs SIMPLE, FIRM3D and SIMSOPT, and
+took 23 min on 4 cores.
 
 ```sh
 python docs/gallery/make_gallery.py                           # every panel
