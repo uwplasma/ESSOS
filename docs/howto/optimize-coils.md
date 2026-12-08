@@ -113,6 +113,12 @@ On a multi-core CPU, run a loss with separation, distance, linking or force
 terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
 devices, so each device repeats those terms.
 
+Three coils per half period fitted to the QA boundary with the normal-field,
+length and curvature terms of the README example (`python docs/make_readme_figures.py`,
+panel `coils`):
+
+![Initial and optimized coils for a QA boundary](../readme_coil_optimization.png)
+
 ## Other optimizers and targets
 
 | Example | What it shows |

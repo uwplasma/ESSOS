@@ -47,6 +47,16 @@ orbits resolved at that time ({doc}`../explanation/losses`). To follow orbits
 beyond the boundary to a wall, pass `exterior_field=` and `wall=`; see
 `examples/particle_tracing/trace_particles_vmec_to_wall.py`.
 
+## Field lines and orbits in a coil field
+
+The same calls work in the field of a coil set. A Poincare section of the
+Landreman-Paul QA coils, and 4 keV guiding-centre alphas in the same field
+(`python docs/make_readme_figures.py`, panels `fieldlines` and `particles`):
+
+![Poincare section of a coil field](../readme_fieldlines.png)
+
+![Guiding-centre alpha orbits in a coil field](../readme_particles.png)
+
 ## Boozer coordinates
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a

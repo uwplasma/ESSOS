@@ -200,6 +200,8 @@ def cross_code():
     cases = ("QA", "ARIES-CS", "W7-X")
     lost = {"QA": (7.0, 7.0, 7.4, 8.2, 6.2), "ARIES-CS": (22.7, 23.4, 21.5, 23.8, 34.4),
             "W7-X": (25.8, 27.3, 27.0, 28.9, 40.6)}  # percent lost
+    error = {"QA": (1.6, 1.6, 1.6, 1.7, 4.3), "ARIES-CS": (2.6, 2.6, 2.6, 2.7, 8.4),
+             "W7-X": (2.7, 2.8, 2.8, 2.8, 8.7)}  # binomial standard error, percent
     seconds = {"QA": (19, 17, 48, 17, 3859), "ARIES-CS": (36, 24, 146, 64, 23150),
                "W7-X": (26, 191, 191, 111, 21807)}
     colors = (BLUE, ORANGE, GREEN, PURPLE, VERMILION)
@@ -207,15 +209,15 @@ def cross_code():
     y = np.arange(len(cases))
     for k, (code, c) in enumerate(zip(codes, colors)):
         off = (k - 2) * 0.13
-        axes[0].scatter([lost[e][k] for e in cases], y + off, color=c, s=22, label=code,
-                        marker="o" if code != "DESC" else "s")
+        axes[0].errorbar([lost[e][k] for e in cases], y + off, xerr=[error[e][k] for e in cases], color=c,
+                         fmt="o" if code != "DESC" else "s", ms=4.5, lw=1, label=code)
         axes[1].scatter([seconds[e][k] for e in cases], y + off, color=c, s=22,
                         marker="o" if code != "DESC" else "s")
     for ax in axes:
         ax.set_yticks(y, cases)
         ax.invert_yaxis()
         ax.grid(axis="x", color="0.9")
-    axes[0].set_xlabel("alphas lost [%]")
+    axes[0].set_xlabel("alphas lost in 10 ms [%], with standard error")
     axes[1].set_xscale("log")
     axes[1].set_xlabel("wall time [s], 8 CPU cores")
     axes[0].legend(fontsize=8, frameon=False, ncol=5, loc="lower left", bbox_to_anchor=(0.0, 1.02))

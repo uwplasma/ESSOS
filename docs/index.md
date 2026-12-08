@@ -46,6 +46,8 @@ explanation/collisions
 explanation/losses
 explanation/coil-objectives
 explanation/biot-savart
+explanation/fields
+explanation/helium-residence
 ```
 
 ```{toctree}

@@ -70,6 +70,18 @@ or later.
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices. Collisions are off outside the last closed flux surface.
 
+## Maxwellian coefficients in Cartesian velocity
+
+`essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
+test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
+temperatures and positive pair Coulomb logs (values or differentiable functions
+of speed squared). See its docstring for shapes, units and conventions.
+
+For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
+`coeff.noise @ coeff.noise.T == 2*coeff.diffusion`, with a general-noise Ito
+integrator. Add the Lorentz force separately. The prescribed bath excludes
+field-particle response and the guiding-center coordinate transformation.
+
 ## Checks
 
 - Slowing down of a fast alpha on electrons follows the Spitzer time (Stix
