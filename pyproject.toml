@@ -76,6 +76,8 @@ Homepage = "https://github.com/uwplasma/ESSOS"
 essos = "essos.__main__:main"
 
 [project.optional-dependencies]
+# Optional coefficient-driven helium residence diagnostics; orbit tracing stays independent.
+ash = ["solvax>=0.28.2"]
 booz = ["booz_xform_jax>=0.5.2"]
 # Electric_field_flux reads E_r(rho) from HDF5.
 efield = ["h5py"]

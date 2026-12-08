@@ -80,6 +80,71 @@ def test_biot_savart_cylindrical_interface_matches_cartesian_and_differentiates(
     derivative = jax.grad(lambda radius: jnp.sum(field.b_cyl(radius, phi, Z)[0]))(R)
     assert jnp.all(jnp.isfinite(derivative))
 
+
+def test_section_flux_physical_measure_orientation_and_shape_derivative():
+    from essos.fields import section_flux
+
+    class Toroidal:
+        def B(self, xyz):
+            return 2.3 * jnp.array([-xyz[1], xyz[0], 0.0]) / (xyz[0]**2 + xyz[1]**2)
+
+    polygon = jnp.array([[0.8, -0.2], [1.4, -0.2], [1.4, 0.5], [0.8, 0.5]])
+    expected = 2.3 * np.log(1.4 / 0.8) * 0.7
+    evaluate = jax.jit(lambda vertices: section_flux(Toroidal(), vertices, 0.37, order=12))
+    np.testing.assert_allclose(evaluate(polygon), expected, rtol=2e-13)
+    np.testing.assert_allclose(evaluate(polygon[::-1]), -expected, rtol=2e-13)
+    # Move the two right vertices: the shape term is B_phi(R2) * height.
+    direction = jnp.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [0.0, 0.0]])
+    _, derivative = jax.jvp(evaluate, (polygon,), (direction,))
+    np.testing.assert_allclose(derivative, 2.3 * 0.7 / 1.4, rtol=2e-12)
+    np.testing.assert_allclose(jnp.sum(jax.grad(evaluate)(polygon) * direction), derivative, rtol=2e-12)
+    np.testing.assert_allclose(jax.vmap(evaluate)(jnp.stack([polygon, polygon[::-1]])), [expected, -expected], rtol=2e-13)
+    for invalid in (jnp.zeros((2, 2)), jnp.zeros((3, 3))):
+        with pytest.raises(ValueError, match='vertices'):
+            section_flux(Toroidal(), invalid)
+    with pytest.raises(ValueError, match='order'):
+        section_flux(Toroidal(), polygon, order=0)
+
+
+def test_section_flux_concave_polygon_and_field_scaling():
+    from essos.fields import section_flux
+
+    polygon = jnp.array([[1., 0.], [3., 0.], [3., 1.], [2., 1.], [2., 2.], [1., 2.]])
+
+    def flux(scale):
+        class ConstantToroidal:
+            def B(self, xyz):
+                phi = jnp.arctan2(xyz[1], xyz[0])
+                return scale * jnp.array([-jnp.sin(phi), jnp.cos(phi), 0.0])
+        return section_flux(ConstantToroidal(), polygon, 0.63)
+
+    np.testing.assert_allclose(jax.jit(jax.value_and_grad(flux))(2.0), [6.0, 3.0], atol=1e-13)
+    np.testing.assert_allclose(flux(-2.0), -6.0, atol=1e-13)
+
+
+def test_filament_potential_curl_and_closed_section_stokes():
+    from essos.fields import section_flux
+    # A tilted circular coil, away from the entire section polygon.
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(2.0).at[0, 2, 1].set(2.0)
+    field = BiotSavart(Coils(Curves(dofs, n_segments=128, stellsym=False), jnp.array([1.0e5])))
+    point = jnp.array([0.8, 0.2, 0.1])
+    da = jax.jacfwd(field.A)(point)
+    curl = jnp.array([da[2, 1]-da[1, 2], da[0, 2]-da[2, 0], da[1, 0]-da[0, 1]])
+    np.testing.assert_allclose(curl, field.B(point), rtol=2e-13, atol=1e-14)
+    polygon = jnp.array([[0.6, -0.2], [1.0, -0.2], [1.0, 0.2], [0.6, 0.2]])
+    nodes, weights = np.polynomial.legendre.leggauss(16)
+    first, delta = polygon, jnp.roll(polygon, -1, axis=0)-polygon
+    locations = first[:, None, :] + (jnp.asarray(nodes)+1)[None, :, None] * delta[:, None, :] / 2
+    xyz = jnp.stack([locations[..., 0], jnp.zeros_like(locations[..., 0]), locations[..., 1]], -1)
+    potential = jax.vmap(field.A)(xyz.reshape(-1, 3)).reshape(xyz.shape)
+    # CCW in R,Z has physical normal -e_phi, so the action has opposite sign.
+    circulation = jnp.einsum('eqi,ei,q->', potential[..., jnp.array([0, 2])], delta, jnp.asarray(weights)/2)
+    np.testing.assert_allclose(section_flux(field, polygon, order=12), -circulation, rtol=2e-12, atol=1e-14)
+    # A smooth single-valued gauge chi=x^2*z+0.7*y^2 has zero closed circulation.
+    gauge = jnp.stack([2*xyz[..., 0]*xyz[..., 2], 1.4*xyz[..., 1], xyz[..., 0]**2], -1)
+    gauged = jnp.einsum('eqi,ei,q->', (potential+gauge)[..., jnp.array([0, 2])], delta, jnp.asarray(weights)/2)
+    np.testing.assert_allclose(gauged, circulation, atol=1e-14)
+
 # def test_biot_savart_B():
 #     coils = MockCoils()
 #     biot_savart = BiotSavart(coils)
@@ -1050,6 +1115,17 @@ def test_half_grid_interpolation_keeps_its_slope_up_to_the_lcfs():
         assert jnp.isclose(f(s), 1 + s, rtol=1e-12) and jnp.isclose(jax.grad(f)(s), 1.0, rtol=1e-9)
 
 
+def test_surface_toroidal_flux_uses_filament_potential():
+    from essos.fields import section_flux
+    from essos.surfaces import surfacerzfourier_from_boundary, toroidal_flux
+    dofs = jnp.zeros((1, 3, 3)).at[0, 0, 2].set(2.0).at[0, 2, 1].set(2.0)
+    field = BiotSavart(Coils(Curves(dofs, n_segments=128, stellsym=False), jnp.array([1.0e5])))
+    surface = surfacerzfourier_from_boundary([[0.8, 0.15]], [[0.0, 0.15]], 1, ntheta=64, nphi=4)
+    gamma = surface.gamma[0]
+    section = jnp.stack([jnp.hypot(gamma[:, 0], gamma[:, 1]), gamma[:, 2]], -1)
+    np.testing.assert_allclose(toroidal_flux(surface, field), -section_flux(field, section), rtol=5e-3)
+
+
 def test_external_field_params_are_differentiable_and_share_one_compile():
     import jax
     import jax.numpy as jnp
@@ -1085,6 +1161,51 @@ def test_combined_field_fused_gc_quantities_match_generic_path():
         assert jnp.allclose(a, b, rtol=1e-9, atol=1e-12)
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(combined.gc_quantities(x), generic))
     assert all(jnp.allclose(a, b, rtol=1e-9, atol=1e-12) for a, b in zip(ext.gc_quantities(x), MagneticField.gc_quantities(ext, x)))
+
+
+def test_biot_savart_from_gamma_on_axis_field_of_a_circular_loop():
+    """Jackson (5.37): on the axis of a loop B_z = mu0 I a^2 / (2 (a^2 + z^2)^(3/2)); the FFT derivatives of
+    the sampled loop are spectrally exact, so the quadrature agrees to rounding."""
+    from essos.fields import BiotSavart_from_gamma
+    a, I, n, centre = 0.8, 3.0e5, 128, jnp.array([0.3, 0.0, 0.2])
+    t = 2 * jnp.pi * jnp.arange(n) / n
+    gamma = (centre + jnp.stack([a * jnp.cos(t), a * jnp.sin(t), 0 * t], axis=1))[None]
+    field = BiotSavart_from_gamma(gamma, currents=jnp.array([I]))
+    np.testing.assert_allclose(field.gamma_dash[0, :, 1], a * jnp.cos(t) * 2 * jnp.pi, atol=1e-10)
+    np.testing.assert_allclose(field.gamma_dashdash[0, :, 0], -a * jnp.cos(t) * (2 * jnp.pi) ** 2, atol=1e-8)
+    np.testing.assert_allclose(field.coils_length, 2 * np.pi * a, rtol=1e-12)
+    np.testing.assert_allclose(field.coils_curvature, 1 / a, rtol=1e-10)
+    np.testing.assert_allclose([field.r_axis, field.z_axis], [0.3, 0.2], atol=1e-12)
+    z = 0.7
+    expected = 4e-7 * np.pi * I * a ** 2 / (2 * (a ** 2 + z ** 2) ** 1.5)
+    B = field.B(centre + jnp.array([0.0, 0.0, z]))
+    np.testing.assert_allclose(B, [0.0, 0.0, expected], rtol=1e-10, atol=1e-9)
+    assert field.sqrtg(centre) == 1.0 and jnp.allclose(field.to_xyz(centre), centre)
+    # a registered pytree: it passes through jit and tree maps, and the abstract base can be constructed
+    import jax
+    from essos.fields import MagneticField
+    np.testing.assert_allclose(jax.jit(lambda f, x: f.B(x))(field, centre + jnp.array([0.0, 0.0, z])), B)
+    assert len(jax.tree_util.tree_leaves(field)) >= 2  # gamma and currents, plus any derivatives already computed
+    assert isinstance(MagneticField(), MagneticField)
+
+
+def test_biot_savart_dof_passthrough_axis_position_and_removed_near_axis_stub():
+    from essos.coils import CreateEquallySpacedCurves
+    from essos.fields import near_axis
+    coils = Coils(CreateEquallySpacedCurves(2, 1, 1.5, 0.3, 16, 2, True), jnp.array([1e5, 2e5]))
+    field = BiotSavart(coils)
+    np.testing.assert_allclose(field.dofs, coils.dofs)
+    field.dofs = field.dofs * 1.0
+    np.testing.assert_allclose(field.coils.dofs, coils.dofs)
+    # the coils' Fourier constant terms are (R cos a, R sin a, 0): the mean radius is R and the height 0
+    np.testing.assert_allclose([field.r_axis, field.z_axis], [1.5, 0.0], atol=1e-12)
+    # CombinedField takes the coordinate helpers from its first member
+    from essos.fields import CombinedField
+    both = CombinedField(field, field)
+    point = jnp.array([1.0, 2.0, 3.0])
+    assert both.sqrtg(point) == field.sqrtg(point) and jnp.allclose(both.to_xyz(point), point)
+    with pytest.raises(ImportError, match="pyQSC_JAX"):
+        near_axis()
 
 
 # Circular loop of radius R and current I (Jackson, Classical Electrodynamics, 3rd ed., sec. 5.5; Smythe 1950, sec. 7.10).

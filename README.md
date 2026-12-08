@@ -17,12 +17,13 @@ python -m essos.doctor     # machine, installed stack, devices and a short self-
 ```
 
 The clone also holds the examples and their input files. Python 3.10 or later;
-the full-orbit collision model needs 3.11. Three features need an extra:
+the full-orbit collision model needs 3.11. Four features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
 pip install '.[vmex]'            # examples that build VMEX equilibria
+pip install '.[ash]'             # SOLVAX, for essos.ash helium residence
 ```
 
 Near-axis fields need [pyQSC_JAX](https://github.com/uwplasma/pyQSC_JAX), which
@@ -192,6 +193,35 @@ strike a wall or come back
 optional collisions
 ([Boozer tracing](docs/howto/trace-alphas.md#boozer-coordinates)).
 
+### Thermal-helium residence
+
+Install `pip install 'essos[ash]'` and enable JAX float64. `essos.ash` solves
+`Gamma=-D*dn/dr+V*n` with supplied transport, geometry, source and boundary data.
+The forward/backward equations are `K n = M S` and `K.T T = M c`;
+`(M c).T n / sum(M S) = (M S).T T / sum(M S)` gives source-weighted occupation.
+Cost `c=1` gives mean core residence; recycling and pumping need separate models.
+
+Face arrays D [m²/s], V [m/s] and W=dV/dr [m²] have n+1 entries; cell volumes
+[m³], source [m⁻³/s] and dimensionless cost have n entries. Use consistent
+physical radial coordinates, positive D and a reflecting axis at r=0.
+Positive finite `boundary_kappa_m_s` imposes `Gamma=kappa*n`, including half-cell
+resistance; +infinity absorbs. Shape errors raise `ValueError`; invalid values
+or failed discrete checks give `valid=False` and NaN outputs.
+`check_helium_residence` raises outside JIT. These checks do not establish mesh
+convergence or kinetic validity; gradients include only supplied dependencies.
+
+Run the [example](examples/particle_tracing/helium_ash_removal.py) as is for the
+manufactured cylinder, or set `COEFFICIENTS` and `WOUT` at its top to a response
+bundle and its wout file ([deck](examples/particle_tracing/helium_ash_removal.toml)).
+Its loader documents the required coefficient/provenance bundle and checks the
+WOUT hash and modeled radius; the provider must qualify volumes and transport.
+
+`trace_response` fits matched gradient/flux probes; `convection_from_marker_drift`
+converts marker drift away from the axis. `restricted_residence` estimates
+`E[min(T,H)]`, using +infinity for survivors and rejecting numerical failures.
+Its uncertainty assumes independent markers with fixed weights; it omits the
+unobserved tail and correlated-marker uncertainty.
+
 ### Collisions
 
 Monte Carlo pitch-angle scattering and slowing down on Maxwellian background
@@ -202,6 +232,16 @@ deuterium and tritium; the
 [collision operator](docs/explanation/collisions.md) page gives the equations,
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
+
+`essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
+test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
+temperatures and positive pair Coulomb logs (values or differentiable functions
+of speed squared). See its docstring for shapes, units and conventions.
+
+For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
+`coeff.noise @ coeff.noise.T == 2*coeff.diffusion`, with a general-noise Ito
+integrator. Add the Lorentz force separately. The prescribed bath excludes
+field-particle response and the guiding-center coordinate transformation.
 
 ### Equilibria and fields
 
@@ -217,6 +257,15 @@ the Python examples.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
+- **Winding surfaces** (`essos.current_potential`): the REGCOIL problem,
+  minimizing `f_B + lambda f_K` for a single-valued current potential. On the QA
+  reactor-scale case it agrees with QUADCOIL to 1e-6 in `f_B` and 1e-8 in
+  `f_K`, and with REGCOIL to 6e-3 in `f_B` and 8e-5 in `f_K` at 32 x 32 points
+  per field period (7e-4 and 6e-6 at 48 x 48). The
+  [comparison](examples/comparisons_regcoil_quadcoil/current_potential.py) runs
+  all three codes, and
+  [`winding_surface_opt.py`](examples/winding_surface_opt.py) optimizes the
+  winding surface with a singular-value proxy of the dipole-to-plasma operator.
 - **MRX** (`MRXField`): trace field lines and guiding centers in a vacuum or
   relaxed spline field. JAX can differentiate evaluations with respect to the
   spline coefficients. Install [MRX](https://github.com/ToBlick/mrx) with
@@ -224,6 +273,16 @@ the Python examples.
   `python examples/fieldline_tracing/trace_fieldlines_mrx.py`. Edit the [paired
   TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml) to change
   the mesh or load a checkpoint with its original geometry.
+
+For a resolved polygon on a fixed toroidal section,
+`essos.fields.section_flux(field, vertices, phi, order=4)` integrates the
+physical measure `B_phi dR dZ` using Cartesian `field.B`, without an extra
+radius factor. Its derivatives include the field and polygon vertices.
+`BiotSavart.A(xyz)` supplies the filament vector potential for independent
+closed-loop Stokes checks. Counterclockwise vertices give positive planar
+flux; the corresponding action for the `+e_phi` normal follows the clockwise
+boundary in `(R,Z)`. These primitives require separate boundary, quadrature,
+branch and transversality checks before use as a turnstile objective.
 
 ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
 
@@ -275,8 +334,11 @@ and one birth surface. The example needs `pip install vmex neo-jax`
 ### CPUs, GPUs and several nodes
 
 ESSOS asks JAX for one device per CPU core and shards particles over every CPU
-core or GPU; normal-field losses split the surface points over the devices in
-memory-bounded chunks. Under Slurm, each task traces its own share of the
+core or GPU, and connection-length seeds over every GPU; normal-field losses split
+the surface points over the devices in memory-bounded chunks.
+`particle_batch_size` (`Tracing`, `trace_field_lines`) and `chunk_size`
+(`connection_length`, `evaluate`, `PointDipoleField`) bound the memory of many
+particles, seeds, points or dipoles. Under Slurm, each task traces its own share of the
 particles
 ([`trace_particles_many_devices.sbatch`](examples/particle_tracing/trace_particles_many_devices.sbatch)).
 Compiled traces are cached on disk. `python -m essos.doctor` prints the
