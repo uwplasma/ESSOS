@@ -74,3 +74,53 @@ def test_field_line_tracing_in_a_coil_field_is_differentiable():
     x0 = jnp.array([[0.1, 0.0, Z]])
     assert bool(jnp.isfinite(end_z(x0)))
     assert bool(jnp.all(jnp.isfinite(jax.grad(end_z)(x0))))
+
+
+def test_electric_and_time_dependent_fields_jit_and_grad():
+    from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS
+    from essos.dynamics import Particles
+    from essos.electric_field import ElectricField
+    from essos.fields import TimeDependentField
+
+    base = BiotSavart(_loop())
+    td = TimeDependentField([base], lambda t, p: jnp.array([1.0 + p[0] * t]), params=jnp.array([2.0]), inductive=True)
+    ef = ElectricField(potential=lambda x, p: 0.5 * p[0] * jnp.sum(x**2), params=jnp.array([50.0]))
+    pt = jnp.array([0.2, 0.0, Z])
+    assert bool(jnp.all(jnp.isfinite(jax.jit(td.E_inductive)(pt, 0.1))))
+    assert jnp.allclose(jax.jit(ef.E)(pt), -50.0 * pt, rtol=1e-12)
+
+    def end_energy(phi_scale):
+        efield = ElectricField(potential=lambda x, p: 0.5 * p * x[2] ** 2, params=phi_scale)
+        particles = Particles(
+            initial_xyz=jnp.array([[0.2, 0.0, Z]]),
+            initial_xyz_fullorbit=jnp.array([[0.2, 0.0, Z]]),
+            initial_vxvyvz=jnp.array([[0.0, 1e4, 2e4]]),
+            mass=PROTON_MASS,
+            charge=ELEMENTARY_CHARGE,
+        )
+        tr = Tracing(field=base, electric_field=efield, particles=particles, model="FullOrbit_Boris",
+                     maxtime=2e-6, timestep=1e-7, times_to_trace=3, progress=False)
+        return tr.energy()[0, -1]
+
+    assert bool(jnp.isfinite(jax.jit(jax.grad(end_energy))(100.0)))
+
+
+def test_neutral_argon_collision_rates_jit_and_vmap():
+    from essos.background_species import BackgroundSpecies, nu_D_ab, nu_par_ab, nu_s_ab
+    from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
+
+    sp = BackgroundSpecies(
+        2,
+        jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948]),
+        jnp.array([-1.0, 0.0]),
+        jnp.array([1e20, 5e23]),
+        jnp.array([1.5, 0.4]),
+        cross_sections=[None, "Ar"],
+    )
+    speeds = jnp.geomspace(1e5, 3e6, 8)
+    rates = jax.jit(jax.vmap(lambda v: jnp.sum(jax.vmap(
+        lambda b: nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, b, v, jnp.zeros(3), sp)
+        + nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, b, v, jnp.zeros(3), sp)
+        + nu_par_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, b, v, jnp.zeros(3), sp)
+    )(sp.species_indeces))))(speeds)
+    assert rates.shape == (8,) and bool(jnp.all(rates > 0))

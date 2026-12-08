@@ -122,3 +122,52 @@ Tracing many VMEC orbits
 
 ``Tracing`` converts saved VMEC states to Cartesian coordinates one point at a time. The ``times_to_trace`` setting
 controls how many states it saves per orbit.
+
+Neutral collisions, electric potentials and time-modulated fields
+-----------------------------------------------------------------
+
+``BackgroundSpecies`` accepts neutral gases wherever ``charge_array == 0`` via
+``cross_sections`` (``"Ar"`` for the electron table
+and CRC static-polarizability Langevin ion scattering, with the Phelps 1991
+``Ar+-Ar`` table used for ``Ar+`` in ``"Ar"``; a constant cross section in
+``m^2``; or ``(energy_eV, sigma_m2)`` tables splined with SOLVAX).
+``essos.electric_field.ElectricField`` builds differentiable Cartesian or
+coordinate electric fields from either ``potential`` or ``field`` (traces
+differentiate in reverse mode, ``jax.grad``; ``jax.jacfwd`` needs
+``adjoint=diffrax.ForwardMode()``), and
+``essos.fields.TimeDependentField`` evaluates ``sum_k w_k(t) B_k(x)`` and adds
+the induced field ``-sum_k dw_k/dt A_k(x)`` by default. Only the field's own
+vector potential (``BiotSavart.A``, from the source currents) fixes the induced
+field; a field without one needs ``gauge="poincare"``, which is right only for
+a field symmetric about the origin, or ``inductive=False`` (in which case
+calling ``.A()`` without ``gauge="poincare"`` raises ``ValueError``). The guiding-centre models use
+the drift ordering and omit the polarisation drift, and every model is
+non-relativistic (``Tracing`` warns when gamma - 1 exceeds 2%, 10 keV for
+electrons). ``GuidingCenterCollisionsMu*`` models reject neutral species.
+
+``FullOrbitCollisions`` alternates Boris pushes with two collision half steps
+(Strang splitting). A half step rotates the velocity by a random angle whose
+mean cosine is exp(-(nu_D - nu_par) dt) (Nanbu 1997), which keeps ``|v|``, and
+applies an Ornstein-Uhlenbeck step for drag and energy diffusion, which keeps
+a Maxwellian at the background temperature. A gyration therefore keeps its
+energy to round-off, electrons in Ar hold their energy over 100 collision
+times at ``timestep = 0.1/nu``, and the Ar+ mobility is the same at
+``timestep = 0.05/nu`` and ``0.2/nu``. ``Tracing`` warns when the
+momentum-transfer rate times the timestep exceeds 0.5 or omega_c times the
+timestep exceeds 0.35, where drift velocities or the gyration frequency err by
+more than 1%. Only elastic collisions are modelled: electron excitation and
+ionisation are not included, so electrons above a few eV are not physical.
+
+The neutral operator is a Fokker-Planck model that matches the momentum-transfer
+rate, so low-field ion mobilities come out within a few percent (Ar+ in Ar at
+15 Td: 1.573 +- 0.008 cm^2/(V s), 3.5% above Ellis et al. 1976). Resonant charge
+exchange is a large-angle process: at high E/N drift velocities can be off by
+10-30%, and distribution shapes and diffusion coefficients are not reliable.
+The Ar electron table is checked from 0.01 to 12 eV, within 6% of Biagi's set
+(Magboltz) and 20% at the 0.2-0.3 eV Ramsauer minimum; above 100 eV it is 1.35-4.5
+times larger, as integral elastic data would be, and ``Tracing`` warns when the
+mean electron energy is outside 0.01-12 eV. The ``(v, xi)`` guiding centre
+heats a Maxwellian by about 5% at nu_m dt = 0.05 and warns above 0.03.
+``Particles`` builds full-orbit starts from v_par and the gyration only: with an
+electric field, including the induced one, add the E x B drift, or the full
+orbit starts with a different magnetic moment than the guiding centre.

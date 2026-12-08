@@ -233,6 +233,53 @@ deuterium and tritium; the
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
 
+### Partially ionized plasmas and Cartesian electric fields
+
+Species with `charge_array == 0` model neutral gases alongside charged-species
+Coulomb scattering: `"Ar"` for tabulated elastic momentum-transfer cross sections
+(electrons checked against Biagi's Magboltz set, $\mathrm{Ar^+}$ in Ar from Phelps 1991,
+other ions on the $|Z|$-scaled Langevin polarization cross section), a constant cross
+section in $\text{m}^2$, or an `(energy_eV, sigma_m2)` table interpolated with
+`solvax.cubic_spline`. `FullOrbitCollisions` alternates Boris pushes with collision half
+steps that rotate the velocity exactly for pitch-angle scattering (Nanbu 1997) and apply
+an Ornstein-Uhlenbeck step for drag and energy diffusion, so a gyration keeps
+its energy to round-off and electrons in Ar hold $\frac{3}{2} T$ over 100 collision
+times at `timestep = 0.1/nu`. Ions and electrons relax to the gas temperature
+at the rate $2 m M/(m+M)^2 \nu$, and the $\mathrm{Ar^+}$ reduced mobility at 15 Td is
+$1.573 \pm 0.008~\mathrm{cm^2/(V\,s)}$, 3.5% above Ellis et al. (1976). Low-field
+mobilities are good to a few percent, whereas at high $E/N$ resonant charge exchange
+is a large-angle process whose drift velocities and distribution shapes are only
+approximated by the Fokker-Planck operator. Only elastic collisions are modelled
+(`Tracing` warns above 12 eV for Ar electrons). `ElectricField` accepts a differentiable
+potential $\Phi(\mathbf{x})$ or vector $\mathbf{E}(\mathbf{x}, t)$ across guiding-centre
+and full-orbit models (guiding centres follow the drift ordering without polarisation
+drift), and `TimeDependentField` modulates fields in time with Faraday induction
+$-\partial \mathbf{A}/\partial t$ on by default. Every model is non-relativistic and
+warns above $\gamma - 1 = 0.02$.
+
+![Electron collision rate in neutral Argon and Ar+ mobility saturation](docs/readme_neutral_collisions.png)
+
+```python
+from essos.background_species import BackgroundSpecies
+from essos.electric_field import ElectricField
+from essos.fields import TimeDependentField
+
+species = BackgroundSpecies(
+    3, jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948, 39.948]),
+    jnp.array([-1.0, 1.0, 0.0]), jnp.array([2e18, 2e18, 4e22]),
+    jnp.array([2.0, 0.5, 0.1]), cross_sections=[None, None, "Ar"],
+)
+field = TimeDependentField([base_field], lambda t: jnp.array([1.0 + 0.2 * jnp.sin(2 * jnp.pi * 2e6 * t)]))
+efield = ElectricField(potential=lambda x, ez: -ez * x[2], params=4000.0)
+tracing = Tracing(field=field, electric_field=efield, particles=particles,
+                  species=species, model="FullOrbitCollisions", maxtime=4e-7, timestep=4e-9)
+```
+
+See [`trace_particles_neutral_argon_efield.py`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.py)
+and its TOML deck [`trace_particles_neutral_argon_efield.toml`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.toml),
+which holds the inputs. Run the script from the repository root to generate the figure above, which it saves to
+`docs/readme_neutral_collisions.png`.
+
 `essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
 test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
 temperatures and positive pair Coulomb logs (values or differentiable functions

@@ -1,4 +1,3 @@
-import math
 import jax
 
 # from build.lib.essos import coils
@@ -51,15 +50,11 @@ def loss_r0_near_axis(field_nearaxis, r0_target=1.0):
 
 
 ##############################Particle confinement losses ##############################
-def _guiding_centre(field, particles, states, half_step=0.0):
-    """Guiding centre X = x - b x v / Omega, with Omega = q |B| / m, of full-orbit states (x, v).
-
-    The Boris pusher stores x_n with v_{n-1/2}, which differ in phase by half a step: ``half_step`` = dt / 2 moves x back
-    to x_{n-1/2}, where it is synchronous with v to second order (without it the guiding centre is off by
-    rho Omega dt / 2, 7 mm at 20 steps per gyration, in a direction that turns with the gyrophase).
-    """
+def _guiding_centre(field, particles, states):
+    """Guiding centre X = x - b x v / Omega, with Omega = q |B| / m, of full-orbit states (x, v) saved at the same time
+    (Boris included: it saves x and v at whole steps)."""
     def one(state):
-        x = state[:3] - half_step * state[3:]
+        x = state[:3]
         B = field.B_contravariant(x)
         return x - jnp.cross(B, state[3:]) * particles.mass / (particles.charge * jnp.dot(B, B))
     return vmap(vmap(one))(states)
@@ -76,13 +71,8 @@ def _orbit(field, particles, timestep=1.e-8, maxtime=1e-5, num_steps=300, trace_
                      boundary=boundary).trajectories
     xyz = states[:, :, :3]
     if model.startswith('FullOrbit'):
-        half_step = 0.0
-        if model == 'FullOrbit_Boris':  # Tracing shortens the step so that a whole number of steps fits between saves
-            half_step = maxtime / (num_steps - 1) / max(1, math.ceil(maxtime / ((num_steps - 1) * timestep) - 1e-9)) / 2
-        xyz = _guiding_centre(field, particles, states, half_step)
-        # The Boris pusher reads the launch velocity as v_{-1/2}, which moves the guiding centre of the orbit off the
-        # launch point by rho Omega dt / 2 (7 mm at 20 steps per gyration), in a gyrophase-dependent direction: that
-        # offset is not a drift, and a distance to the axis would count it. The drift is the displacement from the start.
+        xyz = _guiding_centre(field, particles, states)
+        # The drift is the displacement of the guiding centre from the start, not its distance to the axis.
         xyz = xyz - xyz[:, :1] + particles.initial_xyz[:, None]
     fac_xy = jnp.sqrt(jnp.square(xyz[:, :, 0]) + jnp.square(xyz[:, :, 1]))
     return xyz, fac_xy, fac_xy - field.r_axis + 1.e-12, xyz[:, :, 2] - field.z_axis + 1.e-12
