@@ -1,0 +1,9 @@
+# Poincare section at phi = 0 of the field of the Landreman-Paul QA coils (major radius about 1 m).
+[field]
+coils = "ESSOS_biot_savart_LandremanPaulQA.json"
+scale_to_aries_cs = false   # coils have a size of their own
+
+[trace]
+model = "field_line"
+positions = [[1.21, 0, 0], [1.25, 0, 0], [1.29, 0, 0], [1.33, 0, 0]]   # x, y, z in m
+toroidal_turns = 100

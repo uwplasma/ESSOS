@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT field-line tracing in the Landreman-Paul QA coil field, in run time."""
 import os
 from time import time
 import jax.numpy as jnp

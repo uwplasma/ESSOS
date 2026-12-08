@@ -1,3 +1,4 @@
+"""Optimize coils so their on-axis B and grad B match a fixed near-axis field, with length and curvature limits."""
 import os
 number_of_processors_to_use = 4 # Parallelization, this should divide nfieldlines
 from time import time
@@ -8,12 +9,11 @@ from essos.fields import BiotSavart
 from pyqsc_jax.near_axis import near_axis
 
 from essos.dynamics import Tracing
-from essos.optimization import optimize_loss_function
 from jax import vmap, jit
-#  In this exmple, `scipy.optimize.least_squares` is used, but any other optimizer, e.g. from 
-#  `scipy.optimize.minimize`, can be used as well and may even be preferable.
-from scipy.optimize import least_squares
+#  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
+from scipy.optimize import minimize
 from essos.losses import custom_loss
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_linkingnumber
 
 
 """ Creating starting coils and surface """
@@ -49,6 +49,7 @@ LENGTH_WEIGHT = 1.; LENGTH_TARGET = 4.
 CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 6.
 B_DIFFERENCE_WEIGHT = 1.
 GRADB_DIFFERENCE_WEIGHT = 1.
+MIN_COIL_DISTANCE = 0.1; SEPARATION_WEIGHT = 1.e4  # m
 
 
 
@@ -83,21 +84,25 @@ def loss_length(field,length_target=LENGTH_TARGET):
 def loss_curvature(field,curvature_target=CURVATURE_TARGET):
     return jnp.mean(jnp.maximum(0, field.coils.curvature - curvature_target))
 
+def loss_separation(field):
+    return loss_coil_separation(field.coils, MIN_COIL_DISTANCE)
+
 
 """ Defining custom losses """
 L_B_difference = custom_loss(loss_B_difference_coils_near_axis, "field", field_nearaxis=field_nearaxis_initial)
 L_gradB_difference = custom_loss(loss_gradB_difference_coils_near_axis, "field", field_nearaxis=field_nearaxis_initial)
 L_length = custom_loss(loss_length, "field")
 L_curvature = custom_loss(loss_curvature, "field")
+L_separation = custom_loss(loss_separation, "field")
 """ Defining total loss + setting dependencies """
-L_total = B_DIFFERENCE_WEIGHT*L_B_difference + GRADB_DIFFERENCE_WEIGHT*L_gradB_difference + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature
+L_total = B_DIFFERENCE_WEIGHT*L_B_difference + GRADB_DIFFERENCE_WEIGHT*L_gradB_difference + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature + SEPARATION_WEIGHT*L_separation
 
 
 L_total.dependencies = {"field": init_field, "field_nearaxis": field_nearaxis_initial}
 
 """ Optimizing the total loss """
 t_start = time()
-res = least_squares(L_total, L_total.starting_dofs, L_total.grad, verbose=2, ftol=1e-5, gtol=1e-5, xtol=1e-14, max_nfev=200)
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": maximum_function_evaluations})
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
@@ -106,6 +111,8 @@ print("Loss after optimization:", L_total(res.x))
 
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (target {MIN_COIL_DISTANCE} m)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 
 B_difference_initial = loss_B_difference_coils_near_axis(init_field, field_nearaxis_initial)

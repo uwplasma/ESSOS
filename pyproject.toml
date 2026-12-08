@@ -34,8 +34,8 @@ keywords = ["Plasma",
 # Floors matter when ESSOS is installed into an environment that already has
 # older packages: pip keeps anything that satisfies the requirement. equinox
 # 0.13.3 is the first release whose primitives trace under jax 0.10/0.11, and
-# diffrax 0.7.2 is required: under 0.7.0 every FullOrbitCollisions (SPaRK)
-# solve runs into max_steps. diffrax 0.7.2, lineax and optimistix 0.1 all
+# diffrax 0.7.0 rejects a step at dtmin on the rounding of t (fixed in 0.7.1;
+# _EventSteps repeats the fix for the collisional SPaRK solves). diffrax 0.7.2, lineax and optimistix 0.1 all
 # need Python 3.11. jaxtyping 0.2.33 is the oldest whose array types
 # equinox 0.13.3 can build. The floor stack (jax 0.6.2, equinox 0.13.3,
 # diffrax 0.7.2, optimistix 0.1.0, jaxtyping 0.2.33) passes the test suite.
@@ -51,12 +51,15 @@ dependencies = [
     "optimistix>=0.0.11",
     "lineax>=0.1.0",  # 0.0.8 raises TracerBoolConversionError in the Kvaerno5 Newton solve under jax 0.10
     "scipy",
+    "solvax>=0.38.0",  # DOPRI8_7 and the summed Runge-Kutta update
     "jaxkd",
     "netcdf4",
     # SurfaceRZFourier.from_input_file parses VMEC input namelists.
     "f90nml",
     # Used internally by SurfaceRZFourier.to_vtk() and Coils.to_vtk().
     "pyevtk",
+    # The command line reads TOML; tomllib is in the standard library from Python 3.11.
+    "tomli; python_version < '3.11'",
 ]
 
 # pyQSC_JAX is not on PyPI, and PyPI rejects any distribution that names a
@@ -75,12 +78,20 @@ essos = "essos.__main__:main"
 [project.optional-dependencies]
 # Optional coefficient-driven helium residence diagnostics; orbit tracing stays independent.
 ash = ["solvax>=0.28.2"]
-booz = ["booz_xform_jax>=0.4.3"]
+booz = ["booz_xform_jax>=0.5.2"]
+# Electric_field_flux reads E_r(rho) from HDF5.
+efield = ["h5py"]
+# essos.m3dc1 reads M3D-C1 outputs.
+m3dc1 = ["h5py"]
 # MultiObjectiveOptimizer; plotly only for its interactive plot_* figures.
-multiobjective = ["optuna", "pandas", "plotly"]
+multiobjective = ["optuna", "plotly"]
 # Examples that build VMEX equilibria, mgrid fields or free-boundary
 # (virtual-casing) fields. 0.11.3 is the first VMEX with MgridField(order=...).
 vmex = ["vmex[freeb]>=0.11.3"]
 
 [tool.pytest.ini_options]
-markers = ["gpu: small jitted checks run on the GPU runner (pytest -m gpu)"]
+addopts = "--strict-markers"
+markers = [
+    "gpu: small jitted checks run on the GPU runner (pytest -m gpu)",
+    "slow: above 5 s each; left out of pull requests and pushes to main, run nightly",
+]
