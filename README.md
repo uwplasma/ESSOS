@@ -234,6 +234,16 @@ the Python examples.
   TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml) to change
   the mesh or load a checkpoint with its original geometry.
 
+For a resolved polygon on a fixed toroidal section,
+`essos.fields.section_flux(field, vertices, phi, order=4)` integrates the
+physical measure `B_phi dR dZ` using Cartesian `field.B`, without an extra
+radius factor. Its derivatives include the field and polygon vertices.
+`BiotSavart.A(xyz)` supplies the filament vector potential for independent
+closed-loop Stokes checks. Counterclockwise vertices give positive planar
+flux; the corresponding action for the `+e_phi` normal follows the clockwise
+boundary in `(R,Z)`. These primitives require separate boundary, quadrature,
+branch and transversality checks before use as a turnstile objective.
+
 ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
 
 ### Differentiability
