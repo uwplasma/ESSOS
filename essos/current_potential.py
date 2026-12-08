@@ -11,17 +11,6 @@ import jax.numpy as jnp
 from essos.constants import mu_0
 
 
-def normal_offset_dofs(surface, offset):
-    """Fourier dofs of ``surface`` moved by ``offset`` along its normal (refit by least squares)."""
-    points = surface.gamma + offset * surface.unitnormal
-    phi = jnp.arctan2(points[..., 1], points[..., 0])
-    angle = surface.xm[:, None, None] * surface.theta2d - surface.xn[:, None, None] * phi
-    nmodes = surface.xm.size
-    rc = jnp.linalg.lstsq(jnp.cos(angle).reshape(nmodes, -1).T, jnp.linalg.norm(points[..., :2], axis=2).ravel(), rcond=None)[0]
-    zs = jnp.linalg.lstsq(jnp.sin(angle).reshape(nmodes, -1).T, points[..., 2].ravel(), rcond=None)[0]
-    return jnp.concatenate((rc, zs)) * jnp.tile(surface.scaling, 2)
-
-
 def potential_modes(nfp, mpol, ntor):
     """Stellarator-symmetric modes: m = 0 with n = 1..ntor, and m = 1..mpol with |n| <= ntor."""
     n = jnp.arange(-ntor, ntor + 1)

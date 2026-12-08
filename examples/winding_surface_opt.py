@@ -1,44 +1,55 @@
-"""Optimize a winding surface with a singular-value proxy for the coil-to-plasma operator.
+"""Optimize a winding surface around the Landreman-Paul QA plasma boundary.
 
-The normal field on the plasma from a dipole layer on the winding surface is a linear operator.
-Its singular values measure how much field each current mode can produce, and a flat spectrum
-(maximal entropy) means many modes are usable. The winding surface starts as a normal offset of
-the plasma and is moved to flatten the spectrum while keeping its volume, plasma clearance and
-smoothness. The operator includes the surface Jacobians, so it is a quadrature of the integral
-operator and does not depend on the grid. Run time: about 10 s on a laptop CPU.
+The objective favors a broad singular-value spectrum of the sampled normal
+field from surface dipoles, together with larger volume and smaller poloidal
+Fourier coefficients. The spectrum is a proxy for field controllability. The
+operator includes the surface Jacobians, so it is a quadrature of the integral
+operator and does not depend on the grid. The summed singular values keep the
+operator from weakening while the entropy rises.
+The clearance and minimum area-element penalties act on sampled geometry.
+Coil fitting, continuous clearance and self-intersections require separate checks.
+Set the input and optimizer controls in ``examples/winding_surface_opt.toml``.
 """
-import os
+
+from copy import copy
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from scipy.optimize import minimize
 
-from essos.constants import mu_0
-from essos.current_potential import normal_offset_dofs
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
+from essos._winding_surface import dipole_induction_matrix, extend_via_normal_dofs, smooth_minimum_distance
 from essos.surfaces import SurfaceRZFourier
 
-# Parameters
-SVD_WEIGHT = 1.0
-STRENGTH_WEIGHT = 1.0       # keeps the mean singular value from dropping while the entropy is raised
-VOLUME_WEIGHT = 0.02
-SPECTRAL_WEIGHT = 0.02
-DISTANCE_WEIGHT = 10.0
-MINIMUM_DISTANCE = 0.06
-DISTANCE_WALL_SCALE = 0.01
-SHARPNESS = 300.0
-MAXITER = 100
-ACTIVE_MPOL = 2
-ACTIVE_NTOR = 2
-COEFFICIENT_STEP_BOUND = 0.04
-ntheta = 24
-nphi = 24
+CASE_FILE = Path(__file__).with_suffix(".toml")
+with CASE_FILE.open("rb") as case_file:
+    case = tomllib.load(case_file)
+WOUT = CASE_FILE.parent / case["wout"]
+PLASMA_NTHETA, PLASMA_NPHI = case["plasma_ntheta"], case["plasma_nphi"]
+WINDING_NTHETA, WINDING_NPHI = case["winding_ntheta"], case["winding_nphi"]
+SVD_WEIGHT = case["svd_weight"]
+STRENGTH_WEIGHT = case["strength_weight"]
+VOLUME_WEIGHT = case["volume_weight"]
+SPECTRAL_WEIGHT = case["spectral_weight"]
+DISTANCE_WEIGHT = case["distance_weight"]
+MINIMUM_DISTANCE = case["minimum_distance_m"]
+DISTANCE_WALL_SCALE = case["distance_wall_scale_m"]
+SHARPNESS = case["sharpness_per_m"]
+MAXITER = case["maxiter"]
+ACTIVE_MPOL = case["active_mpol"]
+ACTIVE_NTOR = case["active_ntor"]
+COEFFICIENT_STEP_BOUND = case["coefficient_step_bound"]
 
-wout = os.path.join(os.path.dirname(__file__), "input_files", "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")
-plasma = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=nphi, close=False)
-winding = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=nphi, close=False)
-minor_radius = jnp.sqrt(plasma.mean_cross_sectional_area() / jnp.pi)
-winding.dofs = normal_offset_dofs(winding, -minor_radius)  # ESSOS normals point inward
+
+def singular_value_objective(singular_values):
+    probabilities = singular_values / jnp.sum(singular_values)
+    entropy = -jnp.sum(probabilities * jnp.log(jnp.maximum(probabilities, jnp.finfo(probabilities.dtype).tiny)))
+    return 1 / jnp.maximum(entropy, 1e-16)
 
 
 def quadrature_weights(surface):
@@ -46,59 +57,86 @@ def quadrature_weights(surface):
     return surface.area_element.reshape(-1) * (2 * jnp.pi) ** 2 / (surface.ntheta * surface.nphi)
 
 
-def weighted_dipole_operator(winding):
-    """Normal field on the plasma per unit dipole density, scaled by sqrt of the quadrature weights."""
-    difference = winding.gamma.reshape(1, -1, 3) - plasma.gamma.reshape(-1, 1, 3)
-    distance_squared = jnp.sum(difference ** 2, axis=2)
-    dipole_normal = winding.unitnormal.reshape(1, -1, 3)
-    plasma_normal = plasma.unitnormal.reshape(-1, 1, 3)
-    kernel = mu_0 / (4 * jnp.pi) * (
-        3 * jnp.sum(difference * dipole_normal, axis=2) * jnp.sum(difference * plasma_normal, axis=2)
-        - distance_squared * jnp.sum(dipole_normal * plasma_normal, axis=2)) / distance_squared ** 2.5
-    return jnp.sqrt(quadrature_weights(plasma))[:, None] * kernel * jnp.sqrt(quadrature_weights(winding))
+def surface_objectives(winding_surface, plasma_surface):
+    # Project the field of each winding-surface dipole onto the plasma normals.
+    induction = dipole_induction_matrix(
+        winding_surface.gamma.reshape(-1, 3), plasma_surface.gamma.reshape(-1, 3),
+        winding_surface.unitnormal.reshape(-1, 3), plasma_surface.unitnormal.reshape(-1, 3),
+    )
+    induction = jnp.sqrt(quadrature_weights(plasma_surface))[:, None] * induction * jnp.sqrt(quadrature_weights(winding_surface))
+    singular_values = jnp.linalg.svd(induction, compute_uv=False)
+    # A broad singular-value spectrum lowers inverse entropy and favors a
+    # wider range of strong normal-field responses.
+    spectrum = singular_value_objective(singular_values)
+    strength = jnp.sum(singular_values)
+    volume = jnp.abs(winding_surface.volume)
+    # Weight higher poloidal harmonics more strongly to favor smooth shapes.
+    spectral = jnp.sum((winding_surface.xm * winding_surface.rc)**2
+                       + (winding_surface.xm * winding_surface.zs)**2)
+    # Estimate clearance from the shortest sampled point-to-point distances.
+    clearance = smooth_minimum_distance(plasma_surface, winding_surface, SHARPNESS)
+    minimum_area = jnp.min(winding_surface.area_element)
+    return spectrum, strength, volume, spectral, clearance, minimum_area
 
 
-def smooth_minimum_distance(surface1, surface2):
-    distance = jnp.linalg.norm(surface1.gamma.reshape(-1, 1, 3) - surface2.gamma.reshape(1, -1, 3), axis=2).reshape(-1)
-    return jnp.vdot(jax.nn.softmax(-SHARPNESS * distance), distance)
+# Load the outermost VMEC flux surface on the plasma sampling grid.
+print("Loading QA boundary and fitting a normal offset")
+plasma_surface = SurfaceRZFourier.from_wout_file(
+    WOUT, s=1, ntheta=PLASMA_NTHETA, nphi=PLASMA_NPHI, close=False)
+
+# Offset the boundary outward by one effective minor radius and fit the
+# initial winding surface on its own sampling grid.
+winding_surface = copy(plasma_surface)
+winding_surface.ntheta, winding_surface.nphi = WINDING_NTHETA, WINDING_NPHI
+minor_radius = jnp.sqrt(plasma_surface.mean_cross_sectional_area() / jnp.pi)
+winding_surface.dofs = extend_via_normal_dofs(winding_surface, minor_radius)
+
+initial_dofs = winding_surface.dofs
+# Vary low-order R and Z harmonics, with toroidal mode limits per field period.
+# Keep the constant mode and all higher modes at their initial values.
+poloidal_modes, toroidal_modes = winding_surface.xm, winding_surface.xn
+active_modes = jnp.where(
+    ((poloidal_modes != 0) | (toroidal_modes != 0))
+    & (poloidal_modes <= ACTIVE_MPOL)
+    & (jnp.abs(toroidal_modes) <= ACTIVE_NTOR * winding_surface.nfp)
+)[0]
+active_indices = jnp.concatenate((active_modes, active_modes + poloidal_modes.size))
+initial_active_dofs = initial_dofs[active_indices]
+bounds = [(float(value - COEFFICIENT_STEP_BOUND), float(value + COEFFICIENT_STEP_BOUND))
+          for value in initial_active_dofs]
+spectrum0, strength0, volume0, spectral0, clearance0, _ = surface_objectives(winding_surface, plasma_surface)
+print(f"Optimizing {initial_active_dofs.size} Fourier coefficients. Initial soft clearance {clearance0:.3f} m")
 
 
-def objectives(winding):
-    singular_values = jnp.linalg.svd(weighted_dipole_operator(winding), compute_uv=False)
-    probabilities = singular_values / jnp.sum(singular_values)
-    entropy = -jnp.sum(probabilities * jnp.log(jnp.maximum(probabilities, 1e-300)))
-    spectral = jnp.sum((winding.xm * winding.rc) ** 2) + jnp.sum((winding.xm * winding.zs) ** 2)
-    distance = smooth_minimum_distance(plasma, winding)
-    return jnp.stack((1 / entropy, jnp.sum(singular_values), winding.volume, spectral, distance,
-                      jnp.min(winding.area_element)))
+def loss(active_dofs):
+    candidate = copy(winding_surface)
+    candidate.dofs = initial_dofs.at[active_indices].set(active_dofs)
+    spectrum, strength, volume, spectral, clearance, minimum_area = surface_objectives(candidate, plasma_surface)
+    # Penalize clearance below the specified minimum and nearly collapsed grid cells.
+    clearance_penalty = 1 + jnp.tanh((MINIMUM_DISTANCE - clearance) / DISTANCE_WALL_SCALE)
+    area_penalty = jnp.square(jnp.maximum(1e-6 - minimum_area, 0.0)) * 1e14
+    # Normalize the spectrum, volume, and spectral terms by their starting values.
+    strength_penalty = jnp.square(jnp.maximum(1 - strength / strength0, 0.0))
+    return (SVD_WEIGHT * spectrum / spectrum0 + STRENGTH_WEIGHT * strength_penalty - VOLUME_WEIGHT * volume / volume0
+            + SPECTRAL_WEIGHT * spectral / jnp.maximum(spectral0, 1e-16)
+            + DISTANCE_WEIGHT * clearance_penalty + area_penalty)
 
 
-initial = objectives(winding)
-dofs0 = winding.dofs
-nmodes = winding.xm.size
-active_modes = jnp.where((winding.xm <= ACTIVE_MPOL) & (jnp.abs(winding.xn / winding.nfp) <= ACTIVE_NTOR))[0]
-active = jnp.concatenate((active_modes[active_modes != 0], active_modes + nmodes))  # rc(0, 0) is fixed
-x0 = dofs0[active]
-
-
-def loss(x):
-    winding.dofs = dofs0.at[active].set(x)
-    values = objectives(winding)
-    inverse_entropy, strength, volume, spectral = (values / initial)[:4]
-    distance_wall = 1 + jnp.tanh((MINIMUM_DISTANCE - values[4]) / DISTANCE_WALL_SCALE)
-    collapse = 1e12 * jnp.maximum(1e-6 - values[5], 0) ** 2  # keeps the Jacobian positive
-    return (SVD_WEIGHT * inverse_entropy
-            + STRENGTH_WEIGHT * jnp.maximum(1 - strength, 0) ** 2  # operator must not weaken
-            - VOLUME_WEIGHT * volume + SPECTRAL_WEIGHT * spectral
-            + DISTANCE_WEIGHT * distance_wall + 100 * collapse)
-
-
+# JIT-compile the objective and its gradient for the bounded L-BFGS-B solve.
 value_and_grad = jax.jit(jax.value_and_grad(loss))
-result = minimize(lambda x: (lambda v, g: (float(v), np.asarray(g)))(*value_and_grad(x)), x0, method="L-BFGS-B", jac=True,
-                  bounds=[(float(v - COEFFICIENT_STEP_BOUND), float(v + COEFFICIENT_STEP_BOUND)) for v in x0],
-                  options={"maxiter": MAXITER})
-winding.dofs = dofs0.at[active].set(result.x)
-final = objectives(winding)
-print(f"L-BFGS-B: {result.nit} iterations, {result.nfev} evaluations")
-for name, a, b in zip(("1/entropy", "sum of singular values", "volume [m^3]", "spectral", "plasma distance [m]"), initial, final):
-    print(f"{name}: {float(a):.6g} -> {float(b):.6g}")
+
+
+def report_step(intermediate_result):
+    print(f"Accepted objective {intermediate_result.fun:.6e}")
+
+
+result = minimize(value_and_grad, initial_active_dofs, method="L-BFGS-B", jac=True, bounds=bounds,
+                  callback=report_step, options={"maxiter": MAXITER})
+# Install the optimized coefficients and compare the final metrics.
+winding_surface.dofs = initial_dofs.at[active_indices].set(result.x)
+spectrum, strength, volume, _, clearance, _ = surface_objectives(winding_surface, plasma_surface)
+print(f"Optimizer after {result.nit} iterations: {result.message}")
+print(f"Inverse spectral entropy {spectrum0:.6f} to {spectrum:.6f}")
+print(f"Sum of singular values {strength0:.6g} to {strength:.6g}")
+print(f"Enclosed volume {volume0:.3f} to {volume:.3f} m³")
+print(f"Soft clearance {clearance0:.3f} to {clearance:.3f} m")

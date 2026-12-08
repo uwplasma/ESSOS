@@ -16,8 +16,13 @@ different quadrature, and its difference shrinks with resolution (f_B itself mov
 two grids). Points are per field period; the plasma and winding surfaces use the same grid.
 Run time: about 15 s on a laptop CPU, QUADCOIL compilation included.
 """
-import os
+from pathlib import Path
 from time import perf_counter as clock
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 import jax.numpy as jnp
 import numpy as np
@@ -26,19 +31,22 @@ from netCDF4 import Dataset
 from quadcoil import quadcoil
 
 from essos.constants import mu_0
-from essos.current_potential import current_potential_operators, normal_offset_dofs, solve_current_potential
+from essos._winding_surface import extend_via_normal_dofs
+from essos.current_potential import current_potential_operators, solve_current_potential
 from essos.surfaces import SurfaceRZFourier
 
-# Parameters
-LAMBDA = 1e-14       # regularization weight of f_K
-MPOL = NTOR = 4      # single-valued current potential modes
-ntheta = 32
-nphi_per_period = 32
+CASE_FILE = Path(__file__).with_suffix(".toml")
+with CASE_FILE.open("rb") as case_file:
+    case = tomllib.load(case_file)
+wout = str(CASE_FILE.parent / case["wout"])
+LAMBDA = case["lambda"]      # regularization weight of f_K
+MPOL, NTOR = case["mpol"], case["ntor"]      # single-valued current potential modes
+ntheta = case["ntheta"]
+nphi_per_period = case["nphi_per_period"]
 
-wout = os.path.join(os.path.dirname(__file__), "..", "input_files", "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")
 plasma = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=2 * nphi_per_period, close=False)
 winding = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=2 * nphi_per_period, close=False)
-winding.dofs = normal_offset_dofs(winding, -jnp.sqrt(plasma.mean_cross_sectional_area() / jnp.pi))  # normals point inward
+winding.dofs = extend_via_normal_dofs(winding, jnp.sqrt(plasma.mean_cross_sectional_area() / jnp.pi))  # normals point inward
 with Dataset(wout) as dataset:  # net poloidal current linking the plasma, from the covariant B_phi at the edge
     bvco = dataset.variables["bvco"][:]
 net_current = float(2 * jnp.pi / mu_0 * (1.5 * bvco[-1] - 0.5 * bvco[-2]))

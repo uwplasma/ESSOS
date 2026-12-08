@@ -1,6 +1,7 @@
+"""Optimize coils to produce the virtual-casing external field on a finite-beta VMEC boundary and plot the result."""
 #  Coils for a finite-beta VMEC/VMEX equilibrium, using virtual casing for the field the coils must produce.
-#  The plasma carries current, so the coils must reproduce B_total - B_plasma on the boundary, not just
-#  B.n = 0. virtual_casing_jax gives that field (all three components) from the wout boundary and total field.
+#  The plasma carries current, so the coils must reproduce all three components of B_total - B_plasma
+#  on the boundary. virtual_casing_jax gives that field from the wout boundary and total field.
 #  Matching the full vector fixes the coil currents and the pressure balance a free-boundary solve needs.
 #  Requires the optional packages vmex (wout reader) and virtual-casing-jax >= 0.0.10.
 import os
@@ -8,7 +9,7 @@ from time import time
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from scipy.optimize import least_squares
+from scipy.optimize import minimize
 from virtual_casing_jax import VirtualCasingJAX
 from vmex.core.wout import read_wout
 from vmex.core.virtual_casing import surface_field_data_from_wout
@@ -17,7 +18,7 @@ from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.surfaces import SurfaceRZFourier
 from essos.losses import custom_loss
-from essos.objective_functions import loss_coil_separation, loss_coil_surface_distance
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_coil_surface_distance, loss_linkingnumber
 
 input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
 vmec_file = os.path.join(input_filepath, "wout_QH_simple_finite_scaled.nc")  # QH, beta = 5%, B = 5.7 T
@@ -83,11 +84,13 @@ L_total.dependencies = {"field": init_field}
 """ Optimizing the total loss """
 report("Initial coils", init_field)
 t_start = time()
-res = least_squares(L_total, L_total.starting_dofs, L_total.grad, verbose=2, ftol=1e-10, gtol=1e-10, xtol=1e-14, max_nfev=500)
+res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": 500})
 print(f"\nOptimization took {time() - t_start:.2f} seconds")
 opt_field = L_total.dofs_to_pytree(res.x)["field"]
 opt_coils = opt_field.coils
 report("Optimized coils", opt_field)
+print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m (target {MIN_COIL_DISTANCE} m)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
 
 fig = plt.figure(figsize=(8, 4))
 ax1 = fig.add_subplot(121, projection="3d")
