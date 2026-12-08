@@ -228,7 +228,7 @@ drift), and `TimeDependentField` modulates fields in time with Faraday induction
 $-\partial \mathbf{A}/\partial t$ on by default. Every model is non-relativistic and
 warns above $\gamma - 1 = 0.02$.
 
-![Neutral Argon cross section and ion mobility saturation](docs/readme_neutral_collisions.png)
+![Electron collision rate in neutral Argon and Ar+ mobility saturation](docs/readme_neutral_collisions.png)
 
 ```python
 from essos.background_species import BackgroundSpecies
@@ -247,7 +247,9 @@ tracing = Tracing(field=field, electric_field=efield, particles=particles,
 ```
 
 See [`trace_particles_neutral_argon_efield.py`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.py)
-and regenerate the figure with `python docs/make_readme_figures.py neutral`.
+and its TOML deck [`trace_particles_neutral_argon_efield.toml`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.toml),
+which holds the inputs. Run the script from the repository root to generate the figure above, which it saves to
+`docs/readme_neutral_collisions.png`.
 
 ### Equilibria and fields
 
