@@ -1,3 +1,4 @@
+"""Build coils around a near-axis surface, optimize their Fourier representation, and trace field lines to compare."""
 import os
 number_of_processors_to_use = 6 # Parallelization, this should divide nfieldlines
 import jax.numpy as jnp
@@ -32,6 +33,7 @@ plot_coils_without_Fourier_fit = False
 plot_coils_on_2D = False
 plot_difference_varphi_phi = False
 
+print("Solving the near-axis equilibrium. The first call may compile.", flush=True)
 field_nearaxis = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=nfp, nphi=nphi_internal_pyQSC)
 
 nfieldlines = number_of_processors_to_use*nfieldlines_per_core
@@ -39,16 +41,16 @@ current_on_each_coil = current_on_each_coil / ncoils*r_surface**2/1.7**2
 r_array = jnp.linspace(1e-5, r_surface, nfieldlines)
 n_segments = ntheta
 
-print(f"Starting to create surfaces and coils for {nfieldlines} fieldlines and {ncoils} coils...")
+print(f"Starting to create surfaces and coils for {nfieldlines} fieldlines and {ncoils} coils...", flush=True)
 time0 = time()
 r_array = jnp.linspace(1e-5, r_surface, nfieldlines)
 results = [field_nearaxis.get_boundary(r=r, ntheta=ntheta, nphi=nphi_internal_pyQSC) for r in r_array]
 x_2D_surface_array, y_2D_surface_array, z_2D_surface_array, R_2D_surface_array = map(lambda arr: jnp.stack(arr), zip(*results))
-print(f"Creating surfaces of constant phi took {time()-time0:.2f} seconds")
+print(f"Creating surfaces of constant phi took {time()-time0:.2f} seconds", flush=True)
 time0 = time()
 nphi   = ncoils * 2 * nfp
 x_2D_coils, y_2D_coils, z_2D_coils, R_2D_coils = field_nearaxis.get_boundary(r=r_coils, ntheta=ntheta, nphi=nphi, phi_is_varphi=True, phi_offset = 2*jnp.pi/nphi/2)
-print(f"Creating surfaces of constant varphi took {time()-time0:.2f} seconds")
+print(f"Creating surfaces of constant varphi took {time()-time0:.2f} seconds", flush=True)
 
 time0 = time()
 coils_gamma = jnp.zeros((ncoils * 2 * nfp, ntheta, 3))
@@ -60,15 +62,16 @@ for n in range(2*nfp):
         loop = jnp.stack([x_2D_coils[:, i], y_2D_coils[:, i], z_2D_coils[:, i]], axis=-1)
         coils_gamma = coils_gamma.at[coil_i].set(loop)
         coil_i += 1
-print(f"Creating coils_gamma took {time()-time0:.2f} seconds for {ncoils*2*nfp} coils")
+print(f"Creating coils_gamma took {time()-time0:.2f} seconds for {ncoils*2*nfp} coils", flush=True)
 
 
 time0 = time()
+print("Fitting Fourier coefficients to the coils.", flush=True)
 dofs, gamma_uni = fit_dofs_from_coils(coils_gamma[:ncoils], order=order, n_segments=n_segments, assume_uniform=True)
 curves = Curves(dofs=dofs, n_segments=n_segments, nfp=nfp, stellsym=True)
 coils = Coils(curves=curves, currents=[-current_on_each_coil]*(ncoils))
 field_coils_DOFS = BiotSavart(coils)
-print(f"Fitting coils took {time()-time0:.2f} seconds")
+print(f"Fitting coils took {time()-time0:.2f} seconds", flush=True)
 
 R0 = R_2D_surface_array[:,0,0]
 Z0 = jnp.zeros(nfieldlines)
@@ -79,12 +82,12 @@ if plot_coils_without_Fourier_fit:
     field_coils_gamma = BiotSavart_from_gamma(coils_gamma, currents=current_on_each_coil*jnp.ones(len(coils_gamma)))
     tracing_coils_gamma = block_until_ready(Tracing(field=field_coils_gamma, model='FieldLineAdaptative', initial_conditions=initial_xyz,
                       maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance))
-    print(f"ESSOS tracing coils_gamma took {time()-time0:.2f} seconds")
+    print(f"ESSOS tracing coils_gamma took {time()-time0:.2f} seconds", flush=True)
     trajectories_coils_gamma = tracing_coils_gamma.trajectories
 time0 = time()
 tracing_coils_DOFS = block_until_ready(Tracing(field=field_coils_DOFS, model='FieldLineAdaptative', initial_conditions=initial_xyz,
                     maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance))
-print(f"ESSOS tracing coils_DOFS took {time()-time0:.2f} seconds")
+print(f"ESSOS tracing coils_DOFS took {time()-time0:.2f} seconds", flush=True)
 trajectories_coils_DOFS = tracing_coils_DOFS.trajectories
 
 fig_plotly = go.Figure()

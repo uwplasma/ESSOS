@@ -1,3 +1,4 @@
+"""Trace field lines in the Landreman-Paul QA coil field and plot them with Poincare sections."""
 import os
 from time import time
 import jax.numpy as jnp

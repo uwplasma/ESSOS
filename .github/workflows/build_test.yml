@@ -17,9 +17,11 @@ permissions:
   contents: read
 
 env:
-  # Pull requests run the full suite on Python 3.12 and a short smoke subset on 3.10, 3.11 and 3.14;
-  # main, the nightly schedule and manual runs keep the full matrix.
-  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py
+  # Pull requests: every test not marked slow on Python 3.12, a smoke subset on 3.10, 3.11 and 3.14.
+  # Pushes to main: Python 3.12, and the whole suite on Python 3.10 with the oldest supported JAX.
+  # The nightly schedule and manual runs: the full matrix, slow included.
+  NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_doctor.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py tests/test_evaluate_chunks.py
   JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
   JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "0"
 
@@ -31,16 +33,18 @@ jobs:
     name: Lint and import smoke
     timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.12'
         cache: pip
         cache-dependency-path: pyproject.toml
-    - name: Install ESSOS and flake8
+    - name: Install ESSOS, flake8 and Sphinx
       run: |
         python -m pip install --upgrade pip
-        pip install . flake8
+        pip install . flake8 -r docs/requirements.txt
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
@@ -49,6 +53,8 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics --exclude=examples_old
     - name: Import smoke test
       run: python -c "import essos, essos.fields, essos.dynamics, essos.coils"
+    - name: Build the documentation
+      run: python -m sphinx -W -q -b html docs docs/_build/html
 
   build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -61,23 +67,28 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(github.event_name == 'pull_request'
         && '{"python-version":["3.11","3.12","3.14"],"jax":[""]}'
+        || github.event_name == 'push' && '{"python-version":["3.12"],"jax":[""]}'
         || '{"python-version":["3.11","3.12","3.13","3.14"],"jax":[""],"include":[{"python-version":"3.12","jax":"0.8.2","suffix":", JAX 0.8.2"}]}') }}
     name: Python ${{ matrix.python-version }} Test${{ matrix.suffix }}
 
     steps:
-    - uses: actions/checkout@v4
-    - uses: astral-sh/setup-uv@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         python-version: ${{ matrix.python-version }}
         enable-cache: false
     - name: Install ESSOS and test tools
       run: |
-        uv venv
-        uv pip install ".[booz]" pytest pytest-cov pytest-xdist ${{ matrix.jax && format('jax=={0} jaxlib=={0}', matrix.jax) || '' }}
-        if [ -f requirements.txt ]; then uv pip install -r requirements.txt; fi
-        echo "JAX_VERSION=$(uv run --no-sync python -c 'import jax; print(jax.__version__)')" >> $GITHUB_ENV
+        # outside the checkout, so the self-hosted runners drop it at the end of the job
+        echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+        uv venv "$RUNNER_TEMP/venv"
+        export VIRTUAL_ENV="$RUNNER_TEMP/venv" UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/venv"
+        uv pip install ".[booz,efield,multiobjective,ash]" pytest pytest-cov pytest-xdist ${{ matrix.jax && format('jax=={0} jaxlib=={0}', matrix.jax) || '' }}
+        echo "JAX_VERSION=$(uv run --no-sync python -c 'import jax; print(jax.__version__)')" >> "$GITHUB_ENV"
     - name: Cache JAX compilations
-      uses: actions/cache@v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .jax_cache
         key: xla-${{ runner.os }}-py${{ matrix.python-version }}-jax${{ env.JAX_VERSION }}-${{ github.sha }}
@@ -89,11 +100,11 @@ jobs:
 
     - name: Run tests with coverage
       if: matrix.python-version == '3.12' && !matrix.jax
-      run: uv run --no-sync pytest -n 3 --cov-branch --cov-report=xml --cov=essos
+      run: uv run --no-sync pytest -n 3 ${{ env.NIGHTLY != 'true' && '-m "not slow"' || '' }} --cov-branch --cov-report=xml --cov=essos --cov-fail-under=76
 
     - name: Upload coverage reports to Codecov
       if: matrix.python-version == '3.12' && !matrix.jax
-      uses: codecov/codecov-action@v5
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         slug: uwplasma/ESSOS
@@ -106,20 +117,61 @@ jobs:
     env:
       JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.jax_cache
     steps:
-    - uses: actions/checkout@v4
-    - uses: astral-sh/setup-uv@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         python-version: '3.10'
         enable-cache: false
     - name: Install ESSOS at the declared floors
       run: |
-        uv venv
-        uv pip install ".[multiobjective]" pytest pytest-xdist "jax==0.6.2" "jaxlib==0.6.2" "equinox==0.13.3" "diffrax==0.7.0" "optimistix==0.0.11"
+        echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+        uv venv "$RUNNER_TEMP/venv"
+        export VIRTUAL_ENV="$RUNNER_TEMP/venv"
+        uv pip install ".[multiobjective]" pytest pytest-xdist "jax==0.6.2" "jaxlib==0.6.2" "equinox==0.13.3" "diffrax==0.7.0" "optimistix==0.0.11" "solvax==0.38.0"
     - name: Cache JAX compilations
-      uses: actions/cache@v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .jax_cache
         key: xla-${{ runner.os }}-py3.10-jax0.6.2-${{ github.sha }}
         restore-keys: xla-${{ runner.os }}-py3.10-jax0.6.2-
     - name: Run tests
       run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
+
+  # Nightly and manual runs only, so no pull-request code reaches the GPU machine: the whole suite on Linux x86
+  # (the other full runs are on macOS arm64) on an office CPU runner, and the GPU-marked tests on its CUDA runner.
+  linux-gpu:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: "Linux x86, Python 3.12", runner: '["self-hosted","Linux","uwplasma-cpu"]', jax: "jax", tests: ""}
+        - {name: "CUDA GPU", runner: '["self-hosted","Linux","uwplasma-gpu"]', jax: "jax[cuda12]", tests: "-m gpu"}
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    name: ${{ matrix.name }}
+    timeout-minutes: 90
+    env:
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    - name: Install ESSOS and test tools
+      run: |
+        uv venv "$RUNNER_TEMP/venv"
+        echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        uv pip install --python "$RUNNER_TEMP/venv/bin/python" ".[booz,efield,multiobjective]" pytest pytest-xdist '${{ matrix.jax }}'
+    - name: Require the GPU backend
+      if: matrix.tests == '-m gpu'
+      run: python -c "import jax; assert jax.default_backend() == 'gpu', jax.devices()"
+    - name: Run tests
+      run: pytest -n 3 ${{ matrix.tests }}
+    - name: Remove the virtual environment
+      if: always()
+      run: rm -rf "$RUNNER_TEMP/venv"
