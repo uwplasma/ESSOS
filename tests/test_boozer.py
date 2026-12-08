@@ -526,6 +526,15 @@ def test_kicks_keep_the_maxwellian_speed_distribution_down_to_the_lowest_speeds(
     assert abs(observed[0] - expected[0]) < 3 * np.sqrt(expected[0])
 
 
+@pytest.mark.parametrize("shape", [(2,), (3, 4)])
+def test_collision_kick_rejects_noise_that_is_not_four_normals(shape):
+    """One kick needs exactly four normals; a batch or the two-normal layout raises instead of reading row 0."""
+    species = electron_background(T=1e3)
+    with pytest.raises(ValueError, match="4 standard normals"):
+        collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, 1e6, 0.3, jnp.array([0.5, 0.0, 0.0]), 1e-8,
+                       jnp.zeros(shape))
+
+
 def test_speed_kick_near_rest_has_finite_difference_derivatives():
     """d v_new / d v of one kick from 1e-4 v_tb by jax.grad, jvp and vjp agrees with a central difference."""
     species, point = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0])
