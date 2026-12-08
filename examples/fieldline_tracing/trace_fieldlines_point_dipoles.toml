@@ -1,0 +1,7 @@
+# Run from the repository root with python examples/fieldline_tracing/trace_fieldlines_point_dipoles.py.
+coil_file = "../input_files/ESSOS_biot_savart_LandremanPaulQA.json"
+dipole_positions_m = [[1.58, 0.0, 0.2], [1.75, 0.0, -0.1]]
+dipole_moments_am2 = [[0.0, 200.0, 3000.0], [0.0, -100.0, 1600.0]]
+initial_xyz_m = [1.25, 0.0, 0.0]
+length_m = 2.0
+samples = 101

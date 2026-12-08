@@ -211,6 +211,9 @@ the Python examples.
   component `K` at finite beta.
 - **Coils** (`BiotSavart`), MGRID files (export and load), near-axis
   expansions, and `CombinedField` to trace a sum of fields as one.
+- **Point dipoles** (`PointDipoleField`): Cartesian fields with differentiable
+  vector moments. The [field-line example](examples/fieldline_tracing/trace_fieldlines_point_dipoles.py)
+  combines two dipoles with the Landreman-Paul QA coils.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).

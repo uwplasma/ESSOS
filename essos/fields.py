@@ -9,6 +9,7 @@ from functools import partial
 from jax import jit, jacfwd, grad, vmap, tree_util, lax
 from jax.custom_batching import custom_vmap
 from solvax import certified_root
+from essos.constants import mu_0
 from essos.surfaces import SurfaceRZFourier
 
 def evaluate(field, points, quantity="B", chunk_size=None):
@@ -1126,6 +1127,64 @@ tree_util.register_pytree_node(ExternalField,
 def _coordinates(field):
     """The coordinates in which a field takes points and gives components: "vmec" (s, theta, phi) or "cartesian"."""
     return getattr(field, "coordinates", "cartesian")
+
+
+@tree_util.register_pytree_node_class
+class PointDipoleField(MagneticField):
+    """Magnetic field of point dipoles in Cartesian coordinates.
+
+    ``positions`` and ``moments`` have shape ``(n, 3)``, in metres and A m²
+    respectively. The optimization degrees of freedom are the moments.
+    At displacement ``r`` from a dipole of moment ``m``, its contribution is
+    ``mu_0/(4*pi) * (3*(m . r)*r/|r|**5 - m/|r|**3)``. The field is singular
+    at the dipole positions.
+    """
+
+    def __init__(self, positions, moments):
+        self.positions = 1.0 * jnp.asarray(positions)
+        if self.positions.ndim != 2 or self.positions.shape[1] != 3:
+            raise ValueError("Dipole positions must have shape (n, 3)")
+        self.dofs = moments
+
+    @property
+    def dofs(self):
+        return self.moments
+
+    @dofs.setter
+    def dofs(self, moments):
+        moments = 1.0 * jnp.asarray(moments)
+        if moments.shape != self.positions.shape:
+            raise ValueError("Dipole moments must have the same (n, 3) shape as positions")
+        self.moments = moments
+
+    @jit
+    def B(self, points):
+        displacement = jnp.asarray(points) - self.positions
+        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
+        projection = jnp.sum(self.moments * displacement, axis=1, keepdims=True)
+        terms = (3 * projection * displacement - distance_squared * self.moments) / distance_squared**2.5
+        return (mu_0 / (4 * jnp.pi)) * jnp.sum(terms, axis=0)
+
+    @jit
+    def sqrtg(self, points):
+        return 1.0
+
+    @jit
+    def to_xyz(self, points):
+        return points
+
+    @jit
+    def gc_quantities(self, points):
+        return _cartesian_gc_quantities(self, points)
+
+    def tree_flatten(self):
+        return (self.positions, self.moments), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        field = cls.__new__(cls)
+        field.positions, field.moments = children
+        return field
 
 
 class CombinedField(MagneticField):
