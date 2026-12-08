@@ -1129,6 +1129,33 @@ def _coordinates(field):
     return getattr(field, "coordinates", "cartesian")
 
 
+def _point_dipoles(points, positions, moments, chunk=None):
+    """Field of point dipoles at one point, summed ``chunk`` dipoles at a time.
+
+    Each scan step is checkpointed, so only chunk-sized temporaries are live, also in reverse mode. The last chunk is
+    filled with zero-moment copies of the last dipole, and the carry starts from the first chunk, as in _biot_savart.
+    """
+    n = positions.shape[0]
+    if n == 0:
+        return jnp.zeros(3, jnp.result_type(points, positions, moments))
+    chunk = min(chunk or (256 if jax.default_backend() == "cpu" else 2048), n)
+    pad = -n % chunk
+    xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(-1, chunk, 3),
+          jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(-1, chunk, 3))
+    x = jnp.asarray(points)
+
+    def step(B, c):
+        p, m = c
+        displacement = x - p
+        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
+        projection = jnp.sum(m * displacement, axis=1, keepdims=True)
+        return B + jnp.sum((3 * projection * displacement - distance_squared * m) / distance_squared**2.5, axis=0), None
+
+    B = step(0.0, [a[0] for a in xs])[0]
+    B = lax.scan(jax.checkpoint(step), B, [a[1:] for a in xs])[0] if len(xs[0]) > 1 else B
+    return (mu_0 / (4 * jnp.pi)) * B
+
+
 @tree_util.register_pytree_node_class
 class PointDipoleField(MagneticField):
     """Magnetic field of point dipoles in Cartesian coordinates.
@@ -1138,12 +1165,21 @@ class PointDipoleField(MagneticField):
     At displacement ``r`` from a dipole of moment ``m``, its contribution is
     ``mu_0/(4*pi) * (3*(m . r)*r/|r|**5 - m/|r|**3)``. The field is singular
     at the dipole positions.
+
+    Dipoles are summed ``chunk_size`` at a time (default 256 on CPU and 2048 on
+    accelerators), each chunk recomputed in reverse mode, so the temporaries
+    per point stay bounded by the chunk for large permanent-magnet arrays,
+    also under ``grad``.
     """
 
-    def __init__(self, positions, moments):
+    def __init__(self, positions, moments, chunk_size=None):
         self.positions = 1.0 * jnp.asarray(positions)
         if self.positions.ndim != 2 or self.positions.shape[1] != 3:
             raise ValueError("Dipole positions must have shape (n, 3)")
+        if chunk_size is not None and (isinstance(chunk_size, bool) or not isinstance(chunk_size, (int, np.integer))
+                                       or chunk_size <= 0):
+            raise ValueError(f"chunk_size must be None or a positive integer; got {chunk_size!r}")
+        self.chunk_size = None if chunk_size is None else int(chunk_size)
         self.dofs = moments
 
     @property
@@ -1159,11 +1195,7 @@ class PointDipoleField(MagneticField):
 
     @jit
     def B(self, points):
-        displacement = jnp.asarray(points) - self.positions
-        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
-        projection = jnp.sum(self.moments * displacement, axis=1, keepdims=True)
-        terms = (3 * projection * displacement - distance_squared * self.moments) / distance_squared**2.5
-        return (mu_0 / (4 * jnp.pi)) * jnp.sum(terms, axis=0)
+        return _point_dipoles(points, self.positions, self.moments, self.chunk_size)
 
     @jit
     def sqrtg(self, points):
@@ -1178,12 +1210,13 @@ class PointDipoleField(MagneticField):
         return _cartesian_gc_quantities(self, points)
 
     def tree_flatten(self):
-        return (self.positions, self.moments), None
+        return (self.positions, self.moments), self.chunk_size
 
     @classmethod
     def tree_unflatten(cls, aux, children):
         field = cls.__new__(cls)
         field.positions, field.moments = children
+        field.chunk_size = aux
         return field
 
 

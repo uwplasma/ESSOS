@@ -76,3 +76,22 @@ def test_coil_and_point_dipole_sum_traces_a_different_field_line():
         np.testing.assert_allclose(trace.trajectories_xyz[:, 0], start)
     coil_end, combined_end = [trace.trajectories_xyz[0, -1] for trace in traces]
     assert np.linalg.norm(combined_end - coil_end) > 1e-4
+
+
+def test_point_dipole_chunks_match_one_sum_in_value_and_reverse_mode_and_bound_memory():
+    rng = np.random.default_rng(0)
+    positions = jnp.asarray(rng.uniform(-1, 1, (37, 3)) + [3., 0., 0.])
+    moments = jnp.asarray(rng.normal(size=(37, 3)))
+    points = jnp.asarray(rng.uniform(-0.5, 0.5, (16, 3)))
+    loss = lambda m, chunk: jnp.sum(PointDipoleField(positions, m, chunk_size=chunk).evaluate(points) ** 2)  # noqa: E731
+    (whole, whole_grad), (chunked, chunked_grad) = (jax.value_and_grad(loss)(moments, c) for c in (37, 8))
+    np.testing.assert_allclose(chunked, whole, rtol=1e-12)
+    np.testing.assert_allclose(chunked_grad, whole_grad, rtol=1e-11)
+    # reverse-mode temporaries follow the chunk, not the number of dipoles
+    positions = jnp.asarray(rng.uniform(-1, 1, (4096, 3)) + [3., 0., 0.])
+    temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
+        jnp.ones((4096, 3)), chunk).compile().memory_analysis().temp_size_in_bytes
+    assert temp(64) < temp(4096) / 4
+    with pytest.raises(ValueError, match="chunk_size"):
+        PointDipoleField([[0, 0, 0]], [[0, 0, 1]], chunk_size=0)
+    np.testing.assert_array_equal(PointDipoleField(jnp.zeros((0, 3)), jnp.zeros((0, 3))).B(points[0]), jnp.zeros(3))
