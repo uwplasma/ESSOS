@@ -16,7 +16,7 @@ SPEED = np.sqrt(2*3.52e6*ONE_EV/MASS)
 def field():
     s = np.linspace(.005, .995, 16)
     return BoozerField.from_booz(s, np.stack([5.+0*s, -np.sqrt(s)]), [0, 1], [0, 0],
-                                 .4+0*s, 40.+0*s, 0*s, -40., 1, angle_grid=None)
+                                 .4+0*s, 40.+0*s, 0*s, dpsi_ds=40., nfp=1, angle_grid=None)
 
 
 def mode(**kwargs):

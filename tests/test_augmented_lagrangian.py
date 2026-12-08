@@ -1,6 +1,7 @@
 import unittest
 import pytest
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 
 from essos.augmented_lagrangian import (
@@ -223,6 +224,85 @@ class TestAugmentedLagrangian(unittest.TestCase):
         self.assertGreater(float(params[0][0]), 99.0)
 
 
+
+@pytest.mark.parametrize("model,mu", [("Standard", "Mu_Tolerance"), ("Squared", "Mu_Adaptative_1"),
+                                      ("Standard", "Mu_Adaptative_2"), ("Squared", "Mu_Tolerance")])
+def test_alm_recovers_minimum_norm_point_and_multiplier(model, mu):
+    """min ||x|| (Standard) or ||x||^2 (Squared) on x0 + x1 = 1 gives x = (1/2, 1/2); the multiplier is the
+    objective gradient along the constraint normal, lambda = 1/sqrt(2) or 1 (Nocedal & Wright, Thm 12.1)."""
+    constraint = eq(lambda x: x[0] + x[1] - 1.0, model_lagrangian=model)
+    x0 = jnp.array([3.0, -1.0])
+    params = x0, constraint.init(x0)
+    alm = ALM_model_lbfgs(constraint, loss=lambda x: x, model_lagrangian=model, model_mu=mu)
+    state, grad, info = alm.init(params)
+    for _ in range(25):
+        params, state, grad, info = alm.update(params, state, grad, info)
+    x, lag = params
+    assert jnp.allclose(x, 0.5, atol=2e-3)
+    lam = float(jnp.ravel(lag["lambda"].value)[0])
+    assert abs(lam - (1 / 2 ** 0.5 if model == "Standard" else 1.0)) < 2e-2
+    assert abs(float(total_infeasibility(info[2]))) < 2e-3
+
+
+def test_constraint_containers_named_dependencies_and_errors():
+    from essos.augmented_lagrangian import CompositeConstraint, _multiplier_like
+    with pytest.raises(ValueError, match="returned None"):
+        _multiplier_like(None, 0.0, 1.0, 1.0, 1.0, 0.0)
+    with pytest.raises(TypeError):
+        SelectiveConstraint(object(), "a")
+    with pytest.raises(ValueError):
+        SelectiveConstraint(eq(lambda a: a), )
+    with pytest.raises(ValueError):
+        combine()
+    with pytest.raises(TypeError, match="must be SelectiveConstraint"):
+        combine(42)
+
+    sa = SelectiveConstraint(eq(lambda a: a - 1.0), "a")
+    sb = SelectiveConstraint(ineq(lambda b, shift: b - shift), "b", shift=0.5)
+    with pytest.raises(TypeError):
+        sa.dependencies = [1.0]
+    with pytest.raises(RuntimeError):
+        sa.starting_dofs
+    with pytest.raises(KeyError, match="depends on 'a'"):
+        sa.init()
+    combined = combine(sa, sb)
+    assert isinstance(combined, CompositeConstraint) and combined.arg_names == ["a", "b"]
+    with pytest.raises(TypeError):
+        combined.dependencies = 3
+    with pytest.raises(RuntimeError):
+        combined.starting_dofs
+    deps = {"a": jnp.array([2.0, 3.0]), "b": jnp.array([4.0])}
+    combined.dependencies = deps
+
+    # stored-dependency calls, explicit-argument calls and flat dof vectors all give the same Lagrangian terms
+    params = combined.init()
+    assert set(params[0]) == {"lambda"} and jnp.allclose(params[1]["lambda"].penalty, 1.0)
+    loss_stored, info = combined.loss(params)
+    # eq: sum(-0 * g + g^2 / 2) with g = a - 1 = (1, 2) -> 2.5; ineq: min(b - 0.5, 0/1) = 0 -> 0
+    assert jnp.allclose(loss_stored, 2.5) and jnp.allclose(info[0], jnp.array([1.0, 2.0])) and jnp.allclose(info[1], 0.0)
+    flat = combined.starting_dofs
+    params_flat = combined.init(flat)  # a flat vector of all dofs is split by name (composite fallback)
+    assert jnp.allclose(params_flat[0]["lambda"].penalty, 1.0)
+    loss_flat, _ = combined.loss(params, flat)
+    assert jnp.allclose(loss_flat, loss_stored)
+    assert combined.dofs_to_pytree(flat)[0].shape == (2,)
+    assert sa.dofs_to_pytree(jnp.array([2.0, 3.0]))[0].shape == (2,)
+    explicit_loss, _ = sa.loss(sa.init(deps["a"]), deps["a"])
+    assert jnp.allclose(explicit_loss, 2.5)
+    # plain tuples are accepted too
+    tup = combine((eq(lambda x: x).init, eq(lambda x: x).loss))
+    assert len(tup.init(jnp.ones(2))) == 1
+
+
+def test_penalty_and_infeasibility_norms_on_multiplier_trees():
+    tree = {"c": LagrangeMultiplier(jnp.zeros(2), jnp.array([1.0, 3.0]), jnp.ones(2), jnp.ones(2), jnp.zeros(2))}
+    assert jnp.allclose(penalty_average(tree), 2.0)
+    infos = {"u": jnp.array([3.0, -4.0]), "v": jnp.array([0.0])}
+    assert jnp.allclose(norm_constraints(infos), 5.0)
+    assert jnp.allclose(infty_norm_constraints(infos), 4.0)
+    assert jnp.allclose(total_infeasibility(infos), 7.0)
+
+
 @pytest.mark.parametrize('bounds,start,target', [
     ((0., jnp.inf), [1.], [3.]),
     ((0., jnp.inf), [0.], [3.]),
@@ -251,5 +331,77 @@ def test_alm_lbfgs_supports_infinite_and_fixed_bounds(bounds, start, target):
     assert bool(jnp.allclose(params[0], target, rtol=1e-3, atol=1e-3))
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+# Hock and Schittkowski, Test Examples for Nonlinear Programming Codes (1981). Problem 71:
+# min x1 x4 (x1 + x2 + x3) + x3, x1 x2 x3 x4 >= 25, |x|^2 = 40, 1 <= x <= 5; standard start (1, 5, 5, 1).
+# The multipliers follow from stationarity at x* with x1 on its bound (IPOPT's hs071 example prints them with the
+# opposite sign); ESSOS writes the Lagrangian f - l c + mu c^2 / 2. Problem 35: x* = (4/3, 7/9, 4/9), x >= 0.
+HS71_X, HS71_F = [1.0, 4.7429994, 3.8211503, 1.3794082], 17.0140173
+HS71_MULTIPLIERS = [0.55229366, -0.16146857]
+
+
+def _hs_solve(problem, start, outer=100, state=None, **options):
+    if problem == 71:
+        loss = lambda x: x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+        constraint = combine(ineq(lambda x: jnp.prod(x) - 25.0), eq(lambda x: jnp.sum(x**2) - 40.0))
+        bounds = (1.0, 5.0)
+    else:
+        loss = lambda x: 9 - 8 * x[0] - 6 * x[1] - 4 * x[2] + 2 * x[0]**2 + 2 * x[1]**2 + x[2]**2 \
+            + 2 * x[0] * x[1] + 2 * x[0] * x[2]
+        constraint = combine(ineq(lambda x: 3 - x[0] - x[1] - 2 * x[2]))
+        bounds = (0.0, 5.0)
+    x = jnp.asarray(start)
+    params = x, constraint.init(x)
+    solver = ALM_model_lbfgs(constraint, loss=loss, bounds=bounds, inner_maxiter=500, **options)
+    first, gradient, info = solver.init(params)
+    state = first if state is None else state
+    path = []
+    for _ in range(outer):
+        params, state, gradient, info = solver.update(params, state, gradient, info)
+        path.append(params[0])
+    return jnp.stack(path), [float(m['lambda'].value) for m in params[1]], float(loss(params[0]))
+
+
+@pytest.mark.parametrize("model_mu,start", [("Mu_Tolerance", [1.5, 4.5, 3.5, 1.5]),
+                                            ("Mu_Adaptative_1", [1.5, 4.5, 3.5, 1.5]),
+                                            ("Mu_Tolerance", [1.0, 5.0, 5.0, 1.0]),
+                                            ("Mu_Tolerance", [5.0, 5.0, 5.0, 5.0])])
+def test_hs71_reaches_the_published_solution_from_inside_and_from_the_bound(model_mu, start):
+    path, multipliers, f = _hs_solve(71, start, model_mu=model_mu, eta_tol=1e-10, omega_tol=1e-12)
+    assert jnp.allclose(path[-1], jnp.array(HS71_X), rtol=0, atol=1e-6)
+    assert abs(f - HS71_F) < 1e-6
+    # From the bound the multipliers are 1.3e-6 off after 100 outer iterations.
+    assert jnp.allclose(jnp.array(multipliers), jnp.array(HS71_MULTIPLIERS), rtol=0, atol=1e-6 if start[1] < 5 else 1e-5)
+
+
+@pytest.mark.parametrize("start", [[0.5, 0.5, 0.5], [0.0, 0.0, 0.0], [0.01, 0.01, 0.01]])
+def test_hs35_reaches_the_published_solution(start):
+    # The constraint is active with multiplier 2/9. Starts on or near x >= 0 used to stall (error 0.27 after 100 updates).
+    path, multipliers, f = _hs_solve(35, start)
+    assert jnp.allclose(path[-1], jnp.array([4 / 3, 7 / 9, 4 / 9]), rtol=0, atol=1e-6)
+    assert abs(f - 1 / 9) < 1e-6
+    assert abs(multipliers[0] - 2 / 9) < 1e-6
+
+
+def test_only_a_start_on_a_bound_is_pushed_inside():
+    from essos.augmented_lagrangian import _bound_reparametrization
+    import optax
+    x = jnp.array([1.0, 5.0, 1.5, 4.9])
+    to_x, z = _bound_reparametrization(x, (1.0, 5.0), push=True)
+    assert jnp.allclose(to_x(z)[:2], jnp.array([1.01, 4.96]), rtol=1e-14, atol=0)
+    assert jnp.all(z[2:] == jnp.arcsin((x[2:] - 3.0) / 2.0))
+    # An interior start follows the unpushed path bit for bit.
+    start = [1.5, 4.5, 3.5, 1.5]
+    assert jnp.array_equal(_hs_solve(71, start, 30)[0], _hs_solve(71, start, 30, state=optax.EmptyState())[0])
+
+def test_alm_lbfgs_reports_whether_the_inner_solve_converged():
+    # Rosenbrock with a slack equality constraint: one inner L-BFGS step cannot reach omega, 200 can.
+    rosenbrock = lambda x: jnp.sqrt((1 - x[0]) ** 2 + 100 * (x[1] - x[0] ** 2) ** 2)
+    constraint = eq(lambda x: x[0] - x[0])
+    for inner_maxiter, converged in ((1, False), (200, True)):
+        x = jnp.array([-1.2, 1.0])
+        params = x, constraint.init(x)
+        solver = ALM_model_lbfgs(constraint, loss=rosenbrock, inner_maxiter=inner_maxiter, omega_tol=1e-6)
+        state, gradient, info = solver.init(params)
+        params, state, gradient, info = solver.update(params, state, gradient, info)
+        assert bool(info[3]["converged"]) is converged
+        assert 1 <= int(info[3]["steps"]) <= inner_maxiter

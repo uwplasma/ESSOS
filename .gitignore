@@ -171,6 +171,7 @@ essos/version.py
 *.json
 *.png
 *.csv
+*.npz
 *.vtu
 *.vts
 *.xml
@@ -186,3 +187,4 @@ examples/benchmarks/results/
 !docs/_static/analytical_perturbations/*.png
 # Vector copies are generated alongside the committed documentation images.
 docs/_static/analytical_perturbations/*.svg
+docs/examples/

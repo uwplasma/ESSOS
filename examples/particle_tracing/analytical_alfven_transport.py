@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from essos.boozer import BoozerField, psi0_from_vmec, trace_boozer
+from essos.boozer import BoozerField, trace_boozer
 from essos.constants import ALPHA_PARTICLE_MASS as MASS, ALPHA_PARTICLE_CHARGE as CHARGE
 from essos.constants import FUSION_ALPHA_PARTICLE_ENERGY
 from essos.perturbations import AnalyticalAlfvenMode, wave_frame_invariant
@@ -21,8 +21,8 @@ def load_field(args):
         s = np.linspace(.001, .999, 64)
         field = BoozerField.from_booz(s, np.stack([5.86+0*s, -1.1*np.sqrt(s)]),
                                       [0, 1], [0, args.helicity], .4+.08*s,
-                                      5.86*7.74+0*s, 0*s, -.5*5.86*MINOR_RADIUS**2,
-                                      max(1, abs(args.helicity)), angle_grid=None)
+                                      5.86*7.74+0*s, 0*s, dpsi_ds=.5*5.86*MINOR_RADIUS**2,
+                                      nfp=max(1, abs(args.helicity)), angle_grid=None)
         return field, {"kind": "analytic QS benchmark", "helicity": args.helicity}
     from booz_xform_jax import Booz_xform
     from netCDF4 import Dataset
@@ -42,7 +42,7 @@ def load_field(args):
     field = BoozerField.from_booz(booz.s_b, b, xm, xn, booz.iota,
                                   np.asarray(booz.Boozer_G)*bscale*lscale,
                                   np.asarray(booz.Boozer_I)*bscale*lscale,
-                                  psi0_from_vmec(phi_edge)*bscale*lscale**2, int(booz.nfp),
+                                  dpsi_ds=phi_edge/(2*np.pi)*bscale*lscale**2, nfp=int(booz.nfp),
                                   mode_tolerance=1e-7, angle_grid=None)
     return field, {"kind": "VMEC transformed to Boozer, QS filtered", "wout": str(args.wout),
                    "helicity": args.helicity, "B_scale": bscale, "length_scale": lscale,

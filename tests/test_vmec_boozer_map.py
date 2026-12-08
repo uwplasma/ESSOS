@@ -12,7 +12,7 @@ from essos.electric_field import Electric_field_zero
 from essos.fields import Vmec
 from essos.gc_perturbations import MappedBoozerPerturbation, VmecBoozerMap
 from essos.perturbations import AnalyticalAlfvenMode
-from essos.boozer import BoozerField, psi0_from_vmec
+from essos.boozer import BoozerField
 
 
 WOUT = Path(__file__).resolve().parents[1]/"examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
@@ -26,8 +26,8 @@ def transformed():
     booz.read_wout(str(WOUT), flux=False)
     booz.run()
     with Dataset(WOUT) as nc:
-        psi = psi0_from_vmec(nc.variables["phi"][-1])
-    return booz, VmecBoozerMap.from_booz_xform(booz), BoozerField.from_booz_xform(booz, psi, angle_grid=None)
+        dpsi_ds = float(nc.variables["phi"][-1]) / (2 * np.pi)
+    return booz, VmecBoozerMap.from_booz_xform(booz), BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds, angle_grid=None)
 
 
 def test_map_agrees_with_booz_xform_inverse_output_and_chain_rule(transformed):

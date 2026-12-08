@@ -1,0 +1,7 @@
+# Helium residence for helium_ash_removal.py. Leave coefficients and wout out to solve the
+# manufactured unit cylinder, which tests the pipeline only.
+[response]
+cells = 128                         # radial cells of the manufactured cylinder
+# coefficients = "response.json"   # JSON bundle with coefficients and provenance metadata
+# wout = "wout.nc"                 # the equilibrium the bundle was exported for; required with coefficients
+# output = "report.json"           # also write the report as JSON

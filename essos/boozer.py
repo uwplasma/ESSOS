@@ -1,7 +1,15 @@
-"""Fixed-step K=0 Boozer guiding-centre tracing (White, 2014).
+"""Fixed-step Boozer guiding-centre tracing (White, 2014).
 
-Interpolate the |B| spectrum in sqrt(s), with m>=1 coefficients divided by
-sqrt(s) for axis regularity; interpolate iota, G and I in s. Explicit RK runs in
+B = G grad(zeta) + I grad(theta) + K grad(psi); the finite-beta K is an optional
+second spectrum (``BoozerField.K``; None means K = 0).
+Interpolate the ``|B|`` spectrum in sqrt(s), with m>=1 coefficients divided by
+sqrt(s) for axis regularity; interpolate iota, G and I in s. Inside the first
+surface r1 each harmonic is two cubic pieces that join the spline at r1 in
+value, slope and curvature and start at the axis value and slope of
+x^m (C0 + C1 x^2 + C2 x^4), x = r/r1, matched to the spline at r1: the form of
+an analytic ``|B|`` at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
+the axis m = 0 has no slope and m >= 2 no value, so ``|B|`` is C1 there; the angle
+table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
 are failed. Optional Euler-Maruyama collisions apply pitch scattering,
 slowing down and energy diffusion (Boozer & Kuo-Petravic, 1981).
@@ -19,33 +27,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
+from solvax import cubic_spline, cubic_spline_coefficients, piecewise_cubic_evaluate
+from solvax.ode import DOPRI5_4, DOPRI8_7, RK4_2, erk_step
 
 from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV
 
 jax.config.update("jax_enable_x64", True)
 
 
-def psi0_from_vmec(phi_edge):
-    """Boozer guiding-centre psi0 from VMEC's edge toroidal flux [Wb]."""
-    return -float(phi_edge) / (2 * np.pi)
-
-
+@jax.jit  # compiled once per (knots, data) shape: an eager fit dispatches every operation
 def _spline(x, y):
-    from scipy.interpolate import CubicSpline
-
-    sp = CubicSpline(np.asarray(x, float), np.asarray(y, float), axis=0)
-    return jnp.asarray(sp.x), jnp.asarray(np.moveaxis(sp.c, 0, -1))  # (nint, ..., 4)
-
-
-def _evaluate(knots, coef, x):
-    """Value and derivative of a piecewise cubic (end pieces extrapolate)."""
-    i = jnp.clip(jnp.searchsorted(knots, x, side="right", method="compare_all") - 1, 0, knots.size - 2)
-    c = coef[i]
-    d = x - knots[i]
-    d = jnp.reshape(d, d.shape + (1,) * (c.ndim - 1 - d.ndim))
-    value = ((c[..., 0] * d + c[..., 1]) * d + c[..., 2]) * d + c[..., 3]
-    slope = (3 * c[..., 0] * d + 2 * c[..., 1]) * d + c[..., 2]
-    return value, slope
+    sp = cubic_spline(jnp.asarray(x, float), jnp.asarray(y, float))
+    return sp.x, cubic_spline_coefficients(sp)  # (4, nint, ...), cubic first
 
 
 TABLE_MODES = 48  # below about 48 modes the direct sum is cheaper than the table
@@ -55,37 +48,37 @@ class BoozerField(eqx.Module):
     """``|B|`` spectrum and ``iota, G, I`` profiles in Boozer coordinates."""
 
     r_knots: jax.Array
-    b_coef: jax.Array  # (nint, modes, 4)
+    b_coef: jax.Array  # (4, nint, modes)
     s_knots: jax.Array
-    profile_coef: jax.Array  # (nint, 3, 4): iota, G, I
+    profile_coef: jax.Array  # (4, nint, 3): iota, G, I
     xm: jax.Array
     xn: jax.Array
     psi0: float
     nfp: int = eqx.field(static=True)
     sine_coef: jax.Array | None = None
     table: jax.Array | None = None  # theta row 0: m=0; remaining rows: m>0
+    K: BoozerField | None = None  # spectrum of K = B . dr/dpsi; None means K = 0
 
     @classmethod
-    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, psi0, nfp, mode_tolerance=1e-6, *, bmns=None,
-                  angle_grid=6):
-        """Build from half-mesh Boozer tables.
+    def from_booz(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, mode_tolerance=1e-6, bmns=None,
+                  angle_grid=6, signgs=-1, k=None):
+        """``from_arrays`` after dropping small modes, with an optional angle table.
 
-        ``bmnc`` and optional sine coefficients ``bmns`` are ``(modes, len(s))``;
-        ``xn``
-        includes the ``nfp`` factor; ``psi0`` uses the Boozer convention
-        (``-VMEC phi[-1]/(2 pi)``).  Modes whose amplitude never exceeds
-        ``mode_tolerance`` times the largest amplitude are dropped.
-
-        With ``angle_grid`` (default 6 points per shortest wavelength, or a
+        Modes whose amplitude never exceeds ``mode_tolerance`` times the largest
+        amplitude are dropped. With ``angle_grid`` (default 6 points per shortest wavelength, or a
         ``(ntheta, nzeta)`` pair) the spectrum is summed once on a uniform grid in
         ``theta`` and one field period of ``zeta``, and evaluated by periodic
         quintic B-splines in the angles with continuous radial splines. A step
         then costs the same for any number of modes; a scalar ``angle_grid`` is
         used only above ``TABLE_MODES`` modes, below which the sum is cheaper. ``angle_grid=None``, or a
         toroidal mode number that is not a multiple of ``nfp``, sums the modes at
-        every evaluation.
+        every evaluation. Mode selection and the table need host arrays. ``k = (kmnc, kmns)`` from
+        :func:`k_harmonics` becomes the field ``K``, built the same way.
         """
-        s = np.asarray(s, float)
+        if k is not None and any(np.any(x) for x in k):
+            options = dict(dpsi_ds=dpsi_ds, nfp=nfp, mode_tolerance=mode_tolerance, angle_grid=angle_grid, signgs=signgs)
+            K = cls.from_booz(s, k[0], xm, xn, iota, G, I, bmns=k[1], **options)
+            return dataclasses.replace(cls.from_booz(s, bmnc, xm, xn, iota, G, I, bmns=bmns, **options), K=K)
         bmnc = np.asarray(bmnc, float)
         xm = np.asarray(xm, int)
         sine = None if bmns is None else np.asarray(bmns, float)
@@ -93,40 +86,76 @@ class BoozerField(eqx.Module):
             raise ValueError("bmns must be finite and have the same shape as bmnc")
         amplitude = (np.abs(bmnc) if sine is None else np.hypot(bmnc, sine)).max(axis=1)
         keep = amplitude > mode_tolerance * amplitude.max()
-        bmnc, xm, xn = bmnc[keep], xm[keep], np.asarray(xn, int)[keep]
-        r = np.sqrt(s)
-        scaled = np.where(xm[:, None] > 0, bmnc / r, bmnc)
-        r_knots, b_coef = _spline(r, scaled.T)
-        sine_coef = None
-        if sine is not None and np.any(sine[keep]):
-            scaled_sine = np.where(xm[:, None] > 0, sine[keep] / r, sine[keep])
-            _, sine_coef = _spline(r, scaled_sine.T)
-        table = None
-        if (angle_grid is not None and np.all(xn % int(nfp) == 0)
-                and (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
-            nt, nz = ((max(16, angle_grid * int(np.abs(xm).max())),
-                       max(16, angle_grid * int(np.abs(xn).max()) // int(nfp)))
-                      if np.ndim(angle_grid) == 0 else map(int, angle_grid))
-            table = _angle_table(np.asarray(b_coef), None if sine_coef is None else np.asarray(sine_coef),
-                                 xm, xn, int(nfp), nt, nz)
-        profiles = np.stack([iota, G, np.asarray(I, float)], axis=1)
-        # Axis row: iota and G extrapolated linearly, I(0) = 0.
-        axis = profiles[0] - s[0] * (profiles[1] - profiles[0]) / (s[1] - s[0])
-        axis[2] = 0.0
-        s_prof = np.concatenate([[0.0], s])
-        profiles = np.vstack([axis, profiles])
-        s_knots, profile_coef = _spline(s_prof, profiles)
-        return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn),
-                   float(psi0), int(nfp), sine_coef, table)
+        xm, xn = xm[keep], np.asarray(xn, int)[keep]
+        sine = sine[keep] if sine is not None and np.any(sine[keep]) else None
+        field = cls.from_arrays(s, bmnc[keep], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=sine, signgs=signgs)
+        if (angle_grid is None or not np.all(xn % int(nfp) == 0)
+                or not (np.ndim(angle_grid) or xm.size > TABLE_MODES)):
+            return field
+        nt, nz = ((max(16, angle_grid * int(np.abs(xm).max())),
+                   max(16, angle_grid * int(np.abs(xn).max()) // int(nfp)))
+                  if np.ndim(angle_grid) == 0 else map(int, angle_grid))
+        table = _angle_table(np.asarray(field.b_coef), None if sine is None else np.asarray(field.sine_coef),
+                             xm, xn, int(nfp), nt, nz)
+        return dataclasses.replace(field, table=table)
 
     @classmethod
-    def from_booz_xform(cls, booz, psi0, mode_tolerance=1e-6, angle_grid=6):
-        """Build from a ``Booz_xform`` that has read a wout.
+    def from_arrays(cls, s, bmnc, xm, xn, iota, G, I, *, dpsi_ds, nfp, bmns=None, signgs=-1, k=None):
+        """Build from half-mesh Boozer tables, differentiable in every array and in ``dpsi_ds``.
 
-        A transform that has not been run takes one jitted, batched pass over every
-        surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
-        faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
+        ``bmnc`` and optional ``bmns`` are ``(modes, len(s))``; ``xn`` includes the
+        ``nfp`` factor. ``dpsi_ds`` is the signed flux factor ``Phi_edge / (2 pi)``
+        in Wb/rad. With ``B = c (grad s x grad theta + iota grad zeta x grad s)``,
+        the flux through a ``zeta`` section is ``dPhi/ds = 2 pi B^zeta sqrt(g) =
+        2 pi c`` along ``e_s x e_theta = sqrt(g) grad zeta``; VMEC and
+        ``booz_xform`` orient it by the sign ``signgs`` of ``sqrt(g)`` (VMEC's
+        ``phips = signgs phi' / 2 pi``), so ``c = signgs * dpsi_ds``. The tracer's
+        ``psi0`` is ``c``: its radial drift at ``I = 0`` is
+        ``-mu (dB/dtheta) / (q c)``. ``signgs = -1`` (left-handed, every VMEC file
+        in use) gives ``psi0 = -dpsi_ds``.
+
+        No mode is dropped and no angle table is built, so ``|B|`` is the mode
+        sum: in the QA reactor field a right-hand side costs about 2 times that of
+        the tabulated ``from_booz_xform`` field at 128 modes and 8 times at 512. Use ``from_arrays`` to differentiate
+        through the tables, and ``from_booz`` or ``from_booz_xform`` to trace at
+        fixed geometry. ``k = (kmnc, kmns)`` gives ``K`` the same way.
         """
+        if signgs not in (-1, 1):
+            raise ValueError("signgs must be -1 or 1")
+        s, bmnc = jnp.asarray(s, float), jnp.asarray(bmnc, float)
+        xm, xn = np.asarray(xm, int), np.asarray(xn, int)
+        if s.ndim != 1 or s.size < 2 or bmnc.shape != (xm.size, s.size) or xn.shape != xm.shape:
+            raise ValueError("bmnc must have shape (modes, len(s)) with len(s) >= 2, and xn the shape of xm")
+        if any(jnp.shape(p) != s.shape for p in (iota, G, I)) or (bmns is not None and jnp.shape(bmns) != bmnc.shape):
+            raise ValueError("iota, G and I need the shape of s, and bmns the shape of bmnc")
+        s = eqx.error_if(s, ~jnp.all(jnp.isfinite(s)) | (s[0] <= 0) | jnp.any(jnp.diff(s) <= 0),
+                         "s must be finite, positive and strictly increasing")
+        r = jnp.sqrt(s)
+
+        def coefficients(table):
+            return _axis_pieces(*_spline(r, jnp.where(xm[:, None] > 0, jnp.asarray(table, float) / r, table).T), xm)
+
+        profiles = jnp.stack(jnp.broadcast_arrays(*(jnp.asarray(p, float) for p in (iota, G, I))), axis=1)
+        # Axis row: iota and G extrapolated linearly, I(0) = 0, as in ``from_booz``.
+        axis = (profiles[0] - s[0] * (profiles[1] - profiles[0]) / (s[1] - s[0])).at[2].set(0.0)
+        s_knots, profile_coef = _spline(jnp.concatenate((jnp.zeros(1), s)), jnp.vstack((axis, profiles)))
+        r_knots, b_coef = coefficients(bmnc)
+        sine_coef = None if bmns is None else coefficients(bmns)[1]
+        K = None if k is None else cls.from_arrays(s, k[0], xm, xn, iota, G, I, dpsi_ds=dpsi_ds, nfp=nfp, bmns=k[1],
+                                                   signgs=signgs)
+        return cls(r_knots, b_coef, s_knots, profile_coef, jnp.asarray(xm), jnp.asarray(xn), signgs * dpsi_ds,
+                   int(nfp), sine_coef, None, K)
+
+    @classmethod
+    def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1, with_K=False):
+        """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
+
+        If no transform is available, evaluate it in one jitted batch across
+        all surfaces, with ``magnetic_only`` when ``booz_xform_jax`` offers it.
+        ``with_K`` adds the finite-beta ``K`` of :func:`k_harmonics`, which needs ``booz.run()``.
+        """
+        if with_K and getattr(booz, "bmnc_b", None) is None:
+            booz.run()
         if getattr(booz, "bmnc_b", None) is None:
             options = {"magnetic_only": True} if "magnetic_only" in inspect.signature(booz.run_jax).parameters else {}
             out = booz.run_jax(**options)
@@ -134,23 +163,25 @@ class BoozerField(eqx.Module):
             surfaces = slice(None) if booz.compute_surfs is None else list(booz.compute_surfs)
             return cls.from_booz(np.asarray(booz.s_in)[surfaces], np.asarray(out["bmnc_b"]).T,
                                  out["ixm_b"], out["ixn_b"], out["iota_b"], out["bvco_b"], out["buco_b"],
-                                 psi0, int(booz.nfp), mode_tolerance, bmns=sine, angle_grid=angle_grid)
+                                 dpsi_ds=dpsi_ds, nfp=int(booz.nfp), mode_tolerance=mode_tolerance, bmns=sine,
+                                 angle_grid=angle_grid, signgs=signgs)
         sine = getattr(booz, "bmns_b", None)
         if bool(getattr(booz, "asym", False)) and sine is None:
             raise ValueError("Asymmetric Boozer transform requires bmns_b")
         return cls.from_booz(booz.s_b, booz.bmnc_b, booz.xm_b, booz.xn_b, booz.iota,
-                             booz.Boozer_G, booz.Boozer_I, psi0, int(booz.nfp), mode_tolerance,
-                             bmns=sine, angle_grid=angle_grid)
+                             booz.Boozer_G, booz.Boozer_I, dpsi_ds=dpsi_ds, nfp=int(booz.nfp),
+                             mode_tolerance=mode_tolerance, bmns=sine, angle_grid=angle_grid, signgs=signgs,
+                             k=k_harmonics(booz, signgs * dpsi_ds) if with_K else None)
 
     def profiles(self, s):
         """``(iota, G, I)`` and their ``s`` derivatives."""
-        return _evaluate(self.s_knots, self.profile_coef, s)
+        return piecewise_cubic_evaluate(self.s_knots, self.profile_coef, s, derivative=(0, 1))
 
     def modB_derivatives(self, r, theta, zeta):
         """``|B|``, ``d|B|/dr``, ``(d|B|/dtheta)/r`` and ``d|B|/dzeta``."""
         if self.table is not None:
             return _table_derivatives(self.r_knots, self.table, self.nfp, r, theta, zeta)
-        a, da = _evaluate(self.r_knots, self.b_coef, r)
+        a, da = piecewise_cubic_evaluate(self.r_knots, self.b_coef, r, derivative=(0, 1))
         phase = self.xm * theta - self.xn * zeta
         c, s = jnp.cos(phase), jnp.sin(phase)
         has_m = self.xm > 0
@@ -159,7 +190,7 @@ class BoozerField(eqx.Module):
         values = (jnp.sum(f * c), jnp.sum(df * c), -jnp.sum(self.xm * a * s),
                   jnp.sum(self.xn * f * s))
         if self.sine_coef is not None:
-            a, da = _evaluate(self.r_knots, self.sine_coef, r)
+            a, da = piecewise_cubic_evaluate(self.r_knots, self.sine_coef, r, derivative=(0, 1))
             f = jnp.where(has_m, r * a, a)
             df = jnp.where(has_m, a + r * da, da)
             values = tuple(x + y for x, y in zip(values, (
@@ -169,6 +200,74 @@ class BoozerField(eqx.Module):
 
     def modB(self, s, theta, zeta):
         return self.modB_derivatives(jnp.sqrt(s), theta, zeta)[0]
+
+
+def k_harmonics(booz, psi0):
+    """Harmonics ``(kmnc, kmns)`` of ``K = B . dr/dpsi`` on the surfaces of a run ``booz``, ``psi = psi0 s``.
+
+    ``K = (g_{psi zeta} + iota g_{psi theta}) / sqrt(g)`` with ``sqrt(g) = (G + iota I) / B^2`` and
+    positions ``(R, zeta - nu, Z)``; ``d/ds`` of each
+    harmonic divided by ``sqrt(s)^min(m, 1)`` is a cubic spline in ``sqrt(s)``.
+    """
+    from scipy.interpolate import CubicSpline
+
+    xm, xn, nfp = np.asarray(booz.xm_b, int), np.asarray(booz.xn_b, float), int(booz.nfp)
+    s, G, I, iota = (np.asarray(x, float) for x in (booz.s_b, booz.Boozer_G, booz.Boozer_I, booz.iota))
+    rad, zero = np.sqrt(s), np.zeros((xm.size, s.size))
+    harm = {n + p: zero if np.ndim(getattr(booz, n + p, None)) != 2 else np.asarray(getattr(booz, n + p), float)
+            for n in ("b", "r", "z", "nu") for p in ("mnc_b", "mns_b")}
+    p = np.minimum(xm, 1)[:, None]  # dividing by sqrt(s)^m amplifies high-m noise; m <= 1 is enough
+    dharm = {n: (p * x / rad + rad**p * CubicSpline(rad, (x / rad**p).T)(rad, 1).T) / (2 * rad)
+             for n, x in harm.items()}
+    nt, nz = 2 * (2 * xm.max() + 1), 2 * (2 * int(abs(xn).max()) // nfp + 1)
+    angle = (xm[:, None, None] * np.linspace(0, 2 * np.pi, nt, endpoint=False)[:, None]
+             - xn[:, None, None] * np.linspace(0, 2 * np.pi / nfp, nz, endpoint=False)).reshape(xm.size, -1)
+    cos, sin = np.cos(angle), np.sin(angle)
+
+    def total(name, i, h=harm):  # the series, d/dtheta and d/dzeta
+        c, s_ = h[name + "mnc_b"][:, i], h[name + "mns_b"][:, i]
+        return c @ cos + s_ @ sin, (s_ * xm) @ cos - (c * xm) @ sin, (c * xn) @ sin - (s_ * xn) @ cos
+
+    kc, ks = zero.copy(), zero.copy()
+    for i in range(s.size):
+        (R, Rt, Rz), (_, Zt, Zz), (_, nut, nuz) = (total(n, i) for n in ("r", "z", "nu"))
+        Rs, Zs, nus = (total(n, i, dharm)[0] for n in ("r", "z", "nu"))
+        g_theta = Rs * Rt + R**2 * nus * nut + Zs * Zt
+        g_zeta = Rs * Rz - R**2 * nus * (1 - nuz) + Zs * Zz
+        K = (g_zeta + iota[i] * g_theta) * total("b", i)[0] ** 2 / (G[i] + iota[i] * I[i])
+        kc[:, i], ks[:, i] = cos @ K, sin @ K
+    weight = np.where((xm == 0) & (xn == 0), 0.5, 1.0)[:, None] * 2 / (nt * nz)
+    return kc * weight / psi0 * bool(getattr(booz, "asym", False)), ks * weight / psi0
+
+
+AXIS_PIECES = 2  # cubic pieces on [0, r1]
+# Cubics on [0, 1/2] and [1/2, 1], highest power first, from the axis value and slope and the value, slope and
+# half curvature at 1; rows: axis conditions, C2 joint at 1/2, conditions at 1.
+_AXIS_PIECE_MAP = np.linalg.solve(np.array(
+    [[0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0],
+     [1 / 8, 1 / 4, 1 / 2, 1, 0, 0, 0, -1], [3 / 4, 1, 1, 0, 0, 0, -1, 0], [3 / 2, 1, 0, 0, 0, -1, 0, 0],
+     [0, 0, 0, 0, 1 / 8, 1 / 4, 1 / 2, 1], [0, 0, 0, 0, 3 / 4, 1, 1, 0], [0, 0, 0, 0, 3 / 2, 1, 0, 0]]),
+    np.eye(8)[:, [0, 1, 5, 6, 7]])
+
+
+def _axis_pieces(knots, coef, xm):
+    """Prepend to a radial spline two cubic pieces on ``[0, r1]`` that start at the axis value and slope of
+    x^m (C0 + C1 x^2 + C2 x^4), x = r / r1, and join the spline at r1 in value, slope and curvature.
+
+    ``coef`` is ``(4, pieces, modes)``, highest power first, of each harmonic divided by r for m > 0; the C_k match
+    it at r1 in value, r1 d/dr and r1^2 d^2/dr^2. At the axis m = 0 has no slope and m >= 2 no value.
+    """
+    r1, (a, da, d2a) = knots[0], (coef[3, 0], coef[2, 0], 2 * coef[1, 0])
+    has_m = xm > 0
+    target = jnp.stack([jnp.where(has_m, r1 * a, a), r1 * jnp.where(has_m, a + r1 * da, da),
+                        r1**2 * jnp.where(has_m, 2 * da + r1 * d2a, d2a)], -1)
+    e = xm[:, None] + 2 * np.arange(3)  # exponents of x; rows: value, first, second derivative at x = 1
+    c0 = jnp.linalg.solve(np.stack([np.ones_like(e), e, e * (e - 1)], 1).astype(float), target[..., None])[:, 0, 0]
+    # In units of r1: B_0 or B_1 / r on the axis, slope of B_2 / r there, and the spline's value, slope, curvature / 2.
+    ends = jnp.stack([jnp.where(xm == 0, c0, jnp.where(xm == 1, c0 / r1, 0.0)), jnp.where(xm == 2, c0 / r1, 0.0),
+                      a, r1 * da, r1**2 * d2a / 2])
+    pieces = (_AXIS_PIECE_MAP @ ends).reshape(2, 4, -1) / r1**np.arange(3, -1, -1)[:, None]
+    return jnp.concatenate([r1 * jnp.array([0.0, 0.5]), knots]), jnp.concatenate([pieces.swapaxes(0, 1), coef], 1)
 
 
 DEGREE = 5  # angular B-spline degree: cubic (C2) breaks Dopri8's order at the cell edges
@@ -182,9 +281,10 @@ def _angle_table(b_coef, sine_coef, xm, xn, nfp, nt, nz):
     phase = (xm[:, None, None] * np.linspace(0, 2 * np.pi, nt, endpoint=False)[:, None]
              - xn[:, None, None] * np.linspace(0, 2 * np.pi / nfp, nz, endpoint=False))
     basis = np.cos(phase)
-    coef = b_coef
+    coef = np.moveaxis(b_coef, 0, -1)
     if sine_coef is not None:
-        basis, coef = np.concatenate([basis, np.sin(phase)]), np.concatenate([b_coef, sine_coef], axis=1)
+        basis = np.concatenate([basis, np.sin(phase)])
+        coef = np.concatenate([coef, np.moveaxis(sine_coef, 0, -1)], axis=1)
     m0 = np.concatenate([xm == 0] * (len(basis) // len(xm)))
     table = np.stack([np.moveaxis(np.moveaxis(coef[:, sel], 1, 2) @ basis[sel].reshape(sel.sum(), nt * nz), 1, 2)
                       .reshape(len(coef), nt, nz, 4) for sel in (m0, ~m0)], -2)
@@ -240,10 +340,12 @@ def _table_derivatives(knots, table, nfp, r, theta, zeta):
 def _chart(y):
     u, w = y[0], y[1]
     s = u * u + w * w
-    r = jnp.sqrt(s)
-    safe = jnp.where(r > 0, r, 1.0)
-    cos_t, sin_t = jnp.where(r > 0, u / safe, 1.0), jnp.where(r > 0, w / safe, 0.0)
-    return s, r, jnp.arctan2(w, u), cos_t, sin_t, safe
+    # sqrt and arctan2 have no derivative at the origin: their forward-mode tangents there were NaN.
+    off = s > 0
+    safe = jnp.sqrt(jnp.where(off, s, 1.0))
+    r = jnp.where(off, safe, 0.0)
+    cos_t, sin_t = jnp.where(off, u / safe, 1.0), jnp.where(off, w / safe, 0.0)
+    return s, r, jnp.arctan2(jnp.where(off, w, 0.0), jnp.where(off, u, 1.0)), cos_t, sin_t, safe
 
 
 def guiding_center_rhs(field, y, mu, mass, charge, *, t=0., perturbation=None):
@@ -269,11 +371,19 @@ def guiding_center_rhs(field, y, mu, mass, charge, *, t=0., perturbation=None):
         # coefficient. Keep the same C, F and D_iota equations.
         C += charge*alpha*dG_ds/psi0
         F += charge*alpha*dI_ds/psi0
+    k_field = getattr(field, "K", None)  # duck-typed fields have no K
+    if k_field is not None:  # K, dK/dtheta, dK/dzeta; dK/dpsi cancels (White & Zakharov 2003, SIMSOPT)
+        K, _, dK_dtheta_r, dK_dzeta = k_field.modB_derivatives(r, theta, zeta)
+        C, F = C - mass * vpar * dK_dzeta / B, F - mass * vpar * r * dK_dtheta_r / B
+    theta_num = G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B
+    zeta_num = F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1
+    if k_field is not None:
+        theta_num, zeta_num = theta_num - r * K * fak1 * dB_dzeta, zeta_num + K * fak1 * r * dB_dtheta_r
     D_iota = F * G - C * I
     # ds/dt / (2 r), r dtheta/dt and dzeta/dt, all regular on the axis.
     sdot_2r = (I_r * dB_dzeta - G * dB_dtheta_r) * fak1 / (2 * D_iota * psi0)
-    r_thetadot = (G * dB_dr / (2 * psi0) * fak1 - r * C * vpar * B) / D_iota
-    zetadot = (F * vpar * B - dB_dr * I_r / (2 * psi0) * fak1) / D_iota
+    r_thetadot = theta_num / D_iota
+    zetadot = zeta_num / D_iota
     vpardot = (C * r * dB_dtheta_r - F * dB_dzeta) * mu * B / D_iota
     if perturbation is not None:
         # Components (d/dr, (d/dtheta)/r, d/dzeta), regular on the axis.
@@ -333,10 +443,11 @@ class BoozerTrace:
 
     ``states`` is ``(particles, n_save, 5)``: ``s, theta, zeta, v_par`` and the
     speed ``v``. Every saved state lies inside the plasma: after a loss it is
-    held at the last interior state, after thermalisation at that point.
-    ``loss_times`` is ``-1`` for particles that were not lost;
+    held at the last interior state, and after thermalisation at that point.
+    ``loss_times`` is the time at which ``s`` reaches 1, linear in ``s`` over
+    the crossing step, and ``-1`` for particles that were not lost;
     ``thermalized_times`` and ``failed_times`` likewise. A failed orbit
-    is frozen at its last finite state and is not counted as confined.
+    is frozen at its last finite state and is neither lost nor confined.
     ``axis_stop_times`` likewise uses -1 for no inner-boundary encounter;
     these stops are distinct from LCFS exits and numerical failures.
 
@@ -372,51 +483,46 @@ class BoozerTrace:
         return (np.zeros_like(self.loss_times, dtype=bool) if self.axis_stop_times is None
                 else self.axis_stop_times >= 0)
 
+    def energy_loss_fraction(self):
+        """Share of the birth energy carried out by the lost particles, at their last interior state;
+        with collisions the rest of the lost particles' energy and that of the others stays in the plasma."""
+        return float(np.sum(np.where(self.lost, (self.states[:, -1, 4] / self.states[:, 0, 4]) ** 2, 0.0))
+                     / self.loss_times.size)
+
     def loss_fractions(self, *, include_axis=False):
-        """LCFS losses; optionally include singular-mode axis stops (paper convention)."""
-        if (self.failed.any() or (self.energy_error is not None and not np.isfinite(self.energy_error).all())
-                or (self.kinetic_energy_change is not None and not np.isfinite(self.kinetic_energy_change).all())
-                or not np.isfinite(self.states).all()):
-            raise RuntimeError("Loss fraction is undefined when particle trajectories fail; inspect failed_times")
-        lt = self.loss_times[self.lost]
+        """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined.
+
+        With ``include_axis`` the singular-mode axis stops count as losses (the paper convention)."""
+        if self.failed_times is None and not (np.isfinite(self.energy_error).all() and np.isfinite(self.states).all()):
+            raise RuntimeError("Loss fraction is undefined when trajectories fail and failed_times is missing")
+        failed = np.sort(self.failed_times[self.failed]) if self.failed_times is not None else np.zeros(0)
+        times = self.loss_times[self.lost]
         if include_axis and self.axis_stop_times is not None:
-            lt = np.concatenate([lt, self.axis_stop_times[self.axis_stopped & ~self.lost]])
-        return np.searchsorted(np.sort(lt), self.times, side="right") / self.loss_times.size
+            times = np.concatenate([times, self.axis_stop_times[self.axis_stopped & ~self.lost]])
+        lost = np.searchsorted(np.sort(times), self.times, side="right")
+        with np.errstate(invalid="ignore"):  # NaN once no orbit is resolved
+            return lost / (self.loss_times.size - np.searchsorted(failed, self.times, side="right"))
 
 
 def _rk_step(rhs, y, dt, method, t=None):
-    evaluate = lambda state, c: rhs(state) if t is None else rhs(t+c*dt, state)
-    if method == "rk4":
-        k1 = evaluate(y, 0.)
-        k2 = evaluate(y + 0.5 * dt * k1, 0.5)
-        k3 = evaluate(y + 0.5 * dt * k2, 0.5)
-        k4 = evaluate(y + dt * k3, 1.)
-        return y + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-    from diffrax import Dopri5, Dopri8
-
-    tableau = {"dopri5": Dopri5, "dopri8": Dopri8}[method].tableau
-    stages = [evaluate(y, 0.)]
-    for c, weights in zip(tableau.c, tableau.a_lower[:np.flatnonzero(tableau.b_sol)[-1]]):
-        stages.append(evaluate(y + dt * sum(a * k for a, k in zip(weights, stages) if a), c))
-    return y + dt * sum(b * k for b, k in zip(tableau.b_sol, stages) if b)
+    """One explicit step; ``rhs(y)``, or ``rhs(t, y)`` from the physical time ``t`` if it is given."""
+    return erk_step(rhs if t is not None else (lambda _, y: rhs(y)), 0.0 if t is None else t, y, dt, _PAIRS[method])[0]
 
 
 # attempted adaptive steps allowed per saved interval before a particle is failed
 MAX_ATTEMPTS = 1_000_000
+# Largest nu h of an adaptive collisional step: the Euler-Maruyama kick has a weak error of order nu h.
+MAX_COLLISIONAL_STEP = 0.02
+_PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
 
-def _embedded_step(rhs, y, dt, scale, method, t=None):
-    """Dormand-Prince solution and its error norm (<= 1 accepts) against ``scale``."""
-    from diffrax import Dopri5, Dopri8
-
-    tableau = (Dopri8 if method == "adaptive8" else Dopri5).tableau
-    evaluate = lambda state, c: rhs(state) if t is None else rhs(t+c*dt, state)
-    stages = [evaluate(y, 0.)]
-    for c, weights in zip(tableau.c, tableau.a_lower):
-        stages.append(evaluate(y + dt * sum(a * k for a, k in zip(weights, stages) if a), c))
-    y1 = y + dt * sum(b * k for b, k in zip(tableau.b_sol, stages) if b)
-    error = dt * sum(e * k for e, k in zip(tableau.b_error, stages) if e)
-    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2))
+def _embedded_step(rhs, y, dt, scale, method, k1=None, t=None):
+    """Dormand-Prince solution, its error norm (<= 1 accepts) against ``scale`` and ``rhs(y1)``, which is the first
+    stage of the next step (the pair is FSAL); ``k1`` is ``rhs(y)`` if known. ``rhs(t, y)`` takes the physical time
+    ``t`` of the step start if it is given."""
+    f = rhs if t is not None else (lambda _, y: rhs(y))
+    y1, error, k_last = erk_step(f, 0.0 if t is None else t, y, dt, _PAIRS[method], k1)
+    return y1, jnp.sqrt(jnp.mean((error / scale) ** 2)), k_last
 
 
 def _axis_intersection(y0, y1, s_stop):
@@ -465,28 +571,31 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             axis &= alive
             y1 = jnp.where(axis, y+fraction*(y1-y), y1)
             stopped_at = t+jnp.where(axis, fraction*h, h)
-            s1, r1, th1, *_ = _chart(y1)
+            s0, (s1, r1, th1, *_) = _chart(y)[0], _chart(y1)
             B1 = field.modB_derivatives(r1, th1, y1[2])[0]
             e_orbit = 0.5 * y1[3] ** 2 + mu * B1
             step_err = jnp.abs(e_orbit / e0 - 1)
             exterior = jnp.array([s1, th1, y1[2], y1[3], jnp.sqrt(2 * e_orbit)])
             thermal = jnp.asarray(False)
             if species is not None:
-                def kick(_):
-                    v = jnp.sqrt(2 * e_orbit)
-                    point = jnp.array([s1, th1, y1[2]])
-                    v, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, h,
-                                            jax.random.normal(jax.random.fold_in(key, k), (2,)))
-                    new_mu = v * v * (1 - lam * lam) / (2 * B1)
-                    t_bulk = species.get_temperature(0, point) * JOULE_PER_EV
-                    return y1.at[3].set(lam*v), new_mu, .5*v*v, .5*mass*v*v < thermal_cutoff*t_bulk
-
-                if axis_stop_s is None:
-                    y1, mu1, e0_new, thermal = kick(None)
-                else:
-                    # Freeze singular-mode axis stops before another collision kick.
-                    y1, mu1, e0_new, thermal = jax.lax.cond(alive & ~axis, kick,
-                        lambda _: (y1, mu, e0, jnp.asarray(False)), None)
+                v = jnp.sqrt(2 * e_orbit)
+                point = jnp.array([s1, th1, y1[2]])
+                # The noise is a Brownian path on the clock t_j = j dt, increment j from fold_in(key, j). A step
+                # that crosses ticks j0 .. j1 - 1 gets one kick of length (j1 - j0) dt with their summed noise, so
+                # the noise does not depend on the orbit steps.
+                j0, j1 = (jnp.floor(x / dt * (1 + 1e-12)).astype(jnp.int32) for x in (t, t + h))
+                ticks = jnp.maximum(j1 - j0, 1)
+                noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (2,)),
+                                          jnp.zeros(2))
+                kick = (j1 > j0) & ~axis  # an axis stop is frozen before another collision kick
+                v_kick, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, ticks * dt,
+                                             noise / jnp.sqrt(ticks))
+                y1 = jnp.where(kick, y1.at[3].set(lam * v_kick), y1)
+                mu1 = jnp.where(kick, v_kick * v_kick * (1 - lam * lam) / (2 * B1), mu)
+                v = jnp.where(kick, v_kick, v)
+                t_bulk = species.get_temperature(0, point) * JOULE_PER_EV
+                thermal = (0.5 * mass * v * v < thermal_cutoff * t_bulk) & ~axis
+                e0_new = jnp.where(kick, 0.5 * v * v, e0)
             else:
                 mu1, e0_new = mu, e0
             finite = (jnp.isfinite(y1).all() & jnp.isfinite(mu1) &
@@ -502,7 +611,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             terminal = jnp.where(lost, exterior, terminal)
             terminal_err = jnp.where(lost, step_err, terminal_err)
             therm = alive & ~lost & finite & thermal
-            t_loss = jnp.where(lost, t + h, t_loss)
+            t_loss = jnp.where(lost, t + h * (1 - s0) / (s1 - s0), t_loss)  # s = 1, linear in s
             t_therm = jnp.where(therm, t + h, t_therm)
             keep = alive & ~therm & finite
             y = jnp.where(keep & ~lost, y1, y)
@@ -519,6 +628,9 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             return lambda state: guiding_center_rhs(field, state, mu, mass, charge)
 
         def fixed(carry):
+            # collisional fixed steps start on a tick: snap the summed time so its roundoff never shifts the tick index
+            if species is not None:
+                carry = carry[:2] + (jnp.round(carry[2] / dt) * dt,) + carry[3:]
             return finish(carry, _rk_step(rhs_of(carry), carry[0], dt, method,
                                           t=carry[2] if perturbation is not None else None), dt)
 
@@ -527,28 +639,47 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
         def adaptive(carry, t_end):
             """Error-controlled Dormand-Prince steps that land exactly on ``t_end``."""
             def attempt(state):
-                carry, attempts = state
+                carry, attempts, k1 = state
                 y, t, h = carry[0], carry[2], carry[9]
                 h_try = jnp.minimum(h, t_end - t)
+                if species is not None:  # a step that crosses ticks of the collision clock ends on the last one
+                    s0, _, th0, *_ = _chart(y)
+                    nu = jnp.max(jnp.abs(jnp.array(_collision_rates(species, mass, charge, jnp.sqrt(2 * carry[8]),
+                                                                    jnp.array([s0, th0, y[2]])))[:3]))
+                    h_try = jnp.minimum(h_try, jnp.maximum(MAX_COLLISIONAL_STEP / nu, dt))
+                    tick = jnp.floor((t + h_try) / dt * (1 + 1e-12))
+                    h_try = jnp.where(tick > jnp.floor(t / dt * (1 + 1e-12)), tick * dt - t, h_try)
                 scale = tolerance * jnp.array([1.0, 1.0, 1.0, jnp.sqrt(2 * carry[8])])
-                y1, norm = _embedded_step(rhs_of(carry), y, h_try, scale, method,
-                                          t=t if perturbation is not None else None)
+                y1, norm, k_last = _embedded_step(rhs_of(carry), y, h_try, scale, method, k1,
+                                                  t=t if perturbation is not None else None)
                 ok = jnp.isfinite(norm) & (norm <= 1.0)
                 safe = jnp.where(jnp.isfinite(norm) & (norm > 0), norm, jnp.where(ok, 0.0, 1e10))
                 grow = jnp.clip(0.9 * safe ** (-1 / order), 0.1, 5.0)
                 stepped = finish(carry, y1, h_try)
                 carry = jax.tree.map(lambda a, b: jnp.where(ok, a, b), stepped, carry)
                 h_next = h_try * grow
-                return carry[:9] + (h_next,) + carry[10:], attempts + 1
+                if species is not None:  # a step cut back to a tick does not shrink the next one
+                    h_next = jnp.where(ok & (h_try < h), jnp.maximum(h_next, h), h_next)
+                # A rejected step keeps y and mu, so rhs(y) stays valid; so does the last stage of an accepted one,
+                # unless a collision kick changed y.
+                k1 = jnp.where(ok, k_last, k1) if species is None else None
+                return carry[:9] + (h_next,) + carry[10:], attempts + 1, k1
 
             def busy(state):
-                carry, attempts = state
+                carry, attempts, _ = state
                 # A step shrunk below 1e-12 of the interval cannot advance the orbit (a singular or non-finite
                 # field rejects every step): stop and report it as failed instead of retrying MAX_ATTEMPTS times.
                 return (carry[3] & (carry[2] < t_end * (1 - 1e-12)) & (attempts < MAX_ATTEMPTS)
                         & (carry[9] > 1e-12 * t_end))
 
-            carry, attempts = jax.lax.while_loop(busy, attempt, (carry, 0))
+            # With collisions the first stage is recomputed by every step, as k1 = None says.
+            if species is not None:
+                k1 = None
+            elif perturbation is not None:
+                k1 = rhs_of(carry)(carry[2], carry[0])
+            else:
+                k1 = rhs_of(carry)(carry[0])
+            carry, attempts, _ = jax.lax.while_loop(busy, attempt, (carry, 0, k1))
             # a particle still short of t_end has run out of attempts: report it as failed
             stuck = carry[3] & (carry[2] < t_end * (1 - 1e-12))
             return carry[:3] + (carry[3] & ~stuck, carry[4], carry[5],
@@ -575,7 +706,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
 
 def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, timestep=None,
                  n_save=100, species=None, seed=0, thermal_cutoff=1.5, devices=None,
-                 progress=True, compact=True, method="dopri8", tolerance=1e-8, perturbation=None):
+                 progress=True, compact=True, method="dopri8", tolerance=1e-8, marker_ids=None, perturbation=None):
     """Trace guiding centres from Boozer ``(s, theta, zeta)`` with pitch ``v_par/v``.
 
     The default ``timestep`` is ``R0 / (2 nfp speed)``, with ``R0 = |G| / |B|`` on the
@@ -583,7 +714,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     keeps the Dopri8 energy error of 3.5 MeV alphas below about 1e-3 in QA, ARIES-CS
     and W7-X fields of reactor size. The step is shortened so that a whole number of steps fits between the
     ``n_save`` saved times (``t = 0`` included).  Particles are sharded over
-    ``devices`` (default: every local device).
+    ``devices`` (default: ``jax.local_devices()``, the devices of this process).
 
     ``progress`` (default ``True``, a terminal bar; off with ``False`` or
     ``ESSOS_PROGRESS=0``) may be a callable ``progress(done, total)`` in saved
@@ -594,9 +725,8 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     stopped particles are dropped and the survivors rebalanced over the devices
     whenever that shrinks the batch (sizes rounded up to 3 significant bits). ``compact=False`` skips the host
     synchronizations and extra compiled batch sizes.
-    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and
-    ``"rk4"``; ``"dopri8"`` matches RK4 in cost and energy error at 3x its
-    step and is far more accurate at smaller steps. Refine timestep and modes to check loss labels and bounce phase.
+    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and ``"rk4"``.
+    Refine timestep and modes to check loss labels and bounce phase.
     ``"adaptive"`` (Dopri5) and ``"adaptive8"`` (Dopri8) control each particle's step so the embedded error
     stays below ``tolerance`` (in ``sqrt(s)`` and ``zeta`` units and relative to the
     speed for ``v_par``); ``timestep`` is then only the first trial step.
@@ -608,12 +738,20 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     is None: physical wave work is reported as ``kinetic_energy_change``.
     Check a wave-frame invariant in exact-QS single-mode benchmarks instead.
     Modes plus collisions use a fixed RK orbit step followed by the existing
-    Boozer Euler-Maruyama speed/pitch kick. This is velocity-space collision
-    splitting, without GC spatial diffusion, using the main-branch collision
-    coefficients and operator.
+    Boozer Euler-Maruyama speed/pitch kick on the collision clock below. This is
+    velocity-space collision splitting, without GC spatial diffusion.
     A singular analytical mode can supply an inner boundary. Axis encounters
     stop there and populate ``axis_stop_times``; ``lost`` retains LCFS exits.
     ``loss_fractions(include_axis=True)`` additionally counts axis stops.
+    With ``species``, the collision noise is a Brownian path on a fixed clock ``t_j = j dt`` whose increment
+    ``j`` is drawn from ``fold_in(fold_in(PRNGKey(seed), marker_id), j)``. The clock is
+    ``dt = tmax / ((n_save - 1) n_sub)``, the fixed step, not the ``timestep`` passed in: two runs share their
+    noise only when ``tmax``, ``n_save`` and ``timestep`` are all the same. A marker's trace then does not depend
+    on the other markers in the run or their order. An adaptive step that crosses ticks is cut back to the last
+    tick it crosses and ends with one kick for those ticks, driven by the sum of their increments; a step shorter
+    than a tick takes no kick. Adaptive steps are also held to ``nu h <= MAX_COLLISIONAL_STEP`` (0.02), with ``nu`` the largest collision
+    rate at the step start, and never below one tick.
+    ``marker_ids`` (default ``0 .. n-1``) are distinct integers in ``[0, 2**32)``.
     """
     if perturbation is not None:
         from essos.perturbations import BoozerPerturbation
@@ -665,9 +803,13 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("Boozer birth |B| must be positive and finite")
     y0 = jnp.stack([r * jnp.cos(theta), r * jnp.sin(theta), zeta, pitch * speed], axis=1)
     mu0 = speed**2 * (1 - pitch**2) / (2 * B0)
-    keys = jax.random.split(jax.random.PRNGKey(int(seed)), n)
+    marker_ids = np.arange(n) if marker_ids is None else np.asarray(marker_ids)
+    if (marker_ids.shape != (n,) or not np.issubdtype(marker_ids.dtype, np.integer) or np.any(marker_ids < 0)
+            or np.any(marker_ids >= 2**32) or np.unique(marker_ids).size != n):
+        raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
+    keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
 
-    devices = jax.devices() if devices is None else devices
+    devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
     pad = (-n) % ndev
     args = [jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) for a in (y0, mu0, keys)]

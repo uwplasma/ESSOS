@@ -1,0 +1,23 @@
+# Coil optimization 3 of 4, as examples/coil_optimization/optimize_coils_3_forces.py: example 2 plus the arclength
+# variation and the force per unit length, with the self force of a 0.5 m circular conductor, at the currents that
+# give the equilibrium's on-axis |B|.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
+
+[optimize]
+coils_per_half_period = 4
+order = 5
+segments = 100
+max_length_m = 47.0
+length_weight = 10.0
+max_curvature_per_m = 0.5
+min_coil_distance_m = 1.0
+min_surface_distance_m = 3.0
+coil_distance_weight = 100.0
+surface_distance_weight = 1000.0
+arclength_weight = 0.01
+max_force_per_m = 1.2e8
+conductor_radius_m = 0.5
+force_weight = 10.0
+max_evaluations = 300

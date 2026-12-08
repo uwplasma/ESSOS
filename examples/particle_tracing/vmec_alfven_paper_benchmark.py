@@ -27,7 +27,7 @@ def load_fields(wout, *, mode_tolerance=1e-7, boozer_mode_tolerance=1e-6, repres
     import numpy as np
     from netCDF4 import Dataset
     from booz_xform_jax import Booz_xform
-    from essos.boozer import BoozerField, psi0_from_vmec
+    from essos.boozer import BoozerField
     from essos.fields import Vmec, VMEC_WOUT_ARRAYS
     from essos.gc_perturbations import VmecBoozerMap
 
@@ -55,7 +55,7 @@ def load_fields(wout, *, mode_tolerance=1e-7, boozer_mode_tolerance=1e-6, repres
     background = BoozerField.from_booz(booz.s_b, np.asarray(booz.bmnc_b)*bscale, m, n,
                  booz.iota, np.asarray(booz.Boozer_G)*bscale*lscale,
                  np.asarray(booz.Boozer_I)*bscale*lscale,
-                 psi0_from_vmec(phi)*bscale*lscale**2, nfp,
+                 dpsi_ds=phi/(2*np.pi)*bscale*lscale**2, nfp=nfp,
                  mode_tolerance=boozer_mode_tolerance, angle_grid=None)
     if representation != "raw":
         raise ValueError(f"Unknown equilibrium representation: {representation}")

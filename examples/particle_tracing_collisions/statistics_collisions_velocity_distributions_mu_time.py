@@ -1,3 +1,4 @@
+"""Trace collisional 3.5 MeV guiding-center alphas from s = 0.25 of a VMEC equilibrium; plot velocity statistics."""
 import os
 from time import time
 import jax.numpy as jnp

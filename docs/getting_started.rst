@@ -1,35 +1,33 @@
 Getting started
-=====
+===============
 
 .. _installation:
 
 Installation
 ------------
 
-To use ESSOS, there is no need to install it.
-You can simply clone the repository and install it using the following command:
+Clone the repository, which also holds the examples and their input files, and install it:
 
 .. code-block:: console
 
     $ git clone https://github.com/uwplasma/ESSOS.git
     $ cd ESSOS
     $ pip install .
+    $ python -m essos.doctor
 
 Run an example
 --------------
 
-To run the one of the examples, use the following command:
-
 .. code-block:: console
 
-    python examples/trace_fieldlines_coils.py
-
-More examples are in the `examples` folder.
+    $ cd examples/input_files
+    $ essos trace_alphas_vmec.toml
+    $ python ../fieldline_tracing/trace_fieldlines_coils.py
 
 CPU, GPU and multi-device defaults
 ----------------------------------
 
-ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``~/.cache/essos/xla``.
+ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, splits the points of ``B_on_surface`` (and so of every normal-field loss) over the devices in memory-bounded chunks, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``~/.cache/essos/xla``.
 
 .. list-table::
    :header-rows: 1
@@ -42,16 +40,56 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - Sharing a node, or some devices are busy
    * - ``ESSOS_CPU_DEVICES``
      - one per usable core (affinity, ``SLURM_CPUS_PER_TASK``)
-     - Sharing a node; ``1`` gives a single device
+     - Sharing a node; ``1`` gives a single device. Use ``1`` on CPU for a coil loss that adds separation,
+       coil-surface distance, linking-number or force penalties to BdotN. The surface points are sharded,
+       so every device repeats those penalties.
    * - ``JAX_PLATFORMS=cpu``
      - GPU when a CUDA ``jaxlib`` is installed
-     - The GPU is busy, or a small trace runs faster on CPU
+     - Select the CPU backend
    * - ``XLA_PYTHON_CLIENT_PREALLOCATE=false``
      - JAX preallocates most GPU memory
      - Several processes share one GPU
+   * - ``ESSOS_SURFACE_CHUNK`` or ``B_on_surface(..., chunk_size=)``
+     - points per chunk from the free device memory (at most 1 GiB, 200 bytes per point and coil node)
+     - A smaller chunk to fit a large surface; ``0`` for all points at once
    * - ``ESSOS_XLA_CACHE``
      - ``~/.cache/essos/xla``
-     - The filesystem is slow or small; empty disables it
+     - Set a cache directory or disable caching with an empty value
+
+Several nodes
+-------------
+
+Start the script, or ``essos case.toml``, under ``srun`` or ``mpirun`` as it is; ``python -m essos.doctor`` started the
+same way shows what each task took:
+
+.. code-block:: bash
+
+   srun -N 4 --gpus-per-node=4 python trace.py                                      # one task per node, its 4 GPUs
+   srun -N 4 --ntasks-per-node=4 --gpus-per-node=4 --gpu-bind=none python trace.py  # one task per GPU
+   srun -N 2 --ntasks-per-node=4 --cpu-bind=cores python trace.py                   # CPU: 4 tasks per node
+   mpirun --bind-to none -n 4 python trace.py
+
+* Every task is its own JAX process. It uses every GPU it sees, or one CPU device per core it may use. Tasks that
+  see the whole node take an equal share of its GPUs and an equal block of its cores. A task bound by the launcher
+  keeps its cores. Pass ``--bind-to none`` to override Open MPI's default of one core per rank.
+* When every task makes the same ``Tracing`` call (equal hashes of its inputs), each traces an equal slice of the
+  particles and every task receives all trajectories, in particle order, as from one process. The slices go through
+  files in ``ESSOS_TASK_DIR`` (default: the temporary directory of a one-node launch, else ``$SCRATCH``, else the
+  current directory, which the nodes must share).
+* Every task announces itself with a heartbeat file when ``essos`` is imported. A task that reaches a ``Tracing`` call
+  waits for its peers only while they run ESSOS: a peer with no heartbeat 5 s after start (say, only task 0 runs
+  Python), one that has exited or stopped beating for 12 s, or one that made a different call ends the wait. A peer
+  that beats but makes no call is waited for at most ``ESSOS_TASK_TIMEOUT`` seconds (default 20). Tasks whose calls
+  differ (a scan) or that lose a peer run their calls whole from then on, as without a launcher. ``ESSOS_TASKS=1``
+  turns the sharing off.
+* Everything else (gradients, coil losses, ``B_on_surface``) runs in full in every task. Write files once:
+  ``if essos.tasks.rank() == 0:``.
+
+``python -m essos.doctor`` prints the CPU, memory, package versions, JAX devices, the relevant environment
+variables and the compile cache, then what ESSOS will use on this machine and a self-test on every device (the
+on-axis field of a circular loop and its gradient against the closed form, and three field lines). It exits with
+status 1 only when the self-test fails, and prints no user, host or home-directory names, so its output can be
+pasted into a bug report as is.
 
 Optimization geometry
 ---------------------
@@ -82,9 +120,5 @@ coil-clearance penalties; ``block_size`` bounds their temporary memory.
 Tracing many VMEC orbits
 ------------------------
 
-``Tracing`` converts each saved VMEC state to Cartesian one point at a time, so the memory of a trace grows slowly with
-``times_to_trace``. Peak memory for 500 guiding centres on one CPU device, with the old vectorized conversion for
-comparison:
-
-.. image:: _static/vmec_tracing_memory.png
-   :alt: Peak resident memory against saved points per orbit, before and after.
+``Tracing`` converts saved VMEC states to Cartesian coordinates one point at a time. The ``times_to_trace`` setting
+controls how many states it saves per orbit.

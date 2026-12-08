@@ -14,7 +14,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from essos.boozer import _evaluate, _spline
+from solvax import piecewise_cubic_evaluate
+from essos.boozer import _spline
 from essos.perturbations import AnalyticalAlfvenMode, BoozerPerturbation
 
 
@@ -116,12 +117,12 @@ class VmecBoozerMap(eqx.Module):
         r = jnp.sqrt(s)
 
         def series(coef, m, n):
-            values, _ = _evaluate(self.r_knots, coef, r)
+            values, _ = piecewise_cubic_evaluate(self.r_knots, coef, r, derivative=(0, 1))
             return jnp.sum(values*r**jnp.minimum(m, 2+m % 2)*jnp.sin(m*theta-n*phi))
 
         lam = series(self.lambda_coef, self.xm, self.xn)
         w = series(self.w_coef, self.xm_nyq, self.xn_nyq)
-        (iota, G, I), _ = _evaluate(self.s_knots, self.profile_coef, s)
+        (iota, G, I), _ = piecewise_cubic_evaluate(self.s_knots, self.profile_coef, s, derivative=(0, 1))
         nu = (w-I*lam)/(G+iota*I)
         return jnp.array([s, theta+lam+iota*nu, phi+nu])
 

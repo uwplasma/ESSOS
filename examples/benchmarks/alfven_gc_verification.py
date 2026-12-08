@@ -53,9 +53,9 @@ def equilibrium(*, uniform=False):
     s = np.linspace(.005, .995, 32)
     if uniform:
         return BoozerField.from_booz(s, np.array([5.+0*s]), [0], [0],
-                                     0*s, 40.+0*s, 0*s, -40., 1, angle_grid=None)
+                                     0*s, 40.+0*s, 0*s, dpsi_ds=40., nfp=1, angle_grid=None)
     return BoozerField.from_booz(s, np.stack([5.+0*s, -np.sqrt(s)]), [0, 1], [0, 0],
-                                 .4+.1*s, 40.+.8*s, .8*s, -40., 1, angle_grid=None)
+                                 .4+.1*s, 40.+.8*s, .8*s, dpsi_ds=40., nfp=1, angle_grid=None)
 
 
 def spectrum(relative_phase):

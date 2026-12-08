@@ -18,7 +18,7 @@ SPEED = np.sqrt(2*3.5e6*ONE_EV/MASS)
 def equilibrium(helicity=0):
     s = np.linspace(.005, .995, 32)
     return BoozerField.from_booz(s, np.stack([5.+0*s, -np.sqrt(s)]), [0, 1], [0, helicity],
-                                 .4+.1*s, 40.+.1*s, .2*s, -40., max(1, abs(helicity)),
+                                 .4+.1*s, 40.+.1*s, .2*s, dpsi_ds=40., nfp=max(1, abs(helicity)),
                                  angle_grid=None)
 
 
@@ -87,7 +87,7 @@ def test_runge_kutta_uses_physical_stage_times(method):
     t, dt, y = .7, .2, jnp.array([1.])
     expected = y+((t+dt)**4-t**4)/4
     if method.startswith("adaptive"):
-        actual, _ = _embedded_step(rhs, y, dt, jnp.ones_like(y), method, t=t)
+        actual, *_ = _embedded_step(rhs, y, dt, jnp.ones_like(y), method, t=t)
     else:
         actual = _rk_step(rhs, y, dt, method, t=t)
     np.testing.assert_allclose(actual, expected, rtol=1e-14)
@@ -136,8 +136,9 @@ def test_unregularized_paper_harmonic_is_flagged_on_axis():
                         charge=CHARGE, tmax=1e-7, timestep=1e-8, n_save=2,
                         perturbation=wave, method="rk4", progress=False, devices=jax.devices()[:1])
     assert out.failed[0] and not out.lost[0]
-    with pytest.raises(RuntimeError, match="trajectories fail"):
-        out.loss_fractions()
+    # A failed orbit is neither lost nor confined: no orbit is resolved after it, so the fraction is undefined.
+    with np.errstate(invalid="ignore"):
+        assert np.isnan(out.loss_fractions()[-1])
 
 
 @pytest.mark.parametrize("kwargs", [dict(omega=0.), dict(m=1.5), dict(n=True), dict(radial_width=-1.)])

@@ -141,7 +141,7 @@ class AlfvenSpectrum(BoozerPerturbation):
 def poloidal_flux(field, s):
     """Integral_0^s iota(s') psi0 ds', using the equilibrium's exact splines."""
     knots = field.s_knots
-    c = field.profile_coef[:, 0, :]
+    c = jnp.moveaxis(field.profile_coef[:, :, 0], 0, -1)  # (nint, 4), cubic coefficient first
 
     def primitive(coef, h):
         return h*(coef[..., 3] + h*(coef[..., 2]/2 + h*(coef[..., 1]/3 + h*coef[..., 0]/4)))
