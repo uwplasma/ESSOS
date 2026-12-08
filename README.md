@@ -217,6 +217,15 @@ the Python examples.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
+- **Winding surfaces** (`essos.current_potential`): the REGCOIL problem,
+  minimizing `f_B + lambda f_K` for a single-valued current potential. On the QA
+  reactor-scale case it agrees with QUADCOIL to 1e-6 in `f_B` and 1e-8 in
+  `f_K`, and with REGCOIL to 6e-3 in `f_B` and 8e-5 in `f_K` at 32 x 32 points
+  per field period (7e-4 and 6e-6 at 48 x 48). The
+  [comparison](examples/comparisons_regcoil_quadcoil/current_potential.py) runs
+  all three codes, and
+  [`winding_surface_opt.py`](examples/winding_surface_opt.py) optimizes the
+  winding surface with a singular-value proxy of the dipole-to-plasma operator.
 - **MRX** (`MRXField`): trace field lines and guiding centers in a vacuum or
   relaxed spline field. JAX can differentiate evaluations with respect to the
   spline coefficients. Install [MRX](https://github.com/ToBlick/mrx) with

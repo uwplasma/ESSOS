@@ -4,6 +4,7 @@ plasma_nphi = 24
 winding_ntheta = 24
 winding_nphi = 24
 svd_weight = 1.0
+strength_weight = 1.0
 volume_weight = 0.02
 spectral_weight = 0.02
 distance_weight = 10.0
