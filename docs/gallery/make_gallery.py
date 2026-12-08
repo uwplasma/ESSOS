@@ -598,7 +598,7 @@ def cross_code():
     """Alpha losses of ESSOS, SIMPLE, FIRM3D and SIMSOPT on the same births, from a fresh run of the benchmark driver.
 
     Needs SIMPLE_X (path to simple.x) and FIRM3D_PYTHON (a Python with firm3d) in the environment, and SIMSOPT
-    importable here.
+    importable here. Each code uses GALLERY_CORES cores (default 4); the QA equilibrium only.
     """
     import json
     import re
@@ -608,10 +608,11 @@ def cross_code():
     (folder / "input_files").symlink_to(INPUTS)
     (folder / "run").mkdir()
     settings = {"SIMPLE_X": repr(os.environ["SIMPLE_X"]), "FIRM3D_PYTHON": repr(os.environ["FIRM3D_PYTHON"]),
-                "CORES": str(os.cpu_count() // 2), "CODES": '("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE")'}
+                "CORES": os.environ.get("GALLERY_CORES", "4"), "CODES": '("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE")'}
     text = driver.read_text()
     for key, value in settings.items():
         text = re.sub(rf"^{key} = .*$", f"{key} = {value}", text, count=1, flags=re.M)
+    text = text.replace("    equilibria = dict(EQUILIBRIA)", '    equilibria = {"QA": WOUT}')  # the QA case only
     (folder / "run" / "benchmark.py").write_text(text)
     t0 = time.perf_counter()
     subprocess.run([sys.executable, "benchmark.py"], cwd=folder / "run", check=True)
