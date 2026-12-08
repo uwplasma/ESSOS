@@ -15,14 +15,31 @@ $$
 \gamma_{ab} = \frac{e_a^2 e_b^2\ln\Lambda_{ab}}{4\pi\varepsilon_0^2 m_a^2},
 $$
 
-the deflection, parallel-diffusion and slowing-down rates are summed over the
-species (Helander and Sigmar 2002, ch. 3):
+the deflection and parallel-diffusion rates are summed over the species
+(Helander and Sigmar 2002, ch. 3):
 
 $$
 \nu_D = \sum_b \gamma_{ab} n_b\frac{\operatorname{erf}(x) - G(x)}{v^3}, \qquad
-\nu_\parallel = \sum_b 2\gamma_{ab} n_b\frac{G(x)}{v^3}, \qquad
-\nu_s = \sum_b \gamma_{ab} n_b\frac{m_a G(x)}{T_b v}.
+\nu_\parallel = \sum_b 2\gamma_{ab} n_b\frac{G(x)}{v^3}.
 $$
+
+The momentum-space diffusion coefficients are $D_\parallel = p^2\nu_\parallel/2$
+and $D_\perp = p^2\nu_D/2$ with $p = m_a v$. In the speed variable the
+parallel one is $D = v^2\nu_\parallel/2 = \sum_b\gamma_{ab}n_b G(x)/v$.
+
+**The friction coefficient $\nu_s$.** In the code `nu_s_ab` is
+
+$$
+\nu_s = \sum_b \gamma_{ab} n_b\frac{m_a G(x)}{T_b v} = \frac{m_a}{T_b}\,D,
+$$
+
+the Einstein relation between the friction and the speed diffusion $D$ of the
+same operator, with $T_b = m_b v_{tb}^2/2$. It is the friction coefficient that
+makes a Maxwellian of the test species at the temperature $T_b$ stationary
+when the drift also contains the divergence of the diffusion, as in the
+equations below. For $x \gg 1$, where $G \to 1/(2x^2)$, it tends to
+$\sum_b (m_a/m_b)\gamma_{ab}n_b/v^3$. It is defined by the Einstein relation,
+not taken from a tabulated slowing-down frequency.
 
 $\ln\Lambda_{ab}$ is that of the NRL Plasma Formulary (2019, p. 34) for each
 pair: electron-electron, electron-ion, and ion-ion with the fast-ion form when
@@ -47,6 +64,22 @@ $$
 
 with $\xi_{1,2}$ standard normal and $\lambda$ reflected back into $[-1, 1]$.
 
+**Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
+$\mathbf X$, the speed $v$ and the pitch $\xi = v_\parallel/v$ in the Stratonovich
+form, with the collisionless drifts of the guiding-centre model added to the
+position and pitch equations. With $D = v^2\nu_\parallel/2$ and a prime for
+$d/dv$,
+
+$$
+dv = \left(-\nu_s v + \frac{2D}{v} + \frac{D'}{2}\right)dt + \sqrt{2D}\circ dW_1, \qquad
+d\xi = \left(\dot\xi_{\rm gc} - \frac{\nu_D}{2}\xi\right)dt + \sqrt{(1 - \xi^2)\nu_D}\circ dW_2,
+$$
+
+where $\dot\xi_{\rm gc}$ is the collisionless pitch rate and the position has no
+noise. In Ito form the drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
+and $-\nu_D\xi$, the Boozer-tracer equations above. The code writes these in
+momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
+
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
 Their diffusion tensor is the velocity-space tensor of the same operator,
 factored with a rotation angle so that it stays finite at $\xi = 0$ and
@@ -68,7 +101,59 @@ with Diffrax's SPaRK solver. They need diffrax 0.7.1 or later, so Python 3.11
 or later.
 
 Each particle has its own noise key, so results do not depend on batching or on
-the number of devices. Collisions are off outside the last closed flux surface.
+the number of devices.
+
+## Where collisions act
+
+The background species are evaluated at the traced point: constants, or
+profiles in $s$ held at their end values beyond the radial grid. No code
+switches collisions off at a surface. In a VMEC field a guiding centre with a
+collision model stops at the exact crossing of the last closed flux surface
+unless an `exterior_field` is given. With one, the orbit continues outside as a
+collisionless guiding centre, without the species, and resumes its collisions
+if it returns inside. The Boozer tracer stops a particle at $s = 1$.
+
+## Cartesian Landau coefficients
+
+`essos.collisions.maxwellian_cartesian_coefficients` gives the Ito drift,
+diffusion tensor and noise matrix of a test particle (mass $m$, charge $q$) of
+velocity $\mathbf v$ in a prescribed isotropic, nonrelativistic Maxwellian bath
+of species $b$, in SI units with temperatures in eV, following Hirvijoki et al.
+(2013, Eqs. 1-12). With $s = |\mathbf v|^2$, $t_b = s/v_{tb}^2$, $x = \sqrt{t_b}$ and
+
+$$
+P_b = \left[\frac{q}{m}\frac{q_b}{\sqrt{4\pi}\,\varepsilon_0}\right]^2\frac{n_b}{v_{tb}}, \quad
+c(t) = \frac{\operatorname{erf}x - 2x e^{-t}/\sqrt\pi}{2x^3}, \quad
+e(t) = \frac{\operatorname{erf}x}{x}, \quad
+j(t) = \frac{3c - e}{t},
+$$
+
+the sums over species of the Coulomb-logarithm weighted terms are
+
+$$
+a = \sum_b \ln\Lambda_b P_b\,c, \qquad
+b = \sum_b \ln\Lambda_b P_b\,\frac{e - c}{2}, \qquad
+h = \sum_b \ln\Lambda_b P_b\,\frac{j}{2v_{tb}^2},
+$$
+
+and the diffusion tensor, in m$^2$/s$^3$, and drift, in m/s$^2$, are
+
+$$
+\mathsf D = b\,\mathsf I + h\,\mathbf v\mathbf v^T, \qquad
+\mathbf A = \alpha\,\mathbf v, \qquad
+\alpha = \sum_b\left[-\frac{m + m_b}{T_b}\ln\Lambda_b\,P_b c + 2\,\frac{d\ln\Lambda_b}{ds}\,P_b c\right],
+$$
+
+with $T_b$ in J. The eigenvalue of $\mathsf D$ along $\mathbf v$ is $a$ and
+across it $b$. The noise matrix is the symmetric
+$\sigma = r_b\mathsf I + [2h/(r_a + r_b)]\,\mathbf v\mathbf v^T$ with
+$r_a = \sqrt{2a}$ and $r_b = \sqrt{2b}$ (a zero where its argument is not
+positive), so that $\sigma\sigma^T = 2\mathsf D$. The Coulomb logarithm may be a
+number, one per species, or a function of $s$ whose derivative adds the last term
+of $\alpha$. Invalid inputs (nonpositive mass, temperature or logarithm) return
+`NaN`; zero density or charge gives zero collisions. Use it with a general-noise
+Ito integrator. Series replace the direct forms of $c$, $e$ and $j$ below
+$t_b = 1/16$.
 
 ## Checks
 
@@ -82,5 +167,6 @@ the number of devices. Collisions are off outside the last closed flux surface.
 
 - A. H. Boozer and G. Kuo-Petravic, Phys. Fluids 24, 851 (1981).
 - P. Helander and D. J. Sigmar, Collisional Transport in Magnetized Plasmas (Cambridge University Press, 2002).
+- E. Hirvijoki, A. J. Brizard, A. Snicker and T. Kurki-Suonio, Phys. Plasmas 20, 092505 (2013).
 - J. D. Huba, NRL Plasma Formulary (Naval Research Laboratory, 2019).
 - T. H. Stix, Plasma Phys. 14, 367 (1972).

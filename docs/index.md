@@ -42,8 +42,12 @@ howto/run-on-gpu-and-hpc
 :caption: Explanation
 
 explanation/guiding-centre-and-full-orbit
+explanation/integrators-and-gradients
 explanation/collisions
 explanation/losses
+explanation/field-evaluation
+explanation/rotational-transform
+explanation/helium-ash
 explanation/coil-objectives
 explanation/biot-savart
 ```
