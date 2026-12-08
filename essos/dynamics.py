@@ -1952,8 +1952,10 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     ``tolerance`` rather than limited by a sampling interval. The result is
     differentiable with respect to the seeds and field parameters.
 
-    The seeds are split over ``devices`` (default: every local device), as
-    in :class:`Tracing`; a differentiated call stays on the first device.
+    The seeds are split over ``devices`` as in :class:`Tracing`, and a
+    differentiated call stays on the first device. The default is every local
+    GPU, or one device on CPU: 256 seeds sharded over 36 CPU devices ran out
+    of memory in testing, while 8 and 32 devices, and chunks of 72, did not.
     With ``chunk_size`` the seeds are traced that many at a time (rounded up
     to a multiple of the device count), each chunk recomputed in reverse
     mode, so memory is bounded by the chunk instead of the number of seeds.
@@ -1981,7 +1983,10 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     if chunk_size is not None and (isinstance(chunk_size, bool) or not isinstance(chunk_size, (int, np.integer))
                                    or chunk_size <= 0):
         raise ValueError(f"chunk_size must be None or a positive integer; got {chunk_size!r}")
-    devices = tuple(jax.local_devices() if devices is None else devices)
+    if devices is None:
+        devices = jax.local_devices()
+        devices = devices[:1] if devices[0].platform == "cpu" else devices
+    devices = tuple(devices)
     if not devices:
         raise ValueError("devices must contain at least one JAX device")
     seeds = jnp.asarray(initial_conditions, dtype=float)

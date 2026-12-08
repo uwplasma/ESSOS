@@ -249,8 +249,8 @@ print(B_on_axis(coils.dofs), jax.grad(B_on_axis)(coils.dofs).shape)
 
 ### CPUs, GPUs and several nodes
 
-ESSOS asks JAX for one device per CPU core and shards particles and
-connection-length seeds over every CPU core or GPU; normal-field losses split
+ESSOS asks JAX for one device per CPU core and shards particles over every CPU
+core or GPU, and connection-length seeds over every GPU; normal-field losses split
 the surface points over the devices in memory-bounded chunks.
 `particle_batch_size` (`Tracing`, `trace_field_lines`) and `chunk_size`
 (`connection_length`, `evaluate`, `PointDipoleField`) bound the memory of many
