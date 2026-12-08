@@ -9,7 +9,6 @@ The coefficients must cover the modeled radius; WOUT supplies geometry identity,
 import json
 from pathlib import Path
 import jax
-jax.config.update("jax_enable_x64", True)
 from essos.ash import evaluate_helium_residence, check_helium_residence, load_response, manufactured_response
 
 # Inputs
@@ -18,6 +17,7 @@ WOUT = None          # path to the matching wout.nc; required with COEFFICIENTS
 CELLS = 128          # radial cells of the manufactured cylinder
 OUTPUT = None        # path to also write the report as JSON, or None
 
+jax.config.update("jax_enable_x64", True)
 if COEFFICIENTS is not None:
     if WOUT is None:
         raise ValueError("COEFFICIENTS requires WOUT")
