@@ -127,7 +127,7 @@ Neutral collisions, electric potentials and time-modulated fields
 -----------------------------------------------------------------
 
 ``BackgroundSpecies`` accepts neutral gases wherever ``charge_array == 0`` via
-``cross_sections`` (``"Ar"``, ``"H"``, ``"H2"`` or ``"He"`` for electron tables
+``cross_sections`` (``"Ar"`` for the electron table
 and CRC static-polarizability Langevin ion scattering, with the Phelps 1991
 ``Ar+-Ar`` table used for ``Ar+`` in ``"Ar"``; a constant cross section in
 ``m^2``; or ``(energy_eV, sigma_m2)`` tables splined with SOLVAX).

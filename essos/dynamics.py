@@ -1,4 +1,5 @@
 import os
+import types
 import warnings
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -2113,6 +2114,7 @@ def trace_field_lines(
     progress=True,
     label="field lines",
     devices=None,
+    particle_batch_size=None,
 ):
     """Trace field lines by toroidal angle or physical arclength.
 
@@ -2136,6 +2138,8 @@ def trace_field_lines(
         label: Text printed before compilation and after completion; set to
             ``None`` to suppress these two messages.
         devices: Optional explicit sequence of JAX devices.
+        particle_batch_size: Lines traced at once (split over the devices), or
+            ``None`` for all; bounds memory for many lines, see :class:`Tracing`.
     """
     if (toroidal_turns is None) == (length is None):
         raise ValueError("specify exactly one of toroidal_turns or length")
@@ -2164,6 +2168,7 @@ def trace_field_lines(
         stopping_criteria=stopping_criteria,
         progress=bool(progress),
         devices=devices,
+        particle_batch_size=particle_batch_size,
     )
     jax.block_until_ready(result.trajectories_xyz)
     if label is not None:
@@ -2175,8 +2180,52 @@ def trace_field_lines(
     return result
 
 
+def _connection_length(field, seeds, distance, max_length, tolerance, max_steps, chunk_size, mesh):
+    """Forward and backward length, end point and hit flag of every seed; see :func:`connection_length`."""
+    controller = PIDController(rtol=tolerance, atol=tolerance)
+    event = Event(lambda t, y, args, **kwargs: distance(y),
+                  root_finder=optx.Newton(rtol=tolerance, atol=tolerance))
+
+    def vector_field(t, y, sign):
+        B = field.B_contravariant(y)
+        return sign * B / jnp.maximum(jnp.linalg.norm(B), jnp.finfo(B.dtype).tiny)
+
+    def trace_one(seed, sign):
+        solution = diffeqsolve(
+            ODETerm(vector_field), diffrax.Dopri8(), t0=0.0, t1=max_length,
+            dt0=max_length / 1000, y0=seed, args=sign,
+            saveat=SaveAt(t1=True), stepsize_controller=controller,
+            event=event, max_steps=max_steps, throw=False)
+        hit = solution.event_mask
+        failed = (solution.result != diffrax.RESULTS.successful) & ~hit
+        outside = distance(seed) <= 0.0
+        length = jnp.where(outside, 0.0, jnp.where(failed, jnp.nan, solution.ts[-1]))
+        return length, jnp.where(outside, seed, solution.ys[-1]), hit | outside
+
+    trace = vmap(vmap(trace_one, in_axes=(None, 0)), in_axes=(0, None))
+    signs = jnp.array([1.0, -1.0])
+    if chunk_size is None:
+        return trace(seeds, signs)
+    # chunk_size seeds at a time, each chunk recomputed in reverse mode, so memory follows the chunk, not the seeds
+    chunks = seeds.reshape(-1, chunk_size, 3)
+    if mesh is not None:  # every chunk split over the devices
+        chunks = lax.with_sharding_constraint(chunks, NamedSharding(mesh, PartitionSpec(None, "dev")))
+    out = lax.map(jax.checkpoint(lambda c: trace(c, signs), prevent_cse=False), chunks)
+    return tree_util.tree_map(lambda x: x.reshape(-1, *x.shape[2:]), out)
+
+
+_connection_length_cached = eqx.filter_jit(_connection_length)  # array leaves traced, everything else keys the cache
+
+
+def _keys_by_value(leaf):
+    """Whether a static leaf selects a cached compilation correctly: by value, or by identity for a function
+    without closure cells, as in ``jax.jit``. Other objects can change in place, so they get a fresh compilation."""
+    return (leaf is None or isinstance(leaf, (bool, int, float, complex, str, np.generic))
+            or (isinstance(leaf, types.FunctionType) and leaf.__closure__ is None))
+
+
 def connection_length(field, initial_conditions, wall, *, max_length,
-                      tolerance=1.0e-8, max_steps=100000):
+                      tolerance=1.0e-8, max_steps=100000, chunk_size=None, devices=None):
     """Connection length and wall strike points of field lines.
 
     Each seed is followed along ``+B`` and ``-B`` by physical arclength until
@@ -2184,6 +2233,20 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     Diffrax event root finding, so the strike point is exact up to
     ``tolerance`` rather than limited by a sampling interval. The result is
     differentiable with respect to the seeds and field parameters.
+
+    The seeds are split over ``devices`` as in :class:`Tracing`; a call under
+    ``jit`` or ``grad`` stays on the first device. The default is every local
+    GPU, or one device on CPU, where sharding over many devices can use far
+    more memory. With ``chunk_size`` the seeds are traced in equal chunks of
+    up to that many, rounded up to a multiple of the device count, each chunk
+    recomputed in reverse mode, so memory is bounded by the chunk instead of
+    the number of seeds.
+
+    The compiled program is reused when the field is a pytree of arrays and
+    plain values and the wall is such a pytree or a function without closure
+    cells (whose globals are read when it compiles, as in ``jax.jit``). Any
+    other object, such as a field or wall class that is not a pytree, is
+    compiled again on every call, so changes made to it in place are seen.
 
     Args:
         field: ESSOS-compatible Cartesian magnetic field.
@@ -2195,6 +2258,8 @@ def connection_length(field, initial_conditions, wall, *, max_length,
         tolerance: Relative and absolute integration and root-finding tolerance.
         max_steps: Maximum adaptive steps per direction; a line that exhausts
             them returns ``nan`` length and ``hit`` false.
+        chunk_size: Seeds traced at once over all devices, or ``None`` for all.
+        devices: Optional explicit sequence of JAX devices.
 
     Returns:
         Dict with ``lengths`` ``(n, 2)`` (forward, backward), ``connection_length``
@@ -2203,29 +2268,39 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     """
     if float(max_length) <= 0.0:
         raise ValueError("max_length must be positive")
+    if chunk_size is not None and (isinstance(chunk_size, bool) or not isinstance(chunk_size, (int, np.integer))
+                                   or chunk_size <= 0):
+        raise ValueError(f"chunk_size must be None or a positive integer; got {chunk_size!r}")
+    if devices is None:
+        devices = jax.local_devices()
+        devices = devices[:1] if devices[0].platform == "cpu" else devices
+    devices = tuple(devices)
+    if not devices:
+        raise ValueError("devices must contain at least one JAX device")
+    seeds = jnp.asarray(initial_conditions, dtype=float)
+    n = len(seeds)
+    traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((field, seeds)))
+    # As in Tracing, a call under jit or grad stays on one device.
+    count = 1 if traced else max(1, min(len(devices), n, chunk_size or n))
+    chunk = None
+    if chunk_size is not None and n > 0:  # equal chunks of up to chunk_size seeds, rounded up to a multiple of count
+        per_chunk = -(-n // -(-n // int(chunk_size)))
+        chunk = -(-per_chunk // count) * count
+    padded = -(-n // (chunk or count)) * (chunk or count)  # every device and chunk gets equally many seeds
+    seeds = seeds[np.minimum(np.arange(padded), n - 1)]
+    mesh = None
+    if count > 1:  # leaves committed to one device (a VMEX solve's) are copied to every device
+        mesh = Mesh(np.asarray(devices[:count], dtype=object), ("dev",))
+        every = NamedSharding(mesh, PartitionSpec())
+        field = tree_util.tree_map(lambda x: _place_on_devices(x, every) if isinstance(x, jax.Array) else x, field)
+        seeds = _place_on_devices(seeds, NamedSharding(mesh, PartitionSpec("dev")))
     distance = wall.evaluate_xyz if hasattr(wall, "evaluate_xyz") else wall
-    controller = PIDController(rtol=tolerance, atol=tolerance)
-    event = Event(lambda t, y, args, **kwargs: distance(y),
-                  root_finder=optx.Newton(rtol=tolerance, atol=tolerance))
-
-    def vector_field(t, y, sign):
-        B = field.B_contravariant(y)
-        return sign * B / jnp.maximum(jnp.linalg.norm(B), jnp.finfo(B.dtype).tiny)
-
-    def trace_one(seed, sign):
-        solution = diffeqsolve(
-            ODETerm(vector_field), diffrax.Dopri8(), t0=0.0, t1=float(max_length),
-            dt0=float(max_length) / 1000, y0=seed, args=sign,
-            saveat=SaveAt(t1=True), stepsize_controller=controller,
-            event=event, max_steps=int(max_steps), throw=False)
-        hit = solution.event_mask
-        failed = (solution.result != diffrax.RESULTS.successful) & ~hit
-        outside = distance(seed) <= 0.0
-        length = jnp.where(outside, 0.0, jnp.where(failed, jnp.nan, solution.ts[-1]))
-        return length, jnp.where(outside, seed, solution.ys[-1]), hit | outside
-
-    signs = jnp.array([1.0, -1.0])
-    trace = jit(vmap(vmap(trace_one, in_axes=(None, 0)), in_axes=(0, None)))
-    lengths, points, hit = trace(jnp.asarray(initial_conditions, dtype=float), signs)
+    static = [x for x in tree_util.tree_leaves((field, distance)) if not eqx.is_array(x)]
+    solve = (_connection_length_cached if all(map(_keys_by_value, static))
+             else eqx.filter_jit(lambda *args: _connection_length(*args)))
+    with jax.default_device(devices[0]):
+        out = solve(field, seeds, distance, float(max_length), float(tolerance), int(max_steps), chunk, mesh)
+    # gathered on the first device, so that the result combines with arrays committed there
+    lengths, points, hit = tree_util.tree_map(lambda x: x[:n] if traced else device_put(x[:n], devices[0]), out)
     return {"lengths": lengths, "connection_length": jnp.sum(lengths, axis=1),
             "strike_points": points, "hit": hit}

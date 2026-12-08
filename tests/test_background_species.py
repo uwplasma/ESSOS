@@ -193,7 +193,7 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
 
 
 def test_argon_ramsauer_townsend_minimum_and_neutral_splines():
-    """Electron-Ar momentum transfer (LXCat Hayashi database) drops below 1e-21 m^2 at the ~0.23 eV
+    """Electron-Ar momentum transfer drops below 1e-21 m^2 at the ~0.23 eV
     Ramsauer-Townsend minimum and rises by >200x near 12 eV."""
     from essos.background_species import d_nu_par_ab, nu_par_ab
 
@@ -215,11 +215,7 @@ def test_argon_ramsauer_townsend_minimum_and_neutral_splines():
     assert s_rt == pytest.approx(0.0791e-20, rel=2e-2)
     assert s_rt < 0.03 * s_low and s_rt < 0.005 * s_peak
 
-    # Built-in H, H2, He, scalar hard-sphere, and custom Maxwell-molecule power-law spline (sigma ~ E^-1/2).
-    for gas in ("H", "H2", "He"):
-        sp = BackgroundSpecies(1, jnp.array([4.0]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([0.1]), cross_sections=[gas])
-        assert float(nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 5e5, pt, sp)) > 0.0
-
+    # Scalar hard-sphere and custom Maxwell-molecule power-law spline (sigma ~ E^-1/2).
     e_grid = np.geomspace(0.01, 1e4, 17)
     sigma_0 = 4.0e-19
     maxwell_mol = BackgroundSpecies(
@@ -239,7 +235,7 @@ def test_argon_ramsauer_townsend_minimum_and_neutral_splines():
     with pytest.raises(ValueError, match="Unknown neutral gas"):
         BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]), cross_sections=["Xe"])
     with pytest.raises(ValueError, match="length"):
-        BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]), cross_sections=["Ar", "H"])
+        BackgroundSpecies(1, jnp.array([40.0]), jnp.array([0.0]), jnp.array([1e20]), jnp.array([0.1]), cross_sections=["Ar", "Ar"])
     assert float(d_nu_par_ab(40.0 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 2e3, pt, maxwell_mol)) < 0.0
 
 
@@ -292,23 +288,22 @@ def test_neutral_einstein_detailed_balance_and_mixed_plasma_vmap():
             # Autodiff wrt speed through charged species in a mixed plasma must stay finite (alpha == 0 branch)
             assert np.isfinite(float(jax.grad(lambda u: nu_D_ab(ma, qa, b, u, pt, mixed))(v0)))
     # Multiply charged ions in Ar scatter via Z-scaled polarization rather than singly-charged Ar+-Ar charge exchange;
-    # and in He, H and H2 (including D+ in H2, mass 2.014 u vs 2.016 u), ions use CRC polarizability Langevin.
+    # and non-parent ions (Li+, D+) use CRC polarizability Langevin.
     ar_cold = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["Ar"])
     nu_ar2 = float(nu_s_ab(39.948 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
     nu_ar1 = float(nu_s_ab(39.948 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
     assert nu_ar2 != pytest.approx(nu_ar1, rel=0.1) and nu_ar2 != pytest.approx(2.0 * nu_ar1, rel=0.1)
-    he = BackgroundSpecies(1, jnp.array([4.0026]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-6]), cross_sections=["He"])
-    nu_li2 = float(nu_s_ab(7.016 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, he))
-    nu_li1 = float(nu_s_ab(7.016 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, he))
+    nu_li2 = float(nu_s_ab(7.016 * PROTON_MASS, 2 * ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
+    nu_li1 = float(nu_s_ab(7.016 * PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, pt, ar_cold))
     assert nu_li2 == pytest.approx(2.0 * nu_li1, rel=1e-12)
-    h2 = BackgroundSpecies(1, jnp.array([2.01588]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-8]), cross_sections=["H2"])
-    m_d, m_h2 = 2.014102 * PROTON_MASS, 2.01588 * PROTON_MASS
-    mu_dh2 = m_d * m_h2 / (m_d + m_h2)
-    e_cm = 0.5 * mu_dh2 * 1e4**2 / ELEMENTARY_CHARGE
-    alpha_h2 = 5.31 * (5.29177210903e-11) ** 3
-    sigma_lang = 1.105 * np.pi * np.sqrt(2 * alpha_h2 * ELEMENTARY_CHARGE / (4 * np.pi * EPSILON_0 * e_cm))
+    ar_gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e22]), jnp.array([1e-8]), cross_sections=["Ar"])
+    m_d, m_ar_gas = 2.014102 * PROTON_MASS, 39.948 * PROTON_MASS
+    mu_dar = m_d * m_ar_gas / (m_d + m_ar_gas)
+    e_cm = 0.5 * mu_dar * 1e4**2 / ELEMENTARY_CHARGE
+    alpha_ar = 11.08 * (5.29177210903e-11) ** 3
+    sigma_lang = 1.105 * np.pi * np.sqrt(2 * alpha_ar * ELEMENTARY_CHARGE / (4 * np.pi * EPSILON_0 * e_cm))
     from essos.background_species import _neutral_nu_mt
-    assert float(_neutral_nu_mt(m_d, 0, 1e4, pt, h2, ea=ELEMENTARY_CHARGE)) == pytest.approx(1e22 * sigma_lang * 1e4, rel=1e-6)
+    assert float(_neutral_nu_mt(m_d, 0, 1e4, pt, ar_gas, ea=ELEMENTARY_CHARGE)) == pytest.approx(1e22 * sigma_lang * 1e4, rel=1e-6)
     # Zero-speed and neutral-projectile autodiff stays finite across charged and neutral species.
     for b in range(3):
         for qa in (ELEMENTARY_CHARGE, 0.0):
@@ -347,3 +342,45 @@ def test_neutral_operator_has_a_maxwellian_null_space_at_the_gas_temperature(ma)
         nu_s = float(nu_s_ab(ma, ELEMENTARY_CHARGE, 0, speed, jnp.zeros(3), gas))
         flux = -nu_s * v + 0.5 * sigma @ sigma.T @ (ma * v / (T_n * ELEMENTARY_CHARGE))
         assert float(jnp.linalg.norm(flux)) < 1e-10 * nu_s * speed
+
+
+@pytest.mark.parametrize("ma, qa", [(ELECTRON_MASS, -ELEMENTARY_CHARGE), (PROTON_MASS, ELEMENTARY_CHARGE),
+                                    (39.948 * PROTON_MASS, ELEMENTARY_CHARGE), (4.0026 * PROTON_MASS, 2 * ELEMENTARY_CHARGE)])
+def test_lorentz_charged_bath_matches_cartesian_maxwellian_coefficients(ma, qa):
+    """The Lorentz SDE built from nu_D, nu_par and nu_s and essos.collisions.maxwellian_cartesian_coefficients
+    describe one operator: D_par = v^2 nu_par / 2, D_perp = v^2 nu_D / 2, and the Ito drift
+    -nu_s v + div D equals the Cartesian Ito drift, for the same speed-dependent Coulomb logarithms."""
+    from essos.collisions import maxwellian_cartesian_coefficients
+    from essos.dynamics import LorentzCollisionsDiffusion
+
+    species = BackgroundSpecies(
+        3, jnp.array([ELECTRON_MASS / PROTON_MASS, 1.0, 39.948]), jnp.array([-1.0, 1.0, 1.0]),
+        jnp.array([1e20, 6e19, 4e19]), jnp.array([30.0, 20.0, 10.0]),
+    )
+    particles = type("P", (), {"mass": ma, "charge": qa})()
+    pt = jnp.zeros(3)
+    all_species = species.species_indeces
+
+    def logs(s2):
+        return jax.vmap(lambda b: coulomb_logarithm(ma, qa, b, jnp.sqrt(s2), pt, species))(all_species)
+
+    def coefficients(v):
+        return maxwellian_cartesian_coefficients(
+            v, ma, qa, species.mass, species.charge, species.density, species.temperature, coulomb_logs=logs)
+
+    def diffusion(v):
+        sigma = LorentzCollisionsDiffusion(0.0, jnp.concatenate([pt, v]), (None, particles, species))[3:, 3:]
+        return 0.5 * sigma @ sigma.T
+
+    vt = np.sqrt(2 * 20.0 * ELEMENTARY_CHARGE / ma)
+    direction = jnp.array([0.36, -0.48, 0.8])
+    for factor in (0.3, 1.0, 2.5):
+        v = factor * vt * direction
+        speed = float(jnp.linalg.norm(v))
+        coeff = coefficients(v)
+        D = diffusion(v)
+        np.testing.assert_allclose(D, coeff.diffusion, rtol=1e-12, atol=1e-12 * float(jnp.max(jnp.abs(D))))
+        nu_s = sum(float(nu_s_ab(ma, qa, b, speed, pt, species)) for b in range(3))
+        div_d = jnp.einsum("ijj->i", jax.jacfwd(diffusion)(v))
+        np.testing.assert_allclose(-nu_s * v + div_d, coeff.ito_drift, rtol=1e-12,
+                                   atol=1e-12 * float(jnp.max(jnp.abs(coeff.ito_drift))))

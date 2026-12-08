@@ -64,7 +64,7 @@ Ornstein-Uhlenbeck step for slowing down $\nu_s$ and speed diffusion
 $\nu_\parallel$, preserving energy to round-off in collisionless gyration and
 holding a Maxwellian at $T_b$ stationary. Neutral species (`charge_array == 0`)
 enter the same three rates through elastic momentum-transfer cross sections
-$\sigma_{\rm mt}(E_{\rm cm})$ interpolated by `solvax.cubic_spline`.
+$\sigma_{\rm mt}(E_{\rm cm})$ interpolated by `solvax.cubic_spline`; the tabulated gas is argon.
 
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices. Collisions are off outside the last closed flux surface.
@@ -76,6 +76,10 @@ the number of devices. Collisions are off outside the last closed flux surface.
 - The deflection rate reproduces the Rutherford pitch decay and the decay of a
   Maxwellian flow.
 - The Coulomb logarithm matches the Formulary formulas per pair.
+- For charged baths, the full-orbit diffusion $D_\parallel = v^2\nu_\parallel/2$,
+  $D_\perp = v^2\nu_D/2$ and the drift $-\nu_s \mathbf v + \nabla\cdot D$ equal the
+  Cartesian Ito coefficients of `essos.collisions.maxwellian_cartesian_coefficients`
+  to 1e-12 relative.
 
 ## References
 

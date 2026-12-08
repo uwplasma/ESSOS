@@ -25,8 +25,8 @@ class BackgroundSpecies():
     linearly and held constant beyond the ends of the grid.
 
     Species with ``charge_array == 0`` are neutral gases. Each needs an entry in
-    ``cross_sections`` (``None`` for charged species): ``"Ar"``, ``"H"``, ``"H2"``
-    or ``"He"`` for the tabulated elastic momentum-transfer cross sections, a
+    ``cross_sections`` (``None`` for charged species): ``"Ar"`` for the
+    tabulated elastic momentum-transfer cross sections, a
     constant [m^2], or an ``(energy_eV, sigma_m2)`` table, which then applies to
     every charged test particle.
     """

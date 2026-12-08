@@ -2,7 +2,10 @@
 
 The objective favors a broad singular-value spectrum of the sampled normal
 field from surface dipoles, together with larger volume and smaller poloidal
-Fourier coefficients. The spectrum is a proxy for field controllability.
+Fourier coefficients. The spectrum is a proxy for field controllability. The
+operator includes the surface Jacobians, so it is a quadrature of the integral
+operator and does not depend on the grid. The summed singular values keep the
+operator from weakening while the entropy rises.
 The clearance and minimum area-element penalties act on sampled geometry.
 Coil fitting, continuous clearance and self-intersections require separate checks.
 Set the input and optimizer controls in ``examples/winding_surface_opt.toml``.
@@ -30,6 +33,7 @@ WOUT = CASE_FILE.parent / case["wout"]
 PLASMA_NTHETA, PLASMA_NPHI = case["plasma_ntheta"], case["plasma_nphi"]
 WINDING_NTHETA, WINDING_NPHI = case["winding_ntheta"], case["winding_nphi"]
 SVD_WEIGHT = case["svd_weight"]
+STRENGTH_WEIGHT = case["strength_weight"]
 VOLUME_WEIGHT = case["volume_weight"]
 SPECTRAL_WEIGHT = case["spectral_weight"]
 DISTANCE_WEIGHT = case["distance_weight"]
@@ -48,15 +52,23 @@ def singular_value_objective(singular_values):
     return 1 / jnp.maximum(entropy, 1e-16)
 
 
+def quadrature_weights(surface):
+    """Area weights of the periodic trapezoid rule on the full torus."""
+    return surface.area_element.reshape(-1) * (2 * jnp.pi) ** 2 / (surface.ntheta * surface.nphi)
+
+
 def surface_objectives(winding_surface, plasma_surface):
     # Project the field of each winding-surface dipole onto the plasma normals.
     induction = dipole_induction_matrix(
         winding_surface.gamma.reshape(-1, 3), plasma_surface.gamma.reshape(-1, 3),
         winding_surface.unitnormal.reshape(-1, 3), plasma_surface.unitnormal.reshape(-1, 3),
     )
+    induction = jnp.sqrt(quadrature_weights(plasma_surface))[:, None] * induction * jnp.sqrt(quadrature_weights(winding_surface))
+    singular_values = jnp.linalg.svd(induction, compute_uv=False)
     # A broad singular-value spectrum lowers inverse entropy and favors a
     # wider range of strong normal-field responses.
-    spectrum = singular_value_objective(jnp.linalg.svd(induction, compute_uv=False))
+    spectrum = singular_value_objective(singular_values)
+    strength = jnp.sum(singular_values)
     volume = jnp.abs(winding_surface.volume)
     # Weight higher poloidal harmonics more strongly to favor smooth shapes.
     spectral = jnp.sum((winding_surface.xm * winding_surface.rc)**2
@@ -64,7 +76,7 @@ def surface_objectives(winding_surface, plasma_surface):
     # Estimate clearance from the shortest sampled point-to-point distances.
     clearance = smooth_minimum_distance(plasma_surface, winding_surface, SHARPNESS)
     minimum_area = jnp.min(winding_surface.area_element)
-    return spectrum, volume, spectral, clearance, minimum_area
+    return spectrum, strength, volume, spectral, clearance, minimum_area
 
 
 # Load the outermost VMEC flux surface on the plasma sampling grid.
@@ -92,19 +104,20 @@ active_indices = jnp.concatenate((active_modes, active_modes + poloidal_modes.si
 initial_active_dofs = initial_dofs[active_indices]
 bounds = [(float(value - COEFFICIENT_STEP_BOUND), float(value + COEFFICIENT_STEP_BOUND))
           for value in initial_active_dofs]
-spectrum0, volume0, spectral0, clearance0, _ = surface_objectives(winding_surface, plasma_surface)
+spectrum0, strength0, volume0, spectral0, clearance0, _ = surface_objectives(winding_surface, plasma_surface)
 print(f"Optimizing {initial_active_dofs.size} Fourier coefficients. Initial soft clearance {clearance0:.3f} m")
 
 
 def loss(active_dofs):
     candidate = copy(winding_surface)
     candidate.dofs = initial_dofs.at[active_indices].set(active_dofs)
-    spectrum, volume, spectral, clearance, minimum_area = surface_objectives(candidate, plasma_surface)
+    spectrum, strength, volume, spectral, clearance, minimum_area = surface_objectives(candidate, plasma_surface)
     # Penalize clearance below the specified minimum and nearly collapsed grid cells.
     clearance_penalty = 1 + jnp.tanh((MINIMUM_DISTANCE - clearance) / DISTANCE_WALL_SCALE)
     area_penalty = jnp.square(jnp.maximum(1e-6 - minimum_area, 0.0)) * 1e14
     # Normalize the spectrum, volume, and spectral terms by their starting values.
-    return (SVD_WEIGHT * spectrum / spectrum0 - VOLUME_WEIGHT * volume / volume0
+    strength_penalty = jnp.square(jnp.maximum(1 - strength / strength0, 0.0))
+    return (SVD_WEIGHT * spectrum / spectrum0 + STRENGTH_WEIGHT * strength_penalty - VOLUME_WEIGHT * volume / volume0
             + SPECTRAL_WEIGHT * spectral / jnp.maximum(spectral0, 1e-16)
             + DISTANCE_WEIGHT * clearance_penalty + area_penalty)
 
@@ -121,8 +134,9 @@ result = minimize(value_and_grad, initial_active_dofs, method="L-BFGS-B", jac=Tr
                   callback=report_step, options={"maxiter": MAXITER})
 # Install the optimized coefficients and compare the final metrics.
 winding_surface.dofs = initial_dofs.at[active_indices].set(result.x)
-spectrum, volume, _, clearance, _ = surface_objectives(winding_surface, plasma_surface)
+spectrum, strength, volume, _, clearance, _ = surface_objectives(winding_surface, plasma_surface)
 print(f"Optimizer after {result.nit} iterations: {result.message}")
 print(f"Inverse spectral entropy {spectrum0:.6f} to {spectrum:.6f}")
+print(f"Sum of singular values {strength0:.6g} to {strength:.6g}")
 print(f"Enclosed volume {volume0:.3f} to {volume:.3f} m³")
 print(f"Soft clearance {clearance0:.3f} to {clearance:.3f} m")
