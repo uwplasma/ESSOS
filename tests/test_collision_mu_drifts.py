@@ -14,7 +14,7 @@ import pytest
 
 from essos.background_species import JOULE_PER_EV, BackgroundSpecies, nu_D_ab, nu_par_ab, nu_s_ab
 from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS, SPEED_OF_LIGHT
-from essos.dynamics import (LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
+from essos.dynamics import (GuidingCenterCollisionsDiffusion, LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
                             GuidingCenterCollisionsDriftMuStratonovich)
 
 B0 = 2.0
@@ -319,3 +319,34 @@ def test_fixed_step_mu_paths_converge_on_one_brownian_path():
     coarse, fine = (jax.jit(jax.vmap(lambda k: end(k, n)))(keys) for n in (32, 512))
     assert np.all(np.isfinite(fine))
     assert float(jnp.sqrt(jnp.mean(jnp.sum((coarse - fine)**2, axis=1)))) < 0.05
+
+
+def _diffusion_metric_curvature(v, xi, species):
+    """Gaussian curvature of the metric diag(1/g^2, 1/h^2) on (v, xi) in which the speed and pitch noise columns
+    g d/dv and h d/dxi are orthonormal: K = g h d/dv(g h_v/h^2) for this diagonal metric."""
+    def gh(v, xi):
+        sigma = GuidingCenterCollisionsDiffusion(0.0, jnp.concatenate([X0, jnp.array([v, xi])]),
+                                                 (FIELD, PARTICLE, EFIELD, species, 1.0))
+        return sigma[3, 3], sigma[4, 4]
+
+    g, h = (lambda v, xi: gh(v, xi)[0]), (lambda v, xi: gh(v, xi)[1])
+    inner = lambda v, xi: g(v, xi) * jax.grad(h)(v, xi) / h(v, xi)**2
+    return g(v, xi) * h(v, xi) * jax.grad(inner)(v, xi)
+
+
+@pytest.mark.parametrize("v,T", [(3e5, 1000.0), (2e6, 10.0), (6e6, 1.0)])
+def test_collision_noise_does_not_commute_in_any_factorization(v, T):
+    """Noise columns that commute are coordinate vector fields, so the metric (sigma sigma^T)^-1 in which they are
+    orthonormal is flat; this holds for any factor sigma of D (Kloeden and Platen 1992, sec. 10.3, need commuting
+    columns for strong order 1 of Milstein without the Levy area). The metric of the speed and pitch noise has
+    Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed Coulomb
+    logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here, so the noise of the three fixed-step collision models
+    does not commute in any coordinates or factorization. Tolerances: 1e-10 relative for the xi independence,
+    10% for the fast limit, where the speed dependence of ln Lambda changes K by about 1/ln Lambda."""
+    species = _species(T)
+    K = [float(_diffusion_metric_curvature(v, xi, species)) for xi in (0.3, -0.6)]
+    np.testing.assert_allclose(K[0], K[1], rtol=1e-10)
+    nu_par = _rates(_z(v, 0.3), species)[2]
+    assert abs(K[0]) > 1e-2 * float(nu_par)
+    if v > 10 * float(jnp.sqrt(2 * T * JOULE_PER_EV / M)):
+        np.testing.assert_allclose(K[0], 1.5 * float(nu_par), rtol=0.1)
