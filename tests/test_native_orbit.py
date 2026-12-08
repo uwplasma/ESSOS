@@ -193,7 +193,7 @@ def tokamak():
     from essos.boozer import BoozerField
     s=np.linspace(.005,.995,5)
     return BoozerField.from_booz(s,np.stack((s*0+5.,-.2*np.sqrt(s))),[0,1],[0,0],
-                                s*0+.4,s*0+40.,s*0,40.,1,angle_grid=None)
+                                s*0+.4,s*0+40.,s*0,dpsi_ds=-40.,nfp=1,angle_grid=None)
 
 
 def test_boozer_public_native_outputs_and_failures(monkeypatch):
@@ -227,7 +227,7 @@ def test_boozer_public_native_outputs_and_failures(monkeypatch):
 
 def test_vmec_private_values_match_current_main(monkeypatch):
     from functools import partial
-    from essos.fields import Vmec
+    from essos.fields import MagneticField,Vmec
     from essos.rk import _prepare_vmec_data as prepare, _vmec_quantities as quantities, _vmec_rhs_values as rhs_values, _vmec_xyz_values as xyz_values
     from essos.dynamics import GuidingCenter,Particles,_axis_regular,_to_axis_regular
     from essos.electric_field import Electric_field_zero
@@ -257,6 +257,7 @@ def test_vmec_private_values_match_current_main(monkeypatch):
     # Exercise segment dispatch on an analytic cylinder, avoiding compilation
     # of the full equilibrium inverse map in this small CI integration test.
     class Cylinder(UniformField,Vmec):
+        gc_quantities=MagneticField.gc_quantities
         def __init__(self): self.Aminor_p=1.
         def to_xyz(self,x):
             r=jnp.sqrt(jnp.maximum(x[0],0.))

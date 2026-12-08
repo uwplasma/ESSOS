@@ -1,3 +1,4 @@
+"""Trace guiding-center protons in the Landreman-Paul QA coil field and plot Poincare sections at four angles."""
 import os
 from time import time
 import jax.numpy as jnp

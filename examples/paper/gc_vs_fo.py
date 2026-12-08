@@ -1,3 +1,4 @@
+"""Trace a passing and a trapped proton with guiding-center and full-orbit models; plot orbits and energy error."""
 import os
 from jax import vmap
 from time import time
