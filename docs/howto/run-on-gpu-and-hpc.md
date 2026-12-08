@@ -32,15 +32,6 @@ The Python side,
 cache (`ESSOS_XLA_CACHE`) on a scratch file system, and set
 `XLA_PYTHON_CLIENT_PREALLOCATE=false` when processes share a GPU.
 
-![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](../readme_scaling.png)
-
-The figure comes from Perlmutter, 4 A100 GPUs per node and one task per node; the tracing times are in the table of
-{doc}`../getting_started`. The normal-field loss and its gradient on 65536 surface points per node take 0.071 s on one
-GPU and 0.021 s on four, and 0.021 s with one coil set per node on up to 16 GPUs. `SCALING_WORKLOAD=trace SCALING_SIZE=N python docs/scaling.py`
-(or `coil`) measures one point and appends it to `docs/scaling.jsonl`; `python docs/scaling.py` redraws the figure from the
-records. The points are from commit 0846c2e, before the tasks began to exchange trajectories through files, which these
-runs avoid by giving each task its own input.
-
 ## When the GPU does not pay
 
 Compilation takes about 4 s on a CPU and 20 s on a GPU for each new trace

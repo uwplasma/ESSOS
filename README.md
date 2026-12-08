@@ -319,28 +319,10 @@ to cover the region you intend to evaluate.
 
 ### Alpha-particle confinement
 
-ESSOS, FIRM3D, SIMPLE, SIMSOPT and DESC trace the same 256 collisionless 3.5 MeV
-alpha births per equilibrium, near `s = 0.5` with uniform Boozer angles and
-pitch. Each run follows the particles for up to 10 ms and counts losses at
-`s = 1`. The measurements use one A100 and 32 CPU cores per job and include
-field setup and diagnostics. Each code uses its own integrator, field
-representation and diagnostic sampling. SIMSOPT uses the corrected Boozer
-flux sign, and SIMPLE uses its canonical-flux field (type 0) for the tokamak.
-
-![Wall times for five codes on a circular tokamak and a QA stellarator. Timings are from repeat calls except for the first DESC tokamak call.](docs/readme_matched_benchmark.webp)
-
-All five codes agree on all 256 circular-tokamak fates, including the same 13
-losses. ESSOS takes 13.5 s on repeat. DESC takes 1,011 s on its first call and
-its repeat times out. In the Landreman-Paul quasi-axisymmetric (QA) stellarator,
-ESSOS takes 24.3 s on repeat, matches 252 of the 253 fates shared by SIMPLE and
-FIRM3D, and reports a maximum relative energy error of 6.4 × 10⁻⁷.
-
-Use the [matched benchmark driver](examples/cross_code_benchmark/matched.py)
-to repeat the comparison and
-[`docs/plot_matched_benchmark.py`](docs/plot_matched_benchmark.py) to redraw
-the figure from the measurements recorded in it.
-The [validation page](docs/reference/validation.md) also reports a CPU
-comparison of alpha losses over time.
+ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
+alpha losses of the QA, ARIES-CS and W7-X equilibria. The
+[validation page](docs/reference/validation.md) has the comparison, and
+[`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
@@ -380,11 +362,8 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
-
-On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
-on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
-[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+The [GPU and HPC guide](docs/howto/run-on-gpu-and-hpc.md) covers runs on
+several nodes.
 
 ## Performance and platforms
 

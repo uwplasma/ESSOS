@@ -86,8 +86,6 @@ same way shows what each task took:
   turns the sharing off.
 * Everything else (gradients, coil losses, ``B_on_surface``) runs in full in every task. Write files once:
   ``if essos.tasks.rank() == 0:``.
-* ``docs/scaling.py`` measures one point of the README scaling figure per call and redraws the figure from the recorded
-  points in ``docs/scaling.jsonl``.
 
 Measured on Perlmutter (GPU nodes: 4 A100, 128 hardware threads each). Guiding centres of 4 keV protons in the QA
 coils, 1000 steps of 1e-8 s, run time without compilation (3 to 5 s more), one task per node:
@@ -152,8 +150,4 @@ Tracing many VMEC orbits
 ------------------------
 
 ``Tracing`` converts each saved VMEC state to Cartesian one point at a time, so the memory of a trace grows slowly with
-``times_to_trace``. Peak memory for 500 guiding centres on one CPU device, with the old vectorized conversion for
-comparison:
-
-.. image:: _static/vmec_tracing_memory.png
-   :alt: Peak resident memory against saved points per orbit, before and after.
+``times_to_trace``.
