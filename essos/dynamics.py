@@ -1965,10 +1965,10 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     The seeds are split over ``devices`` as in :class:`Tracing`; a call under
     ``jit`` or ``grad`` stays on the first device. The default is every local
     GPU, or one device on CPU, where sharding over many devices can use far
-    more memory. With ``chunk_size`` the seeds are traced that many at a time
-    (rounded up to a multiple of the device count), each chunk recomputed in
-    reverse mode, so memory is bounded by the chunk instead of the number of
-    seeds.
+    more memory. With ``chunk_size`` the seeds are traced in equal chunks of
+    up to that many, rounded up to a multiple of the device count, each chunk
+    recomputed in reverse mode, so memory is bounded by the chunk instead of
+    the number of seeds.
 
     The compiled program is reused when the field is a pytree of arrays and
     plain values and the wall is such a pytree or a function without closure
@@ -2010,7 +2010,10 @@ def connection_length(field, initial_conditions, wall, *, max_length,
     traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((field, seeds)))
     # As in Tracing, a call under jit or grad stays on one device.
     count = 1 if traced else max(1, min(len(devices), n, chunk_size or n))
-    chunk = None if chunk_size is None or n == 0 else -(-min(int(chunk_size), n) // count) * count
+    chunk = None
+    if chunk_size is not None and n > 0:  # equal chunks of up to chunk_size seeds, rounded up to a multiple of count
+        per_chunk = -(-n // -(-n // int(chunk_size)))
+        chunk = -(-per_chunk // count) * count
     padded = -(-n // (chunk or count)) * (chunk or count)  # every device and chunk gets equally many seeds
     seeds = seeds[np.minimum(np.arange(padded), n - 1)]
     mesh = None

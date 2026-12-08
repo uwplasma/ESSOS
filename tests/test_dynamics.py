@@ -1227,6 +1227,28 @@ def test_connection_length_sees_fields_and_walls_changed_in_place():
         np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
 
 
+def test_connection_length_chunks_bound_reverse_mode_memory_and_split_over_devices(monkeypatch):
+    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), jnp.linspace(-0.5, 0.5, 16)], axis=1)
+    loss = lambda z, chunk, devices=None: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(0.5), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=chunk, devices=devices)["lengths"])
+    temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
+        seeds[:, 2], chunk).compile().memory_analysis().temp_size_in_bytes
+    assert temp(2) < temp(None) / 4
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    constraints = []
+    constrain = jax.lax.with_sharding_constraint
+    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
+                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
+    loss(seeds[:, 2], 5, devices[:2])
+    # 16 seeds in chunks of at most 5 over 2 devices: 4 chunks of 4, no padded seeds, each chunk over both devices
+    assert constraints == [((4, 4, 3), list(devices[:2]), (None, "dev"))]
+    grads = [jax.grad(loss)(seeds[:, 2], *args) for args in ((None, devices[:1]), (5, devices[:2]))]
+    np.testing.assert_allclose(grads[1], grads[0], rtol=1e-12)
+
+
 def test_trace_field_lines_in_batches_matches_one_batch():
     seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
     lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
