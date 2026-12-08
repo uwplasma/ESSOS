@@ -1105,7 +1105,7 @@ from jax.extend.core import Literal
 from .rk import (_select_one, _kernel_is_finite, _evaluate_inline, _bind_primitive,
     _A8, _ERROR8, _DENSE8, _pack, _cross, _dot, _coil_geometry,
     _coil_field_values, _coil_rhs_values, _prepare_vmec_data, _vmec_chart,
-    _vmec_series, _vmec_rhs_values, _vmec_xyz_values, _padded_spline, _KernelField)
+    _vmec_series, _vmec_quantities, _vmec_rhs_values, _vmec_xyz_values, _padded_spline, _KernelField)
 from .constants import ALPHA_PARTICLE_MASS as M, ALPHA_PARTICLE_CHARGE as Q
 from jax._src import random as jax_random
 threefry = getattr(jax_random, "threefry2x32", None) or jax_random.prng
@@ -1710,7 +1710,7 @@ def _prepare_split_field(field, species, *, gc, collision_tolerance, speed_floor
             def rhs(y):
                 value = _vmec_rhs_values(frefs, orbit_state(y), metadata, mass, charge,0.,scalar(y,4))
                 return pack(tuple(scalar(value, i) for i in range(4))+(zero, scalar(value, 4), zero, zero))
-            magnitude = lambda y: _vmec_series(frefs, _vmec_chart(orbit_state(y)), metadata['bmnc'])[0]
+            magnitude = lambda y: _vmec_quantities(frefs, _vmec_chart(orbit_state(y)), metadata)[2]
             def norm(y, e, speed, budget):
                 a = _vmec_xyz_values(frefs, orbit_state(y), metadata)
                 b = _vmec_xyz_values(frefs, orbit_state(y-e), metadata)
@@ -1884,13 +1884,14 @@ class BoozerGeometry(NamedTuple):
         scaled=np.moveaxis(values,1,0)/np.sqrt(s)[:,None,None]**powers[None,:,None]
         axis=scaled[0]-s[0]*(scaled[1]-scaled[0])/(s[1]-s[0])
         knots,coefficients=_spline(np.r_[0.,s],np.concatenate((axis[None],scaled)))
+        coefficients=jnp.moveaxis(coefficients,0,-1)  # (nint, ..., 4) as the kernel evaluates it
         return cls(knots,coefficients,jnp.asarray(m),jnp.asarray(booz.xn_b))
 
     def regular_xyz(self,point):
         """Cartesian position from (sqrt(s)cos(theta),sqrt(s)sin(theta),zeta)."""
-        from .boozer import _evaluate
+        from .rk import _piecewise_cubic
         u,w,zeta=point;s=u*u+w*w
-        amplitude=_evaluate(self.knots,self.coefficients,s)[0]
+        amplitude=_piecewise_cubic(self.knots,self.coefficients,s)[0]
         # Recur on complex harmonics using real operations supported by Pallas.
         real,imag=jnp.ones_like(self.xm,dtype=u.dtype),jnp.zeros_like(self.xm,dtype=u.dtype)
         for k in range(int(np.max(np.asarray(self.xm)))):
@@ -2434,8 +2435,8 @@ class KernelCalls:
 def _vmec_position_tangent(refs,point,direction,tables):
     """Exact first derivative already returned by the native Fourier series."""
     from .rk import _vmec_series
-    R,dR=_vmec_series(refs,point,tables['rmnc'])
-    _,dZ=_vmec_series(refs,point,tables['zmns'])
+    R,dR,_=_vmec_series(refs,point,tables['rmnc'])
+    _,dZ,_=_vmec_series(refs,point,tables['zmns'])
     radial=sum(a*b for a,b in zip(dR,direction));vertical=sum(a*b for a,b in zip(dZ,direction))
     c,s=jnp.cos(point[2]),jnp.sin(point[2])
     return radial*c-R*s*direction[2],radial*s+R*c*direction[2],vertical
@@ -2745,7 +2746,7 @@ def prepare_physics(field, field_view, build, initial, noise_dim,*,predictor_onl
         if coil:
             B,_=_coil_field_values(refs,point,*metadata,False)
             return (jnp.sqrt(_dot(B,B)),)
-        if vmec:return (_vmec_series(refs,point,metadata['bmnc'])[0],)
+        if vmec:return (_vmec_quantities(refs,point,metadata)[2],)
         model=_KernelField(refs[:nsource],float(field.psi0))
         graph=_flatten(lambda r,theta,z:model.modB_derivatives(r,theta,z)[0],jnp.sqrt(point[0]),point[1],point[2])
         return _evaluate_kernel(graph.jaxpr,graph.consts,jnp.sqrt(point[0]),point[1],point[2])

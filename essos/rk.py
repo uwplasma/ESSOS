@@ -609,7 +609,7 @@ def _padded_spline(knots, coefficients):
     different reduction order can introduce ordinary floating-point changes.
     This setup is outside jit and intended for fixed, nondifferentiated fields.
     """
-    knots, coefficients = np.asarray(knots), np.asarray(coefficients)
+    knots, coefficients = np.asarray(knots), np.moveaxis(np.asarray(coefficients), 0, -1)  # (nint, ..., 4)
     count = len(knots)
     size = 1 << (count-1).bit_length()
     width = 1 << (coefficients.shape[1]-1).bit_length()
@@ -653,12 +653,28 @@ def _kernel_is_finite(value):
     return jax.lax.bitwise_and(bits, mask) != mask
 
 
+def _piecewise_cubic(knots, coef, x):
+    """Value and slope of piecewise cubics stored as (nint, ..., 4) with the cubic coefficient last."""
+    i = jnp.clip(jnp.searchsorted(knots, x, side="right", method="compare_all") - 1, 0, knots.size - 2)
+    c = coef[i]
+    d = x - knots[i]
+    d = jnp.reshape(d, d.shape + (1,) * (c.ndim - 1 - d.ndim))
+    value = ((c[..., 0] * d + c[..., 1]) * d + c[..., 2]) * d + c[..., 3]
+    slope = (3 * c[..., 0] * d + 2 * c[..., 1]) * d + c[..., 2]
+    return value, slope
+
+
 class _KernelField:
-    """Kernel-local Ref adapter; evaluation uses the original field methods."""
-    table = sine_coef = None
-    def modB_derivatives(self, *args):
-        from .boozer import BoozerField
-        return BoozerField.modB_derivatives(self, *args)
+    """Kernel-local Ref adapter of a fixed cosine Fourier Boozer field, evaluated as ``BoozerField`` does."""
+    table = sine_coef = K = None
+    def modB_derivatives(self, r, theta, zeta):
+        a, da = _piecewise_cubic(self.r_knots, self.b_coef, r)
+        phase = self.xm * theta - self.xn * zeta
+        c, s = jnp.cos(phase), jnp.sin(phase)
+        has_m = self.xm > 0
+        f = jnp.where(has_m, r * a, a)
+        df = jnp.where(has_m, a + r * da, da)
+        return (jnp.sum(f * c), jnp.sum(df * c), -jnp.sum(self.xm * a * s), jnp.sum(self.xn * f * s))
 
     def __init__(self, refs, psi0):
         radial, b, flux, profiles, xm, xn = refs
@@ -667,8 +683,7 @@ class _KernelField:
         self.xm, self.xn, self.psi0 = xm[...], xn[...], psi0
 
     def profiles(self, s):
-        from .boozer import BoozerField
-        value, slope = BoozerField.profiles(self, s)
+        value, slope = _piecewise_cubic(self.s_knots, self.profile_coef, s)
         return tuple(value[i] for i in range(3)), tuple(slope[i] for i in range(3))
 
 
@@ -893,22 +908,17 @@ def _prepare_vmec_data(field):
     for width, modes in zip(widths, ((field.xm_nyq, field.xn_nyq), (field.xm, field.xn))):
         arrays.extend(_pad_vmec(np.asarray(value), (width,)) for value in modes)
     powers = []
-    for xm, width, covariant in ((field.xm_nyq, widths[0], False),
-                                 (field.xm_nyq, widths[0], True),
-                                 (field.xm, widths[1], False)):
+    for xm, width in ((field.xm_nyq, widths[0]), (field.xm, widths[1])):
         m = np.asarray(xm).astype(int)
         k = np.minimum(m, 2+m % 2)
-        if covariant:
-            k = np.where(m > 0, np.maximum(k-2, -1), 0)
         powers.append(k)
         arrays.append(_pad_vmec(k, (width,)))
     definitions = dict(field._NYQUIST)
-    definitions.update(rmnc=(False, {}, True), zmns=(False, {}, False))
+    definitions.update(field._GEOMETRY)
     tables = {}
-    for name, (half_grid, options, cosine) in definitions.items():
-        geometry = name in ('rmnc', 'zmns')
-        power_index = 2 if geometry else 1 if name == 'bsubsmns' else 0
-        k = powers[power_index]
+    for name, (half_grid, cosine) in definitions.items():
+        geometry = name in field._GEOMETRY
+        k = powers[int(geometry)]
         width = widths[1 if geometry else 0]
         grid = grids[int(half_grid)]
         pieces = []
@@ -921,15 +931,11 @@ def _prepare_vmec_data(field):
             if not half_grid:
                 m = np.asarray(field.xm if geometry else field.xm_nyq).astype(int)
                 scaled[0] = np.where(m > 0, 2*scaled[1]-scaled[2], scaled[0])
-                if name == 'bsubsmns':
-                    axis = field._bsubs_axis_m1(partner != name)
-                    if axis is not None:
-                        scaled[0] = np.where(m == 1, np.asarray(axis), scaled[0])
             slope = np.asarray(_vmec_radial_slopes(jnp.asarray(scaled)))
             index = len(arrays)
             arrays.extend((_pad_vmec(scaled, (radial_width, width)),
                            _pad_vmec(slope, (radial_width, width))))
-            pieces.append((index, index+1, int(half_grid), len(grid), 6+power_index,
+            pieces.append((index, index+1, int(half_grid), len(grid), 6+int(geometry),
                            4 if geometry else 2, is_cosine))
         tables[name] = tuple(pieces)
     return _VmecData(tuple(arrays), tables)
@@ -949,58 +955,90 @@ def _vmec_chart(y):
 
 
 def _vmec_radial(refs, s, metadata):
+    """Radial factor of every mode at ``s`` with its first and second derivative."""
     values, slopes, grid_index, count, power_index, _, _ = metadata
     grid, k = refs[grid_index], refs[power_index][...]
     ds = grid[1]-grid[0]
     i = jnp.clip(jnp.floor((s-grid[0])/ds).astype(jnp.int32), 0, count-2)
-    u = (s-grid[i])/ds
     a, b = refs[values][i, :], refs[values][i+1, :]
     da, db = refs[slopes][i, :], refs[slopes][i+1, :]
 
     from .fields import _vmec_radial_segment
 
-    interpolated, derivative = jax.jvp(
-        lambda v: _vmec_radial_segment(v, a, b, da, db), (u,), (jnp.ones_like(u),),
-    )
-    derivative = derivative / ds
-
-    def power(value):
+    def mode(value):
         q = jnp.sqrt(jnp.maximum(value, jnp.finfo(value.dtype).tiny))
-        return jnp.where(k == -1, 1/q, jnp.where(k == 0, 1.,
-            jnp.where(k == 1, q, jnp.where(k == 2, q*q, q*q*q))))
+        factor = jnp.where(k == 0, 1., jnp.where(k == 1, q, jnp.where(k == 2, q*q, q*q*q)))
+        return factor*_vmec_radial_segment((value-grid[i])/ds, a, b, da, db)
 
-    factor, dfactor = jax.jvp(power, (s,), (jnp.ones_like(s),))
-    return factor*interpolated, dfactor*interpolated+factor*derivative
+    def first(value):
+        return jax.jvp(mode, (value,), (jnp.ones_like(value),))
+
+    (f, df), (_, d2f) = jax.jvp(first, (s,), (jnp.ones_like(s),))
+    return f, df, d2f
 
 
 def _vmec_series(refs, point, pieces):
+    """Fourier sum of a table with its (s, theta, phi) gradient and Hessian."""
     s, theta, phi = point
     total = None
     for metadata in pieces:
         mode_index, cosine = metadata[-2:]
         m, n = refs[mode_index][...], refs[mode_index+1][...]
+        mn = (None, m, -n)  # d/dtheta and d/dphi of the angle
         angle = m*theta-n*phi
         cos, sin = jnp.cos(angle), jnp.sin(angle)
-        f, df = _vmec_radial(refs, s, metadata)
-        if cosine:
-            value = (jnp.sum(f*cos), (jnp.sum(df*cos), -jnp.sum((m*f)*sin), jnp.sum((n*f)*sin)))
-        else:
-            value = (jnp.sum(f*sin), (jnp.sum(df*sin), jnp.sum((m*f)*cos), -jnp.sum((n*f)*cos)))
-        total = value if total is None else (total[0]+value[0], tuple(a+b for a, b in zip(total[1], value[1])))
+        same, shifted = (cos, -sin) if cosine else (sin, cos)  # the term and its angular derivative
+        f, df, d2f = _vmec_radial(refs, s, metadata)
+        value = jnp.sum(f*same)
+        gradient = (jnp.sum(df*same), jnp.sum(m*f*shifted), jnp.sum(-n*f*shifted))
+        hessian = [[None]*3 for _ in range(3)]
+        hessian[0][0] = jnp.sum(d2f*same)
+        for i in range(1, 3):
+            hessian[0][i] = hessian[i][0] = jnp.sum(mn[i]*df*shifted)
+            for j in range(1, 3):
+                hessian[i][j] = -jnp.sum(mn[i]*mn[j]*f*same)
+        piece = (value, gradient, tuple(tuple(row) for row in hessian))
+        total = piece if total is None else (total[0]+piece[0],
+            tuple(a+b for a, b in zip(total[1], piece[1])),
+            tuple(tuple(a+b for a, b in zip(r, q)) for r, q in zip(total[2], piece[2])))
     return total
 
 
+def _vmec_basis(point, geometry):
+    """Columns e_i of the Jacobian of the position map and their derivatives d_k e_i, as Cartesian tuples."""
+    cos, sin = jnp.cos(point[2]), jnp.sin(point[2])
+    R, dR, d2R = geometry['rmnc']
+    _, dZ, d2Z = geometry['zmns']
+    toroidal = (0, 0, 1)
+    basis = tuple((dR[i]*cos-R*toroidal[i]*sin, dR[i]*sin+R*toroidal[i]*cos, dZ[i]) for i in range(3))
+    derivative = tuple(tuple(
+        (d2R[i][k]*cos-(dR[i]*toroidal[k]+dR[k]*toroidal[i])*sin-R*toroidal[i]*toroidal[k]*cos,
+         d2R[i][k]*sin+(dR[i]*toroidal[k]+dR[k]*toroidal[i])*cos-R*toroidal[i]*toroidal[k]*sin,
+         d2Z[i][k]) for k in range(3)) for i in range(3))
+    return basis, derivative
+
+
 def _vmec_quantities(refs, point, tables):
-    values = {name: _vmec_series(refs, point, tables[name]) for name in
-              ('bmnc', 'gmnc', 'bsubsmns', 'bsubumnc', 'bsubvmnc', 'bsupumnc', 'bsupvmnc')}
-    magnitude, gradient = values['bmnc']
+    """B_cov = g B^contra and the guiding-centre quantities, as ``Vmec.gc_quantities`` evaluates them."""
+    geometry = {name: _vmec_series(refs, point, tables[name]) for name in ('rmnc', 'zmns')}
+    values = {name: _vmec_series(refs, point, tables[name]) for name in ('gmnc', 'bsupumnc', 'bsupvmnc')}
     sqrtg = values['gmnc'][0]
-    covariant = tuple(values[name][0] for name in ('bsubsmns', 'bsubumnc', 'bsubvmnc'))
-    zero = magnitude*0
+    zero = sqrtg*0
     contravariant = zero, values['bsupumnc'][0], values['bsupvmnc'][0]
-    jac = tuple(values[name][1] for name in ('bsubsmns', 'bsubumnc', 'bsubvmnc'))
+    d_contravariant = (zero, zero, zero), values['bsupumnc'][1], values['bsupvmnc'][1]
+    basis, d_basis = _vmec_basis(point, geometry)
+    metric = tuple(tuple(_dot(basis[i], basis[j]) for j in range(3)) for i in range(3))
+    d_metric = tuple(tuple(tuple(_dot(d_basis[i][k], basis[j])+_dot(basis[i], d_basis[j][k])
+                                 for k in range(3)) for j in range(3)) for i in range(3))
+    covariant = tuple(sum(metric[i][j]*contravariant[j] for j in range(3)) for i in range(3))
+    d_covariant = tuple(tuple(sum(d_metric[i][j][k]*contravariant[j]+metric[i][j]*d_contravariant[j][k]
+                                  for j in range(3)) for k in range(3)) for i in range(3))
+    magnitude = jnp.sqrt(_dot(covariant, contravariant))
+    gradient = tuple(sum(d_covariant[i][k]*contravariant[i]+d_contravariant[i][k]*covariant[i]
+                         for i in range(3))/(2*magnitude) for k in range(3))
     curl = tuple(value/sqrtg for value in
-                 (jac[2][1]-jac[1][2], jac[0][2]-jac[2][0], jac[1][0]-jac[0][1]))
+                 (d_covariant[2][1]-d_covariant[1][2], d_covariant[0][2]-d_covariant[2][0],
+                  d_covariant[1][0]-d_covariant[0][1]))
     correction = _cross(covariant, gradient)
     curl_b = tuple(curl[i]/magnitude+correction[i]/magnitude**2/sqrtg for i in range(3))
     curvature = tuple(-value*sqrtg/magnitude for value in _cross(contravariant, curl_b))
@@ -1264,8 +1302,8 @@ def _prepare_gpu_solver(arrays, factory, speed, times, dt0, rtol, atol, max_step
 
 def _prepare_boozer_gpu(field, mass, charge, speed, times, dt0, rtol, atol, max_steps, *,
                          method="dopri8", adaptive=True, interpret=False):
-    if field.table is not None or field.sine_coef is not None:
-        raise ValueError("The CUDA adapter requires a fixed cosine Fourier Boozer field")
+    if field.table is not None or field.sine_coef is not None or getattr(field, "K", None) is not None:
+        raise ValueError("The CUDA adapter requires a fixed cosine Fourier Boozer field without K")
     radial, b = _padded_spline(field.r_knots, field.b_coef)
     flux, profiles = _padded_spline(field.s_knots, field.profile_coef)
     modes = b.shape[1]

@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from netCDF4 import Dataset
-from essos.boozer import BoozerField, _start, _advance, psi0_from_vmec
+from essos.boozer import BoozerField, _start, _advance
 from essos.rk import _boozer_batch as _native_orbits
 from essos.constants import ALPHA_PARTICLE_MASS as MASS, ALPHA_PARTICLE_CHARGE as CHARGE, ONE_EV
 from essos.rk import RKStatus
@@ -35,18 +35,18 @@ def setup(options):
         transform.read_wout(str(options.wout), flux=False)
         transform.run()
         with Dataset(options.wout) as data:
-            psi0 = psi0_from_vmec(data["phi"][-1])
+            dpsi_ds = float(data["phi"][-1]) / (2*np.pi)
         values = {name:np.asarray(getattr(transform, key)) for name,key in (
             ("s_grid","s_b"),("bmnc","bmnc_b"),("xm","xm_b"),("xn","xn_b"),
             ("iota","iota"),("G","Boozer_G"),("I","Boozer_I"))}
         sine = getattr(transform, "bmns_b", None)
         if sine is not None:
             values["bmns"] = np.asarray(sine)
-        values.update(psi0=psi0, nfp=int(transform.nfp), mboz=options.mboz,
+        values.update(dpsi_ds=dpsi_ds, nfp=int(transform.nfp), mboz=options.mboz,
                       nboz=options.nboz, wout_sha256=digest(options.wout))
     else:
         with np.load(options.field_cache) as cache:
-            names = ("s_grid","bmnc","xm","xn","iota","G","I","psi0","nfp","mboz","nboz","wout_sha256")
+            names = ("s_grid","bmnc","xm","xn","iota","G","I","dpsi_ds","nfp","mboz","nboz","wout_sha256")
             values = {name:cache[name] for name in names}
             if "bmns" in cache:
                 values["bmns"] = cache["bmns"]
@@ -54,7 +54,7 @@ def setup(options):
                 int(values["mboz"]) != options.mboz or int(values["nboz"]) != options.nboz):
             raise ValueError("Cached transform does not match --wout/--mboz/--nboz")
     field = BoozerField.from_booz(values["s_grid"], values["bmnc"], values["xm"], values["xn"],
-        values["iota"], values["G"], values["I"], float(values["psi0"]), int(values["nfp"]),
+        values["iota"], values["G"], values["I"], dpsi_ds=float(values["dpsi_ds"]), nfp=int(values["nfp"]),
         mode_tolerance=options.mode_cut, bmns=values.get("bmns"))
     rng = np.random.default_rng(options.seed)
     s = np.full(options.particles, options.birth_s)
