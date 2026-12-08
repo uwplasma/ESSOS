@@ -212,7 +212,7 @@ convergence or kinetic validity; gradients include only supplied dependencies.
 
 Run the [example](examples/particle_tracing/helium_ash_removal.py) as is for the
 manufactured cylinder, or set `COEFFICIENTS` and `WOUT` at its top to a response
-bundle and its wout file ([deck](examples/input_files/helium_ash_removal.toml)).
+bundle and its wout file ([deck](examples/particle_tracing/helium_ash_removal.toml)).
 Its loader documents the required coefficient/provenance bundle and checks the
 WOUT hash and modeled radius; the provider must qualify volumes and transport.
 

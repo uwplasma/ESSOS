@@ -1,6 +1,6 @@
 """Helium residence from exported coefficients or a manufactured cylinder.
 
-Same inputs as ``examples/input_files/helium_ash_removal.toml``. With COEFFICIENTS = None the script solves a
+Same inputs as ``examples/particle_tracing/helium_ash_removal.toml``. With COEFFICIENTS = None the script solves a
 manufactured unit cylinder, which tests the pipeline only. Otherwise COEFFICIENTS is a JSON bundle with
 ``coefficients`` matching evaluate_helium_residence keywords and ``metadata`` with the keys of
 essos.ash._REQUIRED_METADATA (null kappa means absorbing), and WOUT is the equilibrium it was exported for.
