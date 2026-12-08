@@ -1184,7 +1184,8 @@ def _point_dipoles(points, positions, moments, chunk=None):
 
     Each chunk is checkpointed, so only one chunk's temporaries are live, also in reverse mode. The last chunk is
     filled with zero-moment copies of the last dipole. The carry starts at zero times one dipole's field, so that
-    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart).
+    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart). Its gradient is
+    stopped: otherwise reverse mode adds the start's moment cotangent, a second array of all moments, to the scan's.
     """
     n = positions.shape[0]
     if n == 0:
@@ -1208,7 +1209,7 @@ def _point_dipoles(points, positions, moments, chunk=None):
     xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(chunks, chunk, 3),
           jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(chunks, chunk, 3))
     step = jax.checkpoint(lambda B, c: (B + dipole_sum(*c), None))
-    B = lax.scan(step, 0.0 * dipole_sum(positions[:1], moments[:1]), xs)[0]
+    B = lax.scan(step, lax.stop_gradient(0.0 * dipole_sum(positions[:1], moments[:1])), xs)[0]
     return (mu_0 / (4 * jnp.pi)) * B
 
 
