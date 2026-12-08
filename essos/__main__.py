@@ -161,7 +161,7 @@ SCHEMA = {
         "positions": Key("points", None, "m", "start points instead: x, y, z, or s, theta, phi in a wout field"),
         "pitch": Key("pitch", Derived("random in [-1, 1)"), "", "v_parallel / v, one value or one per particle"),
         "seed": Key("integer", 42, "", "seed of the random births, pitches and collisions"),
-        "tolerance": Key("positive", Library("Tracing", "rtol"), "", "relative error per step"),
+        "tolerance": Key("positive", 1e-8, "", "relative error per step"),  # the Diffrax default of Tracing.rtol
         "timestep_s": Key("positive", Library("Tracing", "timestep"), "s",
                           "first trial step; the smallest step with collisions"),
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
