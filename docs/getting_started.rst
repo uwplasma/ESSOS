@@ -56,6 +56,9 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
    * - ``ESSOS_XLA_CACHE``
      - ``~/.cache/essos/xla``
      - The filesystem is slow or small; empty disables it
+   * - ``progress=False`` or ``ESSOS_PROGRESS=0``
+     - a progress bar on long traces
+     - Batch runs
 
 Several nodes
 -------------
