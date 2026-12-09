@@ -101,15 +101,29 @@ def loss_particle_radial_drift_fullorbit(field, particles, **trace):
     particles.to_full_orbit(field)
     return loss_particle_radial_drift(field, particles, **trace)
 
+def _poloidal_angle(dR, dZ):
+    """Angle about the axis point, unwrapped along each orbit: a step has no 2 pi jump where atan2 wraps, provided
+    the orbit turns by less than pi between saved states."""
+    return jnp.unwrap(jnp.arctan2(dZ, dR), axis=1)
+
 def loss_particle_alpha_drift(field, particles, **trace):
     _, _, dR, dZ = _orbit(field, particles, **trace)
-    return jnp.sum(jnp.square(_mean_step(jnp.arctan2(dZ, dR))))
+    return jnp.sum(jnp.square(_mean_step(_poloidal_angle(dR, dZ))))
 
 def loss_particle_drift_angle(field, particles, **trace):
     """Largest angle, in units of pi/2, between a guiding centre's mean drift in the (R, Z) plane about the
-    axis and the poloidal direction: 0 for a closed poloidal orbit, 1 for a purely radial drift."""
+    axis and the poloidal direction: 0 for a closed poloidal orbit turning either way, 1 for a purely radial
+    drift. The mean radial step and the mean poloidal arc ``r dalpha`` are both lengths, so the value does not
+    depend on units, and it is in [0, 1]. An orbit that neither drifts nor turns, such as a trapped orbit whose
+    angle returns to its start, has both means near zero and no defined angle; an orbit with both exactly zero
+    scores 0 with a zero gradient."""
     _, _, dR, dZ = _orbit(field, particles, **trace)
-    return jnp.max(2. / jnp.pi * jnp.absolute(jnp.arctan2(_mean_step(_r_cross(dR, dZ)), _mean_step(jnp.arctan2(dZ, dR)))))
+    r = _r_cross(dR, dZ)
+    arc = jnp.absolute(jnp.average(0.5 * (r[:, 1:] + r[:, :-1]) * jnp.diff(_poloidal_angle(dR, dZ), axis=1), axis=1))
+    drift = jnp.absolute(_mean_step(r))
+    moving = drift + arc > 0  # atan2(0, 0) has no derivative
+    angle = jnp.arctan2(jnp.where(moving, drift, 0.0), jnp.where(moving, arc, 1.0))
+    return jnp.max(2. / jnp.pi * angle)
 
 def loss_particle_rcross_final(field, particles, **trace):
     _, _, dR, dZ = _orbit(field, particles, **trace)

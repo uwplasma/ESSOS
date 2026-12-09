@@ -121,15 +121,16 @@ coil centres, not the magnetic axis, and it does not follow the axis as the
 toroidal angle changes. `_orbit` uses `GuidingCenterAdaptative`,
 `timestep=1e-8`, `maxtime=1e-5`, 300 saved states and `trace_tolerance=1e-5`
 unless you pass others. With $(\Delta R, \Delta Z)$ the offset of the orbit from
-the axis, $r_\times = \sqrt{\Delta R^2 + \Delta Z^2}$, $\alpha = \operatorname{atan2}(\Delta Z, \Delta R)$,
-and $\overline{\Delta f}$ the mean step of $f$ over the saved states:
+the axis, $r_\times = \sqrt{\Delta R^2 + \Delta Z^2}$, $\alpha = \operatorname{atan2}(\Delta Z, \Delta R)$
+unwrapped along the orbit (so it needs less than half a turn between saved
+states), and $\overline{\Delta f}$ the mean step of $f$ over the saved states:
 
 | Function | Value |
 |---|---|
 | `loss_particle_radial_drift` | $\sum_i\overline{\Delta r_\times}^{\,2}$ over particles |
 | `loss_particle_radial_drift_fullorbit` | the same, after converting the particles to full orbits |
 | `loss_particle_alpha_drift` | $\sum_i\overline{\Delta\alpha}^{\,2}$ |
-| `loss_particle_drift_angle` | $\max_i\frac{2}{\pi}\lvert\operatorname{atan2}(\overline{\Delta r_\times}, \overline{\Delta\alpha})\rvert$, in $[0, 2]$: 0 for a closed orbit with $\overline{\Delta\alpha} > 0$, 1 for a purely radial drift, and 2 for a closed orbit with $\overline{\Delta\alpha} < 0$ |
+| `loss_particle_drift_angle` | $\max_i\frac{2}{\pi}\operatorname{atan2}(\lvert\overline{\Delta r_\times}\rvert, \lvert\overline{\bar r_\times\Delta\alpha}\rvert)$, in $[0, 1]$, with $\bar r_\times$ the mean of $r_\times$ over a step: 0 for a closed orbit turning either way, 1 for a purely radial drift |
 | `loss_particle_rcross_final` | norm over particles of the time average of $r_\times$ |
 | `loss_particle_Br` | $\sum\lvert B_r\rvert$ over states and particles, with $B_r$ the Cartesian $\mathbf B$ projected on the unit offset from the axis |
 | `loss_particle_iota(target_iota=0.41)` | $\sum\max(\iota_{\rm target} - \mathbf B\cdot\nabla\alpha/\mathbf B\cdot\nabla\phi,\,0)$ over states and particles |
@@ -140,9 +141,10 @@ $d\alpha/d\phi = R B_\theta/(r_\times B_\phi)$ of the field at each saved
 guiding-centre position, about that fixed circle. It is not the rotational
 transform: it varies along a line and uses a fixed reference, so it needs a
 nonzero toroidal field and a nearly circular geometry about the point to mean
-anything like $\iota$. Use `essos.rotational_transform` for $\iota$. The angle
-uses raw wrapped differences, and $\Delta r_\times$ is in m while
-$\Delta\alpha$ is in rad, so `loss_particle_drift_angle` mixes units.
+anything like $\iota$. Use `essos.rotational_transform` for $\iota$. In
+`loss_particle_drift_angle` the radial step and the poloidal arc
+$\bar r_\times\Delta\alpha$ are both lengths, so its value is the angle between
+the mean drift and the poloidal direction in any unit.
 `loss_particle_radial_drift_fullorbit` converts the particles but uses the
 guiding-centre model unless a full-orbit `model` is passed.
 
