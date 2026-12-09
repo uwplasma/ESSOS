@@ -14,7 +14,7 @@ import pytest
 
 from essos.background_species import JOULE_PER_EV, BackgroundSpecies, nu_D_ab, nu_par_ab, nu_s_ab
 from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS, SPEED_OF_LIGHT
-from essos.dynamics import (LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
+from essos.dynamics import (GuidingCenterCollisionsDiffusion, LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
                             GuidingCenterCollisionsDriftMuStratonovich)
 
 B0 = 2.0
@@ -439,6 +439,28 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
         assert (second - mean**2) / dt < 1e-3 * nu_D
 
 
+@pytest.mark.parametrize("c,rtol", [(0.01, 3e-4), (0.1, 1.5e-2)])
+def test_collision_kick_legendre_decay_rates(c, rtol):
+    """Integrate the kick from full pitch and compare its l=1 and l=2 rates with the Lorentz operator."""
+    from essos.dynamics import _kick_speed_pitch
+
+    particle, species = _electron_in_electron_bath()
+    vt = np.sqrt(2 * 1000.0 * JOULE_PER_EV / particle.mass)
+    v = 1.5 * vt
+    nu_d = float(nu_D_ab(particle.mass, particle.charge, 0, v, X0, species))
+    dt = c / nu_d
+    nodes, weights = np.polynomial.hermite_e.hermegauss(24)
+    normals = np.stack(np.meshgrid(nodes, nodes, indexing="ij"), axis=-1).reshape(-1, 2)
+    increments = jnp.pad(jnp.asarray(normals), ((0, 0), (3, 0))) * np.sqrt(dt)
+    weights = np.outer(weights, weights)
+    weights = weights.ravel() / weights.sum()
+    y0 = _launch("GuidingCenterCollisions", v, 1.0, particle.mass)
+    args = (FIELD, particle, EFIELD, species, 0.0)
+    xi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments))
+    moments = np.array([weights @ xi, weights @ ((3 * xi**2 - 1) / 2)])
+    np.testing.assert_allclose(-np.log(moments) / c, [1., 3.], rtol=rtol)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
 def test_collision_steps_keep_the_isotropic_maxwellian(model):
@@ -517,3 +539,35 @@ def test_collision_kick_has_matching_forward_reverse_and_finite_difference_deriv
     h = 1e-4
     centred = (f(y0 + h * tangent) - f(y0 - h * tangent)) / (2 * h)
     np.testing.assert_allclose(forward, centred, rtol=1e-5, atol=1e-9 * float(np.abs(centred).max()))
+
+
+def _diffusion_metric_curvature(v, xi, species):
+    """Gaussian curvature of the metric diag(1/g^2, 1/h^2) on (v, xi) in which the speed and pitch noise columns
+    g d/dv and h d/dxi are orthonormal: K = g h d/dv(g h_v/h^2) for this diagonal metric."""
+    def gh(v, xi):
+        sigma = GuidingCenterCollisionsDiffusion(0.0, jnp.concatenate([X0, jnp.array([v, xi])]),
+                                                 (FIELD, PARTICLE, EFIELD, species, 1.0))
+        return sigma[3, 3], sigma[4, 4]
+
+    g, h = (lambda v, xi: gh(v, xi)[0]), (lambda v, xi: gh(v, xi)[1])
+    inner = lambda v, xi: g(v, xi) * jax.grad(h)(v, xi) / h(v, xi)**2
+    return g(v, xi) * h(v, xi) * jax.grad(inner)(v, xi)
+
+
+@pytest.mark.parametrize("v,T", [(3e5, 1000.0), (2e6, 10.0), (6e6, 1.0)])
+def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
+    """Two commuting noise columns are coordinate vector fields, so the metric (sigma sigma^T)^-1 in which they
+    are orthonormal is flat; this holds for any two-column factor sigma of D (Kloeden and Platen 1992, sec. 10.3,
+    need commuting columns for strong order 1 of Milstein without the Levy area). The metric of the speed and
+    pitch noise has Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed
+    Coulomb logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here,
+    so the noise of the guiding-centre collision equations does not commute in any coordinates or two-column
+    factorization. Tolerances: 1e-10 relative for the xi independence, 10% for the fast limit, where the speed
+    dependence of ln Lambda changes K by about 1/ln Lambda."""
+    species = _species(T)
+    K = [float(_diffusion_metric_curvature(v, xi, species)) for xi in (0.3, -0.6)]
+    np.testing.assert_allclose(K[0], K[1], rtol=1e-10)
+    nu_par = _rates(_z(v, 0.3), species)[2]
+    assert abs(K[0]) > 1e-2 * float(nu_par)
+    if v > 10 * float(jnp.sqrt(2 * T * JOULE_PER_EV / M)):
+        np.testing.assert_allclose(K[0], 1.5 * float(nu_par), rtol=0.1)

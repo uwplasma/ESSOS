@@ -193,21 +193,26 @@ and is exact for the isotropic diffusion at rest. The rates grow as $1/v^2$ at
 rest while $D$ tends to a constant and $-\nu_s v + D'$ to zero linearly; below
 $10^{-6}$ of the slowest bath thermal speed the rates are taken at that speed and
 the speed drift is scaled linearly to zero. The unit vector $\mathbf n$ of
-the velocity takes a tangent Gaussian step on the unit sphere,
+the velocity takes a tangent Gaussian step on the unit sphere. With
+$c = \nu_D \Delta t$, let $\mathbf n_* = \mathbf n + \sqrt{\nu_D(1 + 5c/2)}
+(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2)$ and set
+$\mathbf n' = \mathbf n_*/|\mathbf n_*|$. Here $\mathbf t_1$ is in the plane of
+$\mathbf n$ and $\mathbf b$, and $\mathbf t_2$ is normal to it.
 
-$$
-\mathbf n \to \frac{\mathbf n + \sqrt{\nu_D}\left(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2\right)}
-{\left|\mathbf n + \sqrt{\nu_D}\left(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2\right)\right|},
-$$
-
-with $\mathbf t_1$ in the plane of $\mathbf n$ and $\mathbf b$ and $\mathbf t_2$ normal to it.
-To first order in $\Delta t$ it gives the pitch equation
-$d\xi = -\nu_D\xi\,dt + \sqrt{(1 - \xi^2)\nu_D}\,dW$. Its transition probability
-depends only on $\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is
-stationary at any step. Then $v = \sqrt u$, $\xi = \mathbf n\cdot\mathbf b$, $v_\parallel = v\xi$
-and $\mu = m_a v^2(1 - \xi^2)/(2B)$ stay in their ranges without reflection or
-clipping, for any $\nu\Delta t$. In $(v, \xi)$ the collisionless rates contain
-$e_a\mathbf E\cdot\dot{\mathbf X}/(m_a v)$ and are singular at $v = 0$ when $\mathbf E \ne 0$; the
+At fixed speed the Legendre moments match the Lorentz decay factors
+$\exp[-\ell(\ell+1)c/2]$ through terms of order $c^2$. Resolve angular relaxation
+with $c \ll 1$, or $\ell(\ell+1)c/2 \ll 1$ for a higher mode of interest.
+At large $c$ the direction tends to the tangent great circle and the
+$\ell = 2$ factor tends to $-1/2$. The transition probability depends only on
+$\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is stationary at
+any step. The map back to $v = \sqrt u$, $\xi = \mathbf n'\cdot\mathbf b$,
+$v_\parallel = v\xi$ and $\mu = m_a v^2(1 - \xi^2)/(2B)$ preserves their ranges.
+At $|\xi| = 1$ the kick's derivative with respect to $\xi$ is generally singular
+because the transverse speed contains $\sqrt{1-\xi^2}$. The code returns a
+finite derivative at the endpoint. In $(v,\xi)$ the collisionless implementation
+divides by $v$, so a launch at $v=0$ can produce $0/0$ even at zero electric field.
+The electric-work contribution to $dv/dt$ has a finite limit at fixed pitch,
+while the pitch rate can diverge when $E_\parallel$ is nonzero. The
 $(v_\parallel, \mu)$ models have no such term. The mean and covariance of the kick divided by
 $\Delta t$ tend to the Ito drift and diffusion of the equations above, so the step
 has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is

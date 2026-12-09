@@ -810,9 +810,9 @@ def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
     and takes the step of the Boozer tracer,
     u -> (v + (-nu_s v + D') dt + sqrt(2 D) dW_0)^2 + 2 D (dW_1^2 + dW_2^2),
     a sum of squares with the moments of that equation to first order; at rest it is exact isotropic diffusion.
-    The direction n of the velocity takes a tangent Gaussian step of variance nu_D dt per direction,
-    n -> (n + sqrt(nu_D) (dW_3 t_1 + dW_4 t_2)) / |...|, which gives dxi = -nu_D xi dt + sqrt((1 - xi^2) nu_D) dW
-    to first order. Its kernel depends only on n . n', so an isotropic pitch distribution is stationary. Both
+    The direction n takes a tangent Gaussian step with variance c (1 + 2.5 c) per direction, where c = nu_D dt.
+    The correction matches Lorentz scattering's Legendre decay through second order in c at fixed speed.
+    The kernel depends only on n . n', so an isotropic pitch distribution is stationary. Both
     steps stay in v >= 0, |xi| <= 1, whatever nu dt and whatever xi on entry. Returns v, xi and (1 - xi^2)
     without cancellation."""
     # The rates grow as 1/v^2 at rest, where D tends to a constant and -nu_s v + D' to zero linearly, as sums
@@ -827,7 +827,7 @@ def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
     s = v + speed_drift*dt + _safe_sqrt(2.*D)*dW[0]
     v_new = _safe_sqrt(s**2 + 2.*D*(dW[1]**2 + dW[2]**2))
     sin = _safe_sqrt(1. - xi**2)
-    kick = _safe_sqrt(nu_D)
+    kick = _safe_sqrt(nu_D * (1. + 2.5 * nu_D * dt))
     # n = (sin, 0, xi) in (e_1, e_2, b); t_1 = (xi, 0, -sin) and t_2 = (0, 1, 0) are tangent to the unit sphere
     n = jnp.array([sin + kick*dW[3]*xi, kick*dW[4], xi - kick*dW[3]*sin])
     norm2 = jnp.sum(n**2)

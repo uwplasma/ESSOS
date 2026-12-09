@@ -160,9 +160,34 @@ speed and of the direction of the velocity (see [](collisions.md)). It keeps
 $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ and stays finite near rest, and it has weak
 order 1 and strong order 1/2. `GuidingCenterCollisionsMuFixed` and
 `GuidingCenterCollisionsMuIto` take the same step. The kick uses all five
-components of the Brownian path; the position carries no noise of its own. The adaptive model
-integrates the Stratonovich equations, with the noise-induced drift in the
-drift term. The solver of these models is set
+components of the Brownian path. The position carries no noise of its own.
+The adaptive guiding-centre model integrates the Stratonovich equations, with
+the noise-induced drift in the drift term.
+
+With the speed and pitch noise $X_1 = g\,\partial_v$ and $X_2 = h\,\partial_\xi$, where
+$g = v\sqrt{\nu_\parallel}$ and $h = \sqrt{(1 - \xi^2)\nu_D}$, the Lie bracket is
+$[X_1, X_2] = g\,(\partial_v h)\,\partial_\xi$, which is nonzero. No other two-column factor of
+the same diffusion tensor commutes either, in any coordinates. Two commuting columns
+would make the metric $(\sigma\sigma^T)^{-1}$, in which they are orthonormal, flat.
+In $(v, \xi)$ its Gaussian curvature is $K = g h\,\partial_v(g\,\partial_v h/h^2)$. $K$
+does not depend on $\xi$ and is nonzero; it tends to $3\nu_\parallel/2$ for
+$v \gg v_t$ and changes sign well below thermal speed
+(`test_collision_noise_does_not_commute_in_any_two_column_factorization`). The curvature is
+a property of the tensor, so the same holds for the $(v_\parallel, \mu)$ models.
+
+For strong order 1 the Milstein step needs the extra term $[X_1, X_2]\,A_{12}$, with
+$A_{12}$ the Levy area of the two Brownian motions over the step (Kloeden and
+Platen 1992, sec. 10.3). Diffrax's Milstein solvers leave it out. The Brownian
+tree below carries space-time and space-time-time Levy areas, which are
+integrals of each component against time, not $A_{12}$. Schemes that use only the
+Brownian increments are in general limited to strong order 1/2 for such noise
+(Clark and Cameron 1980). `SPaRK` lacks $A_{12}$ as well, so switching solver
+does not help. Ensemble quantities (distributions, loss fractions and
+gradients of means) need only the weak order. Pathwise quantities (one
+marker's orbit for a fixed seed, or the gradient of a single orbit) converge
+as $\Delta t^{1/2}$; check them by halving `timestep`.
+
+The solver of each stochastic model is set
 by the model; `solver=` does not apply to them. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle
@@ -203,3 +228,5 @@ parameters of the fields.
 ## References
 
 - P. Kidger, On Neural Differential Equations, PhD thesis, University of Oxford (2021). Diffrax: https://github.com/patrick-kidger/diffrax.
+- J. M. C. Clark and R. J. Cameron, The maximum rate of convergence of discrete approximations for stochastic differential equations, in Stochastic Differential Systems Filtering and Control, Lecture Notes in Control and Information Sciences 25, 162-171 (Springer, 1980). https://doi.org/10.1007/BFb0004007
+- P. E. Kloeden and E. Platen, Numerical Solution of Stochastic Differential Equations (Springer, 1992).
