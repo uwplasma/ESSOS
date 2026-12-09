@@ -67,24 +67,57 @@ form cancels.
 
 ## Monte Carlo steps
 
-**Boozer tracer.** Between guiding-centre steps, an Ito Euler-Maruyama step of
-the pitch-angle and energy-scattering operator updates the speed and the pitch
-$\lambda = v_\parallel/v$ (Boozer and Kuo-Petravic 1981):
+**Boozer tracer.** Between guiding-centre steps, one Ito step of the
+pitch-angle and energy-scattering operator updates the speed and the pitch
+$\lambda = v_\parallel/v$ (Boozer and Kuo-Petravic 1981). The speed obeys
 
 $$
-dv = \left(-\nu_s v + \frac{1}{v^2}\frac{d(v^2 D)}{dv}\right)dt + \sqrt{2D\,dt}\,\xi_1,
+dv = \left(-\nu_s v + \frac{1}{v^2}\frac{d(v^2 D)}{dv}\right)dt + \sqrt{2D}\,dW,
 \qquad D = \frac{v^2\nu_\parallel}{2},
 $$
 
+that is, by Ito's formula, for $u = v^2$,
+
 $$
-d\lambda = -\lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_2,
+du = \left(-2\nu_s v^2 + 6D + 2vD'\right)dt + 2v\sqrt{2D}\,dW.
 $$
 
-with $\xi_{1,2}$ standard normal and $\lambda$ reflected back into $[-1, 1]$.
-The speed update is explicit, and its drift $2D/v$ grows as $v \to 0$. With
-`thermal_cutoff` lowered or set to zero, a particle that reaches speeds far
-below thermal can be kicked to a large speed, so keep the default or a larger
-cutoff.
+The drift $2D/v$ of the first form diverges as $v \to 0$, while the
+coefficients of the second are finite there. The kick moves the velocity by
+$(-\nu_s v + D')\,dt$ along itself plus an isotropic Gaussian of variance
+$2D\,dt$ per direction:
+
+$$
+u_{\rm new} = \left(v + (-\nu_s v + D')\,dt + \sqrt{2D\,dt}\,\xi_0\right)^2 + 2D\,dt\,(\xi_2^2 + \xi_3^2).
+$$
+
+The deflection rate $\nu_D$ does not enter this step. In velocity space the
+perpendicular diffusion $D_\perp = v^2\nu_D/2$ adds $4D_\perp$ to $d\langle v^2\rangle/dt$,
+and the divergence of the diffusion tensor removes the same $4D_\perp$ from the
+drift, so the speed obeys the equation above alone and the pitch step below
+carries the deflection.
+
+Its mean and variance are those of the $u$ equation to first order in $dt$,
+and $u_{\rm new}$ is never negative. The pitch step is
+
+$$
+\lambda_{\rm new} = \lambda - \lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_1,
+$$
+
+reflected back into $[-1, 1]$, with $\xi_{0,1,2,3}$ independent standard
+normals. When the Coulomb logarithm does not depend on the speed (electron
+baths), $D$ tends near rest to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$ with
+$G'(0) = 2/(3\sqrt\pi)$ and $\nu_D \to \nu_\parallel$: collisions are isotropic
+diffusion in velocity, the speed step above is exact in that limit, and the mean of $v^2$
+grows by $6D_0\,dt$. The ion-ion logarithm of a test species that is also in
+the bath uses the test temperature $m_a v^2/3$ and falls toward rest (below
+zero below about $10^{-7}\,v_{tb}$ for protons in a 1 keV proton bath at
+$10^{20}$ m$^{-3}$), so there $D$ is not constant and eventually negative. With
+`thermal_cutoff` lowered or set to zero, the kicks keep the Maxwell speed
+distribution of the bath stationary to an error of order $\nu_s\,dt$, down to
+the lowest speeds. The step is accurate where $\nu_\parallel(v)\,dt \ll 1$ and
+exact near rest; its error is largest at the intermediate speeds where
+$\nu_\parallel(v)\,dt$ is of order one.
 
 **Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
 $\mathbf X$, the speed $v$ and the pitch $\xi = v_\parallel/v$ in the Stratonovich
@@ -101,8 +134,8 @@ $$
 
 where $\dot\xi_{\rm gc}$ is the collisionless pitch rate and the position has no
 noise. In Ito form the drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
-and $-\nu_D\xi$, the Boozer-tracer equations above. The code writes these in
-momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
+and $-\nu_D\xi$, the speed and pitch equations of the Boozer tracer above. The
+code writes these in momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
 
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
 Their diffusion tensor is the velocity-space tensor of the same operator. Its
@@ -221,6 +254,18 @@ gives zero collisions. Where both eigenvalues of $\mathsf D$ vanish, the noise
 matrix is zero. Incompatible array shapes raise. Use it with a general-noise
 Ito integrator. Series replace the direct forms of $c$, $e$ and $j$ below
 $t_b = 1/16$.
+
+## Maxwellian coefficients in Cartesian velocity
+
+`essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
+test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
+temperatures and positive pair Coulomb logs (values or differentiable functions
+of speed squared). See its docstring for shapes, units and conventions.
+
+For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
+`coeff.noise @ coeff.noise.T == 2*coeff.diffusion`, with a general-noise Ito
+integrator. Add the Lorentz force separately. The prescribed bath excludes
+field-particle response and the guiding-center coordinate transformation.
 
 ## Checks
 
