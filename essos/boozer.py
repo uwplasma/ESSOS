@@ -395,7 +395,7 @@ def _kick_coefficients(species, mass, charge, v, point):
     ``D = gamma n c/v_tb``, ``nu_s = gamma n m c/(T_b v_tb)``, ``v^2 nu_D = gamma n (e - c)/v_tb`` and
     ``dD/dv = 2 v dD/ds`` with ``s = v^2``. The rates of ``background_species`` divide ``G(x)`` by ``v^3``.
     """
-    moving = v > 0
+    moving = jnp.asarray(v) > 0
     v_safe = jnp.where(moving, v, 1.0)
 
     def one(b):
@@ -461,7 +461,7 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     w = v + (-nu_s * v + dD) * dt + _root(2 * D * dt) * noise[0]
     v_new = _root(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
     scattering = v2_nu_D * dt > 0  # without deflection the direction is kept
-    moving = v > 0  # at rest nu_D dt is infinite and the new direction uniform
+    moving = jnp.asarray(v) > 0  # at rest nu_D dt is infinite and the new direction uniform
     s = jnp.where(moving & scattering, v2_nu_D * dt / jnp.where(moving, v, 1.0) ** 2, 1.0)
     kappa = _pitch_concentration(s)
     flat = (kappa < 1e-12) | ~moving  # the law is uniform to O(kappa): cos(theta) = 2 U - 1
