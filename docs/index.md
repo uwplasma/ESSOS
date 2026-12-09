@@ -52,6 +52,8 @@ explanation/rotational-transform
 explanation/helium-ash
 explanation/coil-objectives
 explanation/biot-savart
+explanation/fields
+explanation/helium-residence
 ```
 
 ```{toctree}
