@@ -1088,6 +1088,93 @@ def test_mu_collision_stratonovich_correction_matches_noise_derivative(v, xi):
         np.testing.assert_allclose(drift, expected, rtol=1e-5, atol=1e-8 * float(jnp.abs(expected).max()))
 
 
+
+class _UniformParallelE:
+    """E = (0, 0, E0) V/m, parallel to the field of _MuField."""
+
+    def __init__(self, E0):
+        self.E0 = E0
+
+    def E_covariant(self, x):
+        return jnp.array([0.0, 0.0, 1.0]) * self.E0
+
+
+def _absent_bath():
+    return BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([0.]), jnp.array([1e3]))
+
+
+@pytest.mark.parametrize("xi", [0.6, 0.0, 1.0, -1.0])
+def test_speed_pitch_guiding_center_gains_the_work_of_a_parallel_electric_field(xi):
+    """Without collisions, a guiding centre in uniform B with E parallel to B has dv_par/dt = qE/m and constant
+    v_perp, so dv/dt = qE xi/m and dxi/dt = qE (1 - xi^2)/(m v), zero at |xi| = 1 (5.2 keV proton,
+    v = 1e6 m/s, E = 1 kV/m). Analytic result; tolerance 1e-12 relative."""
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    q, m, v, E0 = 1.602176634e-19, PROTON_MASS, 1e6, 1e3
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        drift = lambda E0, y: GuidingCenterCollisionsDrift(
+            0., y, (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0))
+        y = jnp.array([1., 0., 0., v, xi])
+        rates = drift(E0, y)
+        np.testing.assert_allclose(rates[3], q * E0 * xi / m, rtol=1e-12, atol=1e-12 * q * E0 / m)
+        np.testing.assert_allclose(rates[4], q * E0 * (1 - xi**2) / (m * v), rtol=1e-12, atol=1e-12 * q * E0 / (m * v))
+        # d(dv/dt)/dE = q xi/m in forward and reverse mode
+        tangent = jax.jvp(lambda E: drift(E, y)[3], (E0,), (1.0,))[1]
+        np.testing.assert_allclose([tangent, jax.grad(lambda E: drift(E, y)[3])(E0)], q * xi / m, rtol=1e-12,
+                                   atol=1e-12 * q / m)
+
+
+def _circular_tokamak(xyz):
+    """B = B0 R0/R phi_hat + B0 r/(q0 R) theta_hat about the circle R = R0, z = 0 (B0 = 2 T, R0 = 1.2 m, q0 = 2).
+    R B_theta does not depend on theta, so div B = 0. xyz has shape (n, 3)."""
+    x, y, z = xyz[..., 0], xyz[..., 1], xyz[..., 2]
+    R = jnp.sqrt(x**2 + y**2)
+    toroidal = 2.0 * 1.2 / R
+    poloidal = 2.0 / (2.0 * R)  # B_theta / r
+    B_R, B_z = -poloidal * z, poloidal * (R - 1.2)
+    return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
+
+
+@pytest.mark.slow
+def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
+    """The collisionless (v, xi) rates are the mu-fixed guiding-centre equations written in speed and pitch, so
+    W = m v^2/2 + q Phi is constant (Cary and Brizard 2009). 5 keV protons in a circular tokamak field with
+    Phi = 10 kV |x|^2 / m^2, empty bath, Dopri8 at a fixed 1e-8 s step for 1e-6 s, whose truncation
+    error at this step is below rounding. Analytic result: W constant; tolerance 1e-12 relative, and 1e-10 for the
+    reverse-mode derivative dW/dv0 = m v0."""
+    import diffrax
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    from essos.fields import ExternalField
+    potential = type("Potential", (_QuadraticPotential,), {"PHI0": 1e4})()
+    particles = type("P", (), {"mass": PROTON_MASS, "charge": ELEMENTARY_CHARGE})()
+    args = (ExternalField(_circular_tokamak), particles, potential, _absent_bath(), 1.0)
+    v0 = float(np.sqrt(2 * 5000 * ELEMENTARY_CHARGE / PROTON_MASS))
+    xyz = jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02], [1.25, -0.05, 0.0], [1.22, 0.0, -0.03]])
+    y0 = jnp.concatenate([xyz, jnp.full((4, 1), v0), jnp.linspace(-0.8, 0.8, 4)[:, None]], axis=1)
+
+    def energy(y):
+        return 0.5 * PROTON_MASS * y[..., 3]**2 + ELEMENTARY_CHARGE * potential.PHI0 * jnp.sum(y[..., :3]**2, -1)
+
+    def solve(y):
+        saveat = diffrax.SaveAt(ts=jnp.linspace(0, 1e-6, 11))
+        return diffrax.diffeqsolve(diffrax.ODETerm(GuidingCenterCollisionsDrift), diffrax.Dopri8(), 0., 1e-6, 1e-8, y,
+                                   args=args, saveat=saveat, max_steps=101).ys
+
+    def final_energy(v, y):
+        ys = solve(y.at[3].set(v))
+        return energy(ys[-1]), ys
+
+    (_, ys), slope = jax.jit(jax.vmap(jax.value_and_grad(final_energy, has_aux=True)))(y0[:, 3], y0)
+    work = np.asarray(0.5 * PROTON_MASS * (ys[..., 3]**2 - ys[..., :1, 3]**2))
+    total = np.asarray(energy(ys))
+    assert np.max(np.abs(work)) > 1e-2 * 0.5 * PROTON_MASS * v0**2  # the kinetic energy does change
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-12
+    assert np.all(np.abs(np.asarray(ys[..., 4])) <= 1)
+    # W(t) = W(0) = m v0^2/2 + q Phi(x0), so dW(t)/dv0 = m v0
+    np.testing.assert_allclose(slope, PROTON_MASS * v0, rtol=1e-10)
+
+
 def _legacy_positive_charge_start(field, xyz, vpar, total_speed, mass, charge, phase):
     """The pre-fix construction, correct for a positive charge and B not along z."""
     b = field.B_contravariant(xyz) / jnp.linalg.norm(field.B_contravariant(xyz))
