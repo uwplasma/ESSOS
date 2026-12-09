@@ -791,13 +791,20 @@ def test_vmec_collisional_guiding_centers_cross_the_magnetic_axis(model):
     species = BackgroundSpecies(number_species=2, mass_array=jnp.array([ELECTRON_MASS / PROTON_MASS, 2.0]),
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e20, 1e20]),
                                 T_array=jnp.array([1e4, 1e4]))
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=_near_axis_particles(),
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=100, species=species)
+    field = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    kwargs = dict(field=field, particles=_near_axis_particles(), maxtime=2e-5, timestep=1e-8, times_to_trace=100)
+    tracing = Tracing(model=model, species=species, **kwargs)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any()
     assert jnp.isfinite(tracing.trajectories).all()
     assert (s.min(axis=1) < 2e-3).all()
-    assert (s[:, -1] > 1.5 * s.min(axis=1)).all()
+    # Collisions slow 3.5 MeV alphas over about 0.1 s, so over 2e-5 s the orbit is the collisionless one: in the
+    # axis-regular coordinates sqrt(s) (cos theta, sin theta) it stays within 1e-3 of GuidingCenter.
+    reference = Tracing(model="GuidingCenter", **kwargs).trajectories
+
+    def chart(y):
+        return jnp.sqrt(y[..., 0]) * jnp.stack([jnp.cos(y[..., 1]), jnp.sin(y[..., 1])])
+    assert jnp.abs(chart(tracing.trajectories) - chart(reference)).max() < 1e-3
 
 
 def test_tracing_initialization(field, particles,electric_field):

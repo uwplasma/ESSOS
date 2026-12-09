@@ -148,16 +148,21 @@ over the crossing step.
 
 | Model | Solver | Step | Noise dimension |
 |---|---|---|---|
-| `GuidingCenterCollisions` | `StratonovichMilstein` | constant | 5 |
-| `GuidingCenterCollisionsMuFixed` | `StratonovichMilstein` | constant | 5 |
-| `GuidingCenterCollisionsMuIto` | `ItoMilstein` | constant | 5 |
+| `GuidingCenterCollisions` | collision split step | constant | 5 |
+| `GuidingCenterCollisionsMuFixed` | collision split step | constant | 5 |
+| `GuidingCenterCollisionsMuIto` | collision split step | constant | 5 |
 | `GuidingCenterCollisionsMuAdaptative` | `SPaRK` | adaptive, see above | 5 |
 | `FullOrbitCollisions` | `SPaRK` | adaptive, see above | 6 |
 
-The Milstein solvers need commutative noise for their strong order. The
-speed-pitch noise of these models does not satisfy this, so the order is not
-guaranteed. The Stratonovich models carry the noise-induced drift in the drift term, the
-Ito model does not (see [](collisions.md)). The solver of these models is set
+The collision split step of the three constant-step models is a Heun step of
+the collisionless guiding-centre equations followed by a collision kick of the
+speed and of the direction of the velocity (see [](collisions.md)). It keeps
+$\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ and stays finite near rest, and it has weak
+order 1 and strong order 1/2. `GuidingCenterCollisionsMuFixed` and
+`GuidingCenterCollisionsMuIto` take the same step. The kick uses all five
+components of the Brownian path; the position carries no noise of its own. The adaptive model
+integrates the Stratonovich equations, with the noise-induced drift in the
+drift term. The solver of these models is set
 by the model; `solver=` does not apply to them. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle

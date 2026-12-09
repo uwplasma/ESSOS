@@ -1,4 +1,5 @@
 import os
+from typing import ClassVar
 import types
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -797,14 +798,150 @@ def _keep_energy(vpar, mu, E, B, m):
     return jnp.sign(vpar) * jnp.where(positive, jnp.sqrt(jnp.where(positive, kinetic, 1.0)), 0.0), mu
 
 
-# Drift, diffusion, solver and noise dimension of the stochastic models.
+def _safe_sqrt(x):
+    """sqrt(x) for x > 0 and 0 otherwise, with zero slope at 0 instead of the infinite one of sqrt."""
+    return jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.)), 0.)
+
+
+def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
+    """One collision kick of the speed v and the pitch xi, from five Brownian increments dW.
+
+    The speed obeys du = (-2 nu_s v^2 + 6 D + 2 v D') dt + 2 v sqrt(2 D) dW for u = v^2, D = v^2 nu_par / 2,
+    and takes the step of the Boozer tracer,
+    u -> (v + (-nu_s v + D') dt + sqrt(2 D) dW_0)^2 + 2 D (dW_1^2 + dW_2^2),
+    a sum of squares with the moments of that equation to first order; at rest it is exact isotropic diffusion.
+    The direction n of the velocity takes a tangent Gaussian step of variance nu_D dt per direction,
+    n -> (n + sqrt(nu_D) (dW_3 t_1 + dW_4 t_2)) / |...|, which gives dxi = -nu_D xi dt + sqrt((1 - xi^2) nu_D) dW
+    to first order. Its kernel depends only on n . n', so an isotropic pitch distribution is stationary. Both
+    steps stay in v >= 0, |xi| <= 1, whatever nu dt and whatever xi on entry. Returns v, xi and (1 - xi^2)
+    without cancellation."""
+    # The rates grow as 1/v^2 at rest, where D tends to a constant and -nu_s v + D' to zero linearly, as sums
+    # of terms of order 1/v that cancel. Below 1e-6 of the slowest bath thermal speed the rates are taken at
+    # that speed and the speed drift is scaled linearly to zero; D changes there by about 1e-12.
+    v_thermal = jnp.min(jax.vmap(species.get_v_thermal, in_axes=(0, None))(species.species_indeces, points))
+    v_floor = 1e-6*v_thermal
+    v_rates = jnp.maximum(v, v_floor)
+    nu_s, nu_D, nu_par, dnu_par = _collision_rates(v_rates, points, particles, species)
+    D = 0.5*v_rates**2*nu_par
+    speed_drift = (-nu_s*v_rates + v_rates*nu_par + 0.5*v_rates**2*dnu_par)*jnp.minimum(v/v_floor, 1.)
+    s = v + speed_drift*dt + _safe_sqrt(2.*D)*dW[0]
+    v_new = _safe_sqrt(s**2 + 2.*D*(dW[1]**2 + dW[2]**2))
+    sin = _safe_sqrt(1. - xi**2)
+    kick = _safe_sqrt(nu_D)
+    # n = (sin, 0, xi) in (e_1, e_2, b); t_1 = (xi, 0, -sin) and t_2 = (0, 1, 0) are tangent to the unit sphere
+    n = jnp.array([sin + kick*dW[3]*xi, kick*dW[4], xi - kick*dW[3]*sin])
+    norm2 = jnp.sum(n**2)
+    return v_new, n[2]/jnp.sqrt(norm2), (n[0]**2 + n[1]**2)/norm2
+
+
+def _gc_rates_mu(t, initial_condition, args):
+    """Collisionless guiding-centre rates of the state (x, y, z, v_par, mu) scaled by the speed of light."""
+    x, y, z, vpar, mu = initial_condition
+    field, particles, electric_field, species, tag_gc = args
+    dxdt, dvpardt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
+                                             jnp.array([x, y, z]), SPEED_OF_LIGHT*vpar,
+                                             mu=SPEED_OF_LIGHT**2*particles.mass*mu)
+    return jnp.append(tag_gc*dxdt, jnp.array([tag_gc*dvpardt/SPEED_OF_LIGHT, 0.]))
+
+
+def _gc_rates_speed_pitch(t, initial_condition, args):
+    """Collisionless guiding-centre rates of the state (x, y, z, v, xi): d(m v^2/2)/dt = q E . dX/dt at fixed mu,
+    and dxi/dt = (dv_par/dt - xi dv/dt)/v."""
+    x, y, z, v, xi = initial_condition
+    field, particles, electric_field, species, tag_gc = args
+    q, m = particles.charge, particles.mass
+    points = jnp.array([x, y, z])
+    dxdt, dvpardt = _guiding_center_velocity(field, electric_field, q, m, points, xi*v, energy=0.5*m*v**2)
+    dvdt = q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v)
+    return tag_gc*jnp.append(dxdt, jnp.array([dvdt, (dvpardt - xi*dvdt)/v]))
+
+
+def _kick_mu(t, initial_condition, args, dt, dW):
+    """Collision kick of (v_par, mu), scaled by the speed of light; mu = m v^2 (1 - xi^2) / 2B."""
+    x, y, z, vpar, mu = initial_condition
+    field, particles, _, species, _ = args
+    points = jnp.array([x, y, z])
+    m, B = particles.mass, field.AbsB(points)
+    vpar = SPEED_OF_LIGHT*vpar
+    v = _safe_sqrt(vpar**2 + 2.*SPEED_OF_LIGHT**2*m*mu*B/m)
+    xi = vpar/jnp.where(v > 0, v, 1.)
+    v, xi, sin2 = _collision_velocity_kick(v, xi, points, particles, species, dt, dW)
+    return jnp.array([v*xi/SPEED_OF_LIGHT, v**2*sin2/(2.*B*SPEED_OF_LIGHT**2)])
+
+
+def _kick_speed_pitch(t, initial_condition, args, dt, dW):
+    """Collision kick of (v, xi)."""
+    x, y, z, v, xi = initial_condition
+    _, particles, _, species, _ = args
+    v, xi, _ = _collision_velocity_kick(v, xi, jnp.array([x, y, z]), particles, species, dt, dW)
+    return jnp.array([v, xi])
+
+
+class _CollisionKick(diffrax.AbstractTerm):
+    """Term of a collision kick: the control is (dt, dW) and the increment changes the velocity entries 3 and 4.
+
+    ``kick(t, y, args, dt, dW)`` takes the state in the model's own coordinates and all five Brownian
+    increments; the position has no noise of its own. With ``axis_regular`` the state is in the chart of
+    ``_axis_regular`` and with ``flag`` it ends with a failure flag."""
+    kick: object = eqx.field(static=True)
+    path: diffrax.AbstractBrownianPath
+    axis_regular: bool = eqx.field(static=True, default=False)
+    flag: bool = eqx.field(static=True, default=False)
+
+    def vf(self, t, y, args):
+        return y
+
+    def contr(self, t0, t1, **kwargs):
+        return t1 - t0, self.path.evaluate(t0, t1)
+
+    def prod(self, vf, control):
+        raise NotImplementedError("a collision kick is applied by vf_prod")
+
+    def vf_prod(self, t, y, args, control):
+        dt, dW = control
+        state = y[:-1] if self.flag else y
+        native = _from_axis_regular(state) if self.axis_regular else state
+        velocity = self.kick(t, native, args, dt, dW)
+        return jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
+
+
+class _CollisionSplitStep(diffrax.AbstractItoSolver):
+    """Collisionless guiding-centre step (Heun) followed by a collision kick at the new position.
+
+    Lie splitting of a second-order deterministic step and a weak-order-1 kick: weak order 1,
+    strong order 1/2 (the collision noise does not commute)."""
+    term_structure: ClassVar = MultiTerm[tuple[diffrax.AbstractTerm, _CollisionKick]]
+    interpolation_cls: ClassVar = diffrax.LocalLinearInterpolation
+
+    def order(self, terms):
+        return 1
+
+    def strong_order(self, terms):
+        return 0.5
+
+    def init(self, terms, t0, t1, y0, args):
+        return None
+
+    def step(self, terms, t0, t1, y0, args, solver_state, made_jump):
+        del solver_state, made_jump
+        drift, kick = terms.terms
+        dt = drift.contr(t0, t1)
+        f0 = drift.vf_prod(t0, y0, args, dt)
+        y_euler = jax.tree_util.tree_map(jnp.add, y0, f0)
+        f1 = drift.vf_prod(t1, y_euler, args, dt)
+        y_gc = jax.tree_util.tree_map(lambda y, a, b: y + 0.5*(a + b), y0, f0, f1)
+        y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
+        return y1, None, dict(y0=y0, y1=y1), None, diffrax.RESULTS.successful
+
+    def func(self, terms, t0, y0, args):
+        return terms.terms[0].vf(t0, y0, args)
+
+
+# Drift, diffusion (or collision kick), solver and noise dimension of the stochastic models.
 _SDE_MODELS = {
-    'GuidingCenterCollisions': (GuidingCenterCollisionsDrift, GuidingCenterCollisionsDiffusion,
-                                diffrax.StratonovichMilstein, 5),
-    'GuidingCenterCollisionsMuFixed': (GuidingCenterCollisionsDriftMuStratonovich, GuidingCenterCollisionsDiffusionMu,
-                                       diffrax.StratonovichMilstein, 5),
-    'GuidingCenterCollisionsMuIto': (GuidingCenterCollisionsDriftMuIto, GuidingCenterCollisionsDiffusionMu,
-                                     diffrax.ItoMilstein, 5),
+    'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
+    'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
+    'GuidingCenterCollisionsMuIto': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
                                             GuidingCenterCollisionsDiffusionMu, diffrax.SPaRK, 5),
     'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
@@ -1388,8 +1525,11 @@ class Tracing():
             # evaluates the path one step past it.
             bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
-            terms = MultiTerm(ODETerm(flagged(self._vector_field(drift))),
-                              ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm))
+            if solver is _CollisionSplitStep:
+                noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag)
+            else:
+                noise = ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm)
+            terms = MultiTerm(ODETerm(flagged(self._vector_field(drift))), noise)
             solver = solver()
         else:
             terms = ODETerm(flagged(self.ODE_term.vector_field))

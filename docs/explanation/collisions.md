@@ -171,6 +171,53 @@ $h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
 each of these against the analytic tensor and that a Maxwellian at the
 background temperature has zero flux.
 
+**Constant-step solution.** `GuidingCenterCollisions`,
+`GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto` take each step
+as a collisionless guiding-centre step (Heun) followed by a collision kick at
+the new position. $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ are boundaries of these
+coordinates, not of velocity space: $(v, \xi)$ and $(v_\parallel, \mu)$ are polar
+coordinates of the gyro-averaged velocity. A step of the SDE in these coordinates
+overshoots them, and near rest its rates grow as $1/v^2$. The kick steps the
+speed and the direction of the velocity separately, from five Brownian
+increments; the position has no noise.
+
+The speed takes the step of the Boozer tracer above, in $u = v^2$,
+
+$$
+u \to \left(v + (-\nu_s v + D')\,\Delta t + \sqrt{2D}\,\Delta W_0\right)^2 + 2D\left(\Delta W_1^2 + \Delta W_2^2\right),
+\qquad D = \frac{v^2\nu_\parallel}{2},
+$$
+
+a sum of squares that reproduces the first two moments of the speed equation
+and is exact for the isotropic diffusion at rest. The rates grow as $1/v^2$ at
+rest while $D$ tends to a constant and $-\nu_s v + D'$ to zero linearly; below
+$10^{-6}$ of the slowest bath thermal speed the rates are taken at that speed and
+the speed drift is scaled linearly to zero. The unit vector $\mathbf n$ of
+the velocity takes a tangent Gaussian step on the unit sphere,
+
+$$
+\mathbf n \to \frac{\mathbf n + \sqrt{\nu_D}\left(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2\right)}
+{\left|\mathbf n + \sqrt{\nu_D}\left(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2\right)\right|},
+$$
+
+with $\mathbf t_1$ in the plane of $\mathbf n$ and $\mathbf b$ and $\mathbf t_2$ normal to it.
+To first order in $\Delta t$ it gives the pitch equation
+$d\xi = -\nu_D\xi\,dt + \sqrt{(1 - \xi^2)\nu_D}\,dW$. Its transition probability
+depends only on $\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is
+stationary at any step. Then $v = \sqrt u$, $\xi = \mathbf n\cdot\mathbf b$, $v_\parallel = v\xi$
+and $\mu = m_a v^2(1 - \xi^2)/(2B)$ stay in their ranges without reflection or
+clipping, for any $\nu\Delta t$. In $(v, \xi)$ the collisionless rates contain
+$e_a\mathbf E\cdot\dot{\mathbf X}/(m_a v)$ and are singular at $v = 0$ when $\mathbf E \ne 0$; the
+$(v_\parallel, \mu)$ models have no such term. The mean and covariance of the kick divided by
+$\Delta t$ tend to the Ito drift and diffusion of the equations above, so the step
+has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is
+stationary up to the first-order bias of the step, of order $\nu_s\Delta t$; the
+stationary-distribution test in `tests/test_collision_mu_drifts.py` checks
+$\langle\xi^2\rangle = 1/3$, $\langle m_a v^2/2\rangle = 3T/2$ and the fraction of slow
+markers. The Stratonovich and Ito drifts above remain the equations of
+`GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
+functions.
+
 **Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
 
 $$
