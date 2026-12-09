@@ -156,17 +156,18 @@ over the crossing step.
 
 The noise of the three constant-step models does not commute, so their
 Milstein solvers have strong order 1/2 and, for coefficients that are smooth
-along the path (away from $|\xi| = 1$), weak order 1.
+along the path (away from $|\xi| = 1$), weak order 1. Strong order 1/2 is the
+asymptotic rate; at coarse steps the measured slope can be larger.
 
 With the speed and pitch noise $X_1 = g\,\partial_v$ and $X_2 = h\,\partial_\xi$, where
 $g = v\sqrt{\nu_\parallel}$ and $h = \sqrt{(1 - \xi^2)\nu_D}$, the Lie bracket is
-$[X_1, X_2] = g\,(\partial_v h)\,\partial_\xi$, which is nonzero. No other factor of the
-same diffusion tensor commutes either, in any coordinates. Commuting columns
+$[X_1, X_2] = g\,(\partial_v h)\,\partial_\xi$, which is nonzero. No other two-column factor of
+the same diffusion tensor commutes either, in any coordinates. Two commuting columns
 would make the metric $(\sigma\sigma^T)^{-1}$, in which they are orthonormal, flat.
 In $(v, \xi)$ its Gaussian curvature is $K = g h\,\partial_v(g\,\partial_v h/h^2)$. $K$
 does not depend on $\xi$ and is nonzero; it tends to $3\nu_\parallel/2$ for
 $v \gg v_t$ and changes sign well below thermal speed
-(`test_collision_noise_does_not_commute_in_any_factorization`). The curvature is
+(`test_collision_noise_does_not_commute_in_any_two_column_factorization`). The curvature is
 a property of the tensor, so the same holds for the $(v_\parallel, \mu)$ models.
 
 For strong order 1 the Milstein step needs the extra term $[X_1, X_2]\,A_{12}$, with
@@ -175,8 +176,11 @@ Platen 1992, sec. 10.3). Diffrax's Milstein solvers leave it out. The Brownian
 tree below carries space-time and space-time-time Levy areas, which are
 integrals of each component against time, not $A_{12}$. Schemes that use only the
 Brownian increments are in general limited to strong order 1/2 for such noise
-(Clark and Cameron 1980). Distributions and loss fractions depend on the weak
-order.
+(Clark and Cameron 1980). `SPaRK` lacks $A_{12}$ as well, so switching solver
+does not help. Ensemble quantities (distributions, loss fractions and
+gradients of means) need only the weak order. Pathwise quantities (one
+marker's orbit for a fixed seed, or the gradient of a single orbit) converge
+as $\Delta t^{1/2}$; check them by halving `timestep`.
 
 The Stratonovich models carry the noise-induced drift in the drift term, the
 Ito model does not (see [](collisions.md)). The solver of these models is set

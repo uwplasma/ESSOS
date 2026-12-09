@@ -335,14 +335,15 @@ def _diffusion_metric_curvature(v, xi, species):
 
 
 @pytest.mark.parametrize("v,T", [(3e5, 1000.0), (2e6, 10.0), (6e6, 1.0)])
-def test_collision_noise_does_not_commute_in_any_factorization(v, T):
-    """Noise columns that commute are coordinate vector fields, so the metric (sigma sigma^T)^-1 in which they are
-    orthonormal is flat; this holds for any factor sigma of D (Kloeden and Platen 1992, sec. 10.3, need commuting
-    columns for strong order 1 of Milstein without the Levy area). The metric of the speed and pitch noise has
-    Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed Coulomb
-    logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here, so the noise of the three fixed-step collision models
-    does not commute in any coordinates or factorization. Tolerances: 1e-10 relative for the xi independence,
-    10% for the fast limit, where the speed dependence of ln Lambda changes K by about 1/ln Lambda."""
+def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
+    """Two commuting noise columns are coordinate vector fields, so the metric (sigma sigma^T)^-1 in which they
+    are orthonormal is flat; this holds for any two-column factor sigma of D (Kloeden and Platen 1992, sec. 10.3,
+    need commuting columns for strong order 1 of Milstein without the Levy area). The metric of the speed and
+    pitch noise has Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed
+    Coulomb logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here,
+    so the noise of the three fixed-step collision models does not commute in any coordinates or two-column
+    factorization. Tolerances: 1e-10 relative for the xi independence, 10% for the fast limit, where the speed
+    dependence of ln Lambda changes K by about 1/ln Lambda."""
     species = _species(T)
     K = [float(_diffusion_metric_curvature(v, xi, species)) for xi in (0.3, -0.6)]
     np.testing.assert_allclose(K[0], K[1], rtol=1e-10)
