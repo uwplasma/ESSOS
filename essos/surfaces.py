@@ -218,7 +218,8 @@ def _B_on_surface(surface, field, chunk_size):
     if chunk >= len(points) and mesh is None:
         B = vmap(field.B)(points)
     else:
-        B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
+        # A lambda, not the bound method: hashing field.B would hash field, whose array leaves are tracers here.
+        B = chunk_map(jax.checkpoint(lambda x: field.B(x)), points, chunk_size=min(chunk, len(points)), mesh=mesh)
     return B.reshape(surface.nphi, surface.ntheta, 3)
 
 
