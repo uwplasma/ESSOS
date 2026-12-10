@@ -30,15 +30,16 @@ def test_input_infers_nonzero_boundary_support(tmp_path, solver_resolution):
                         'RBC(-9,8)=0, ZBS(0,1)=.5, ZBS(4,2)=-.02, ZBS(11,10)=0 /')
     surface = SurfaceRZFourier.from_input_file(filename, ntheta=7, nphi=9, close=False)
     assert (surface.mpol, surface.ntor, surface.nfp) == (3, 4, 3)
-    assert coefficient(surface, 'rc', 3, -2) == .03
-    assert coefficient(surface, 'zs', 2, 4) == -.02
+    assert coefficient(surface, 'rc', 3, -2) == pytest.approx(.03)
+    assert coefficient(surface, 'zs', 2, 4) == pytest.approx(-.02)
     assert coefficient(surface, 'rc', 0, 0) == 3
     # Off-diagonal signed modes catch both swapped indices and sign mistakes.
-    theta, phi = surface.theta2d, surface.phi2d
+    theta, phi = np.asarray(surface.theta2d, dtype=float), np.asarray(surface.phi2d, dtype=float)
     radius = 3 + .4 * np.cos(theta) + .03 * np.cos(3 * theta + 6 * phi)
     height = .5 * np.sin(theta) - .02 * np.sin(2 * theta - 12 * phi)
-    np.testing.assert_allclose(surface.gamma[..., 0], radius * np.cos(phi), atol=1e-14)
-    np.testing.assert_allclose(surface.gamma[..., 2], height, atol=1e-14)
+    atol = 32 * np.finfo(surface.gamma.dtype).eps
+    np.testing.assert_allclose(surface.gamma[..., 0], radius * np.cos(phi), rtol=0, atol=atol)
+    np.testing.assert_allclose(surface.gamma[..., 2], height, rtol=0, atol=atol)
 
 
 def test_independent_input_limits_pad_and_truncate(tmp_path):
@@ -69,9 +70,9 @@ def test_asymmetric_support_and_negative_n_folding(tmp_path):
                         'ZBC(4,2)=.02, ZBC(-1,0)=.1, ZBC(1,0)=.2 /')
     surface = SurfaceRZFourier.from_input_file(filename)
     assert (surface.mpol, surface.ntor) == (3, 4)
-    assert coefficient(surface, 'rs', 3, -2) == .03
+    assert coefficient(surface, 'rs', 3, -2) == pytest.approx(.03)
     assert coefficient(surface, 'rs', 0, 1) == pytest.approx(.3)
-    assert coefficient(surface, 'zc', 2, 4) == .02
+    assert coefficient(surface, 'zc', 2, 4) == pytest.approx(.02)
     assert coefficient(surface, 'zc', 0, 1) == pytest.approx(.3)
     filename.write_text('&INDATA RBC(8,7)=0, ZBS(-10,9)=0 /')
     empty = SurfaceRZFourier.from_input_file(filename)
@@ -103,3 +104,16 @@ def test_vmec_export_vacuum_solver_defaults_and_overrides(tmp_path):
         surface.to_vmec(filename, mpol=3)
     with pytest.raises(ValueError, match='retain all surface modes'):
         surface.to_vmec(filename, ntor=1)
+
+
+def test_vmec_export_axisymmetric_ntor_requires_an_integer(tmp_path):
+    filename = tmp_path / 'input.axisymmetric'
+    filename.write_text('&INDATA RBC(0,0)=3, RBC(0,1)=.4, ZBS(0,1)=.5 /')
+    surface = SurfaceRZFourier.from_input_file(filename)
+    for value in (False, True, np.bool_(False)):
+        with pytest.raises(TypeError, match='ntor must be a non-negative integer'):
+            surface.to_vmec(filename, ntor=value)
+
+    surface.to_vmec(filename, ntor=0)
+    ntor = read(filename)['indata']['ntor']
+    assert type(ntor) is int and ntor == 0

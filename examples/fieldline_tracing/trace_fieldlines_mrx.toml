@@ -1,0 +1,8 @@
+geometry = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+# To load a relaxed field, set checkpoint and use its original geometry and zeta convention.
+# checkpoint = "state_000005.h5"
+# zeta = "axis-normal"
+resolution = [5, 8, 8]
+degree = 2
+starting_s = [0.25, 0.50]
+field_periods = 8

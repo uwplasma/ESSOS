@@ -15,7 +15,7 @@ from vmex.core import virtual_casing as vc
 
 from essos.coils import Coils
 from essos.fields import BiotSavart
-from essos.objective_functions import loss_coil_separation, loss_coil_surface_distance
+from essos.objective_functions import coil_separation, loss_coil_separation, loss_coil_surface_distance, loss_linkingnumber
 from essos.surfaces import surfacerzfourier_from_boundary
 
 NPHI, NTHETA, VC_DIGITS = 24, 24, 4
@@ -121,6 +121,8 @@ print("Normalized total-pressure jump RMS = "
       f"{float(jnp.sqrt(jnp.sum(interface.weights * pressure_error**2))):.3e}")
 print(f"Coil lengths = {np.asarray(coils.length[:n_current])}")
 print(f"Maximum curvature = {float(jnp.max(coils.curvature)):.3f} 1/m")
+print(f"Exact coil separation: {coil_separation(coils):.3f} m (target {COIL_DISTANCE_LIMIT} m)")
+print(f"Coil linking number: {round(float(loss_linkingnumber(coils)))}")
 
 # Save and plot results
 coils.to_json("ESSOS_biot_savart_LandremanPaulQA_beta0p5_bootstrap.json")

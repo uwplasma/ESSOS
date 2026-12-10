@@ -1,3 +1,4 @@
+"""Trace full-orbit and guiding-center protons in the Landreman-Paul QA coil field and plot Poincare sections."""
 import os
 from functools import partial
 from time import time
