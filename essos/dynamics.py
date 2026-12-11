@@ -808,7 +808,7 @@ def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
     """One collision kick of the speed v and the pitch xi from five Brownian increments dW: the kick of
     :func:`essos.boozer.collision_kick`, a speed step in v^2 and a von Mises-Fisher turn of the direction. Returns v,
     xi and 1 - xi^2 without cancellation."""
-    noise = dW[jnp.array([0, 3, 1, 2, 4])] / jnp.sqrt(jnp.where(dt > 0, dt, 1.))  # speed: 0, 1, 2; direction: 3, 4
+    noise = dW[jnp.array([0, 3, 1, 2, 4])] / jnp.sqrt(jnp.where(dt > 0, dt, 1.))  # dW 0, 1, 2 drive the speed, dW 3, 4 the direction
     return _velocity_kick(species, particles.mass, particles.charge, v, xi, points, dt, noise)
 
 

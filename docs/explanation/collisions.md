@@ -230,7 +230,7 @@ probability depends only on $\mathbf n\cdot\mathbf n'$, so it multiplies each
 Legendre moment $\langle P_\ell(\xi)\rangle$ by a factor $\lambda_\ell(c)$:
 $\lambda_1 = e^{-c}$ exactly, the Lorentz factor, at any step, and
 $\lambda_2 = 1 - 3L(\kappa)/\kappa$ against the Lorentz $e^{-3c}$, a difference of
-$10^{-6}$ at $c = 0.01$, $9\times10^{-4}$ at $c = 0.1$ and at most 0.036, near $c = 1$.
+$10^{-6}$ at $c = 0.01$, $9\times10^{-4}$ at $c = 0.1$ and at most 0.040, near $c = 0.73$.
 Slow markers, whose $\nu_D$ grows as $v^{-2}$ below thermal speed, take large
 $c$ at any practical step; their mean pitch still decays at the Lorentz rate, and
 an isotropic pitch distribution is stationary at any step. The map back to

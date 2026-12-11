@@ -438,11 +438,11 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
         assert (second - mean**2) / dt < 1e-3 * nu_D
 
 
-@pytest.mark.parametrize("c", [0.01, 0.1, 0.5, 1.0, 5.0])
+@pytest.mark.parametrize("c", [0.01, 0.1, 0.5, 0.73, 1.0, 5.0])
 def test_collision_kick_legendre_factors(c):
     """One kick from full pitch at c = nu_D dt. Lorentz scattering multiplies <P_l(xi)> by exp(-l(l+1) c/2)
     (Helander and Sigmar 2002, ch. 3). The von Mises-Fisher turn has <cos theta> = L(kappa) = exp(-c), so l = 1 is
-    exact at any c, and <P_2> = 1 - 3 L(kappa)/kappa, within 0.036 of exp(-3c) (the largest gap, near c = 1).
+    exact at any c, and <P_2> = 1 - 3 L(kappa)/kappa, within 0.041 of exp(-3c) (the largest gap is 0.040, near c = 0.73).
     24 x 24 Gauss-Hermite nodes in the two direction normals."""
     from essos.boozer import _langevin, _pitch_concentration
     from essos.dynamics import _kick_speed_pitch
@@ -464,7 +464,7 @@ def test_collision_kick_legendre_factors(c):
     np.testing.assert_allclose(weights @ xi, np.exp(-c), rtol=1e-6)
     np.testing.assert_allclose(weights @ ((3 * xi**2 - 1) / 2), 1 - 3 * float(_langevin(kappa)[0]) / kappa,
                                rtol=1e-5, atol=1e-6)
-    assert abs(weights @ ((3 * xi**2 - 1) / 2) - np.exp(-3 * c)) < 0.036
+    assert abs(weights @ ((3 * xi**2 - 1) / 2) - np.exp(-3 * c)) < 0.041
 
 
 @pytest.mark.slow
