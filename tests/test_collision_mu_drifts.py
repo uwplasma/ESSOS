@@ -39,6 +39,11 @@ class _UniformField:
     def sqrtg(self, x):
         return 1.0
 
+    B = B_contravariant
+
+    def to_xyz(self, x):
+        return x
+
 
 class _NoE:
     def E_covariant(self, x):
@@ -600,3 +605,40 @@ def test_speed_pitch_model_starts_at_rest_with_finite_values_and_gradients():
     assert np.isfinite(grad)
     h = 1e-4 * vt
     np.testing.assert_allclose(grad * h, float(mean_v2(h) - mean_v2(0.0)), atol=1e-2 * abs(float(mean_v2(h) - mean_v2(0.0))) + 1e-12)
+
+
+def _tracing_pitch(model, xi0, n, nu_D_t, **kwargs):
+    """Protons in a 1 keV proton and electron bath at 1e20 on the uniform field, traced by Tracing to nu_D t = nu_D_t:
+    final xi and the states at five saved times."""
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, Tracing, _collision_rates
+    species = BackgroundSpecies(2, jnp.array([1.0, ELECTRON_MASS / PROTON_MASS]), jnp.array([1., -1.]),
+                                jnp.array([1e20, 1e20]), jnp.array([1e3, 1e3]))
+    particles = Particles(jnp.tile(X0, (n, 1)), jnp.full(n, xi0), charge=Q, mass=M, energy=1e3 * JOULE_PER_EV)
+    nu_D = float(_collision_rates(float(particles.total_speed), X0, PARTICLE, species)[1])
+    if "Fixed" in model:
+        kwargs["timestep"] = 0.003 / nu_D
+    y = np.asarray(Tracing(field=FIELD, model=model, particles=particles, species=species, maxtime=nu_D_t / nu_D,
+                           times_to_trace=5, progress=False, **kwargs).trajectories)
+    v = np.sqrt((y[:, -1, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, -1, 4] * SPEED_OF_LIGHT**2 * B0)
+    return y[:, -1, 3] * SPEED_OF_LIGHT / v, y
+
+
+def test_adaptive_mu_model_stays_finite_with_mu_nonnegative_at_a_loose_tolerance():
+    """A SPaRK step or stage across mu = 0 is a step through v_perp = 0: mu is reflected and the fields are taken at
+    |mu|, in the manner of the symmetrized Euler scheme of Berkaoui, Bossy and Diop (2008). From xi = 0.9999 over two deflection times at
+    rtol = 1e-3, 7 of 64 markers turned NaN and mu reached -65 mu0."""
+    _, y = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.9999, 64, 2.0, rtol=1e-3)
+    assert np.isfinite(y).all() and (y[:, :, 4] >= 0).all()
+
+
+@pytest.mark.slow
+def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole():
+    """Markers launched at xi = 0.999 reach mu = 0, where the adaptive steps differ from the unreflected scheme. At
+    the default rtol their pitch after 0.3 / nu_D has the Legendre moments <P_1> and <P_2> of the fixed-step model at
+    nu_D dt = 0.003, within four standard errors of the difference, 128 markers each."""
+    xi_a, _ = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.999, 128, 0.3)
+    xi_f, _ = _tracing_pitch("GuidingCenterCollisionsMuFixed", 0.999, 128, 0.3)
+    for P in (lambda x: x, lambda x: 1.5 * x**2 - 0.5):
+        a, f = P(xi_a), P(xi_f)
+        assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / a.size + f.var() / f.size)
