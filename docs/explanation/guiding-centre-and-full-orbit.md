@@ -104,10 +104,10 @@ orbit by `gc_to_fullorbit`, at the gyrophase `phase_angle_full_orbit`.
 | Model | Equation | Parameter |
 |---|---|---|
 | `FieldLine`, `FieldLineAdaptative` | $d\mathbf x/dt = \mathbf B$ | $t$ in m/T |
-| `FieldLineArclength` | $d\mathbf x/d\ell = \mathbf b$ | arclength in m for Cartesian fields; independent of the field scale |
+| `FieldLineArclength` | $d\mathbf x/d\ell = \mathbf b$ | arclength in m; independent of the field scale |
 | `FieldLineToroidal` | $d\mathbf x/d\phi = \mathbf B/B^\phi$ | toroidal angle, for flux-coordinate fields |
 
-For a flux-coordinate field the model normalizes the contravariant components by their Euclidean norm, which is not the physical arclength, so use it with Cartesian fields. `trace_field_lines` picks the model from the extent you give, and
+For a flux-coordinate field the model divides the contravariant components $B^i$ by the metric norm $|B|$ (`field.AbsB`), so $\ell$ is the physical arclength there too. `trace_field_lines` picks the model from the extent you give, and
 `connection_length` traces both ways to a wall.
 
 ## References
