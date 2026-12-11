@@ -59,7 +59,7 @@ In the thermal form the test speed enters the relative energy through the test
 temperature $T_a = m_a v^2/(3e)$ in eV, and the screening is by the bath
 populations of $b$ and of the test species, each at its bath temperature, so the
 logarithm stays finite and positive down to rest. As in the pair formula, no
-other species screens, and a like pair counts its population twice. The other ordering conditions of the
+other species screens, and a like pair counts its one population once. The other ordering conditions of the
 Formulary are not tested. Without an electron bath the electron density follows
 from quasineutrality and the electron temperature is the test temperature. The
 logarithm depends on the speed, and its derivative enters the derivatives of the
@@ -203,8 +203,8 @@ $h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
 each of these against the analytic tensor and that a Maxwellian at the
 background temperature has zero flux.
 
-**Constant-step solution.** `GuidingCenterCollisions`,
-`GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto` take each step
+**Constant-step solution.** `GuidingCenterCollisions` and
+`GuidingCenterCollisionsMuFixed` take each step
 as a collisionless guiding-centre step (Heun) followed by a collision kick at
 the new position. $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ are boundaries of these
 coordinates, not of velocity space: $(v, \xi)$ and $(v_\parallel, \mu)$ are polar
@@ -267,8 +267,8 @@ has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is
 stationary up to the first-order bias of the step, of order $\nu_s\Delta t$; the
 stationary-distribution test in `tests/test_collision_mu_drifts.py` checks
 $\langle\xi^2\rangle = 1/3$, $\langle m_a v^2/2\rangle = 3T/2$ and the fraction of slow
-markers. `GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto`
-are the same model under two names and give identical results. The
+markers. `GuidingCenterCollisionsMuIto` is another name for
+`GuidingCenterCollisionsMuFixed`. The
 Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.

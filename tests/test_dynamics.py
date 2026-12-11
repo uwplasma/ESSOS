@@ -360,7 +360,6 @@ def test_vmec_axis_events_cover_every_guiding_center_stepper():
         "GuidingCenter",
         "GuidingCenterAdaptative",
         "GuidingCenterCollisions",
-        "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
         "GuidingCenterCollisionsMuAdaptative",
     }
@@ -876,6 +875,7 @@ def test_tracing_trace_collisions_ito(field, particles,electric_field):
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
+    assert tracing.model == 'GuidingCenterCollisionsMuFixed'  # another name for the same split step
 
 def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     x = jnp.linspace(1, 2, particles.nparticles)
