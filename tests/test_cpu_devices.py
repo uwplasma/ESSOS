@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -70,3 +71,26 @@ def test_import_after_jax_started_reports_the_device_count_in_use(env, says):
     assert lines == (["ESSOS: JAX was started before essos was imported, so 1 CPU device(s) are in use instead of 3; "
                       "import essos first, or set ESSOS_CPU_DEVICES or "
                       "XLA_FLAGS=--xla_force_host_platform_device_count=N before starting Python."] if says else [])
+
+
+@pytest.mark.parametrize("cpu_devices, says", [(1, True), (3, False), (None, False)])
+def test_started_jax_branches_in_process(monkeypatch, capsys, cpu_devices, says):
+    # The subprocess tests above are not measured by coverage; this runs the same lines here against a stand-in JAX
+    # whose backends already started (cpu_devices None: no CPU backend at all).
+    import essos
+
+    def devices(_platform):
+        if cpu_devices is None:
+            raise RuntimeError("no CPU backend")
+        return [None] * cpu_devices
+
+    def update(_name, _value):
+        raise RuntimeError("backends already initialized")
+
+    config = types.SimpleNamespace(jax_num_cpu_devices=-1, update=update)
+    monkeypatch.setitem(sys.modules, "jax", types.SimpleNamespace(config=config, devices=devices))
+    monkeypatch.setenv("ESSOS_CPU_DEVICES", "3")
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    with open(essos.__file__) as source:
+        exec(compile(source.read(), essos.__file__, "exec"), {"__name__": "essos"})
+    assert ("ESSOS:" in capsys.readouterr().err) == says
