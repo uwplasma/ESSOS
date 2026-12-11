@@ -18,7 +18,8 @@ class BackgroundSpecies():
 
     ``n_array`` [m^-3] and ``T_array`` [eV] hold one value per species, or,
     with ``radial_grid``, one profile per species sampled on that grid of the
-    first coordinate of the traced points (``s`` for a VMEC field), shape
+    first coordinate of the traced points, which is ``s`` for a guiding centre in a
+    VMEC or MRX field (``Tracing`` rejects a grid elsewhere), shape
     ``(number_species, len(radial_grid))``. Profiles are interpolated
     linearly and held constant beyond the ends of the grid.
     """
@@ -124,8 +125,8 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     temperature of the background electrons. Ion-ion uses the mixed thermal
     eq. (c), with the test-particle temperature m_a v^2/3 in the relative energy
     and the bath populations of both species, at their bath temperatures, in the
-    screening (a like pair counts its population twice, as the pair formula
-    does). When the test particle is faster than the rms speed of b, it uses
+    screening (a like pair counts its population once). When the test
+    particle is faster than the rms speed of b, it uses
     the fast-ion (beam) eq. (d).
     Without background electrons a quasineutral electron density at the
     test-particle temperature is assumed; for an electron test particle that
@@ -154,7 +155,9 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     mua, mub = ma/mp, mb/mp
     # The bath population of the test species screens at its bath temperature. Ta = m_a v^2/3 enters only the
     # relative energy: as a screening temperature it would vanish at rest.
-    own = jnp.isclose(species.mass, ma, atol=0) & jnp.isclose(species.charge, ea, atol=0)
+    # A like pair screens once: the population of b is already in the first term.
+    own = (jnp.isclose(species.mass, ma, atol=0) & jnp.isclose(species.charge, ea, atol=0)
+           & (jnp.arange(species.number_species) != species_b))
     screening = safe(nb*Zb**2/Tb + jnp.sum(jnp.where(own & (n > 0), n*Za**2/jnp.where(own, T, 1.), 0.)))
     ii_thermal = 23 - jnp.log(Za*Zb*(mua + mub)/(mua*Tb + mub*Ta)*screening**0.5)
     fast = v**2 > 3*Tb*e/mb

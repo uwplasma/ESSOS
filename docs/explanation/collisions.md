@@ -3,7 +3,7 @@
 Test particles of mass $m_a$ and charge $e_a$ collide with Maxwellian
 background species $b$ of density $n_b$, temperature $T_b$ and thermal speed
 $v_{tb} = \sqrt{2T_b/m_b}$, given by `BackgroundSpecies` (constants, or
-profiles of the first coordinate of the traced point, interpolated linearly) or
+profiles of $s$ interpolated linearly, for a guiding centre in a VMEC or MRX field) or
 by `[[species]]` tables of a case file. The interface takes densities in
 m$^{-3}$, temperatures in eV, masses in proton masses and charges in elementary
 charges; the equations on this page are in SI units with $T$ in J. The source is
@@ -59,7 +59,7 @@ In the thermal form the test speed enters the relative energy through the test
 temperature $T_a = m_a v^2/(3e)$ in eV, and the screening is by the bath
 populations of $b$ and of the test species, each at its bath temperature, so the
 logarithm stays finite and positive down to rest. As in the pair formula, no
-other species screens, and a like pair counts its population twice. The other ordering conditions of the
+other species screens, and a like pair counts its population once. The other ordering conditions of the
 Formulary are not tested. Without an electron bath the electron density follows
 from quasineutrality and the electron temperature is the test temperature;
 for an electron test particle it is $m_a(v^2 + 3T_b/m_b)/3$, from its mean-square
@@ -206,8 +206,8 @@ $h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
 each of these against the analytic tensor and that a Maxwellian at the
 background temperature has zero flux.
 
-**Constant-step solution.** `GuidingCenterCollisions`,
-`GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto` take each step
+**Constant-step solution.** `GuidingCenterCollisions` and
+`GuidingCenterCollisionsMuFixed` take each step
 as a collisionless guiding-centre step (Heun) followed by a collision kick at
 the new position. $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ are boundaries of these
 coordinates, not of velocity space: $(v, \xi)$ and $(v_\parallel, \mu)$ are polar
@@ -224,36 +224,20 @@ u \to \left(v + (-\nu_s v + D')\,\Delta t + \sqrt{2D}\,\Delta W_0\right)^2 + 2D\
 $$
 
 a sum of squares that reproduces the first two moments of the speed equation
-and is exact for the isotropic diffusion at rest. The rates grow as $1/v^2$ at
-rest while $D$ tends to a constant and $-\nu_s v + D'$ to zero linearly; below
-$10^{-6}$ of the slowest bath thermal speed the rates are taken at that speed and
-the speed drift is scaled linearly to zero. The unit vector $\mathbf n$ of
-the velocity takes a tangent Gaussian step on the unit sphere. With
-$c = \nu_D \Delta t$, let $\mathbf n_* = \mathbf n + \sqrt{\nu_D(1 + 5c/2)}
-(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2)$ and set
-$\mathbf n' = \mathbf n_*/|\mathbf n_*|$. Here $\mathbf t_1$ is in the plane of
-$\mathbf n$ and $\mathbf b$, and $\mathbf t_2$ is normal to it.
-
-The step multiplies the Legendre moment $\langle P_\ell(\xi)\rangle$ by a factor
-$\lambda_\ell(c)$, because its transition probability depends only on
-$\mathbf n\cdot\mathbf n'$; for a tangent variance $\tilde c$ per direction,
-$\lambda_1 = \sqrt{\pi/2\tilde c}\,\mathrm{erfcx}(1/\sqrt{2\tilde c})
-= 1 - \tilde c + 3\tilde c^2 + \dots$ and $\lambda_2 = 1 - 3\tilde c + 12\tilde c^2 + \dots$.
-With $\tilde c = c(1 + 5c/2)$ both agree with the Lorentz factors $e^{-c}$ and
-$e^{-3c}$ through order $c^2$, and in general $\lambda_\ell$ agrees with
-$\exp[-\ell(\ell+1)c/2]$ to that order; the relaxation rate of mode $\ell$ is then
-second order in $\Delta t$. Without the correction it would be
-$\nu_D(1 - 5c/2)$ for $\ell = 1$. At $c = 0.1$ the per-step factors of $\ell = 1$ and
-$\ell = 2$ differ from the Lorentz ones by $6\times10^{-4}$ and $4\times10^{-3}$ relative;
-at $c = 1$ the $\ell = 2$ factor is already negative ($-0.13$, against $0.05$), and for
-$c \gg 1$ the new direction lies near the great circle normal to $\mathbf n$ and
-$\lambda_2 \to -1/2$. Where pitch relaxation matters, keep $\nu_D\Delta t \le 0.1$ for
-the modes $\ell \le 2$, or $\ell(\ell+1)\nu_D\Delta t/2 \le 0.1$ for a higher mode.
-$\nu_D$ grows as $v^{-3}$ below thermal speed, so slow markers violate this at any
-practical step; their direction is then close to random after one step, which
-keeps the isotropic distribution. The transition probability depends only on
-$\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is stationary at
-any step. The map back to $v = \sqrt u$, $\xi = \mathbf n'\cdot\mathbf b$,
+and is exact for the isotropic diffusion at rest. The coefficients are those of
+the Boozer kick, written with the Maxwellian shapes so that they stay finite at
+rest. The unit vector $\mathbf n$ of the velocity turns as in the Boozer kick:
+by an angle $\theta$ about a uniform azimuth, with $\cos\theta$ from the von
+Mises-Fisher law whose mean is $e^{-c}$, $c = \nu_D \Delta t$. Its transition
+probability depends only on $\mathbf n\cdot\mathbf n'$, so it multiplies each
+Legendre moment $\langle P_\ell(\xi)\rangle$ by a factor $\lambda_\ell(c)$:
+$\lambda_1 = e^{-c}$ exactly, the Lorentz factor, at any step, and
+$\lambda_2 = 1 - 3L(\kappa)/\kappa$ against the Lorentz $e^{-3c}$, a difference of
+$10^{-6}$ at $c = 0.01$, $9\times10^{-4}$ at $c = 0.1$ and at most 0.040, near $c = 0.73$.
+Slow markers, whose $\nu_D$ grows as $v^{-2}$ below thermal speed, take large
+$c$ at any practical step; their mean pitch still decays at the Lorentz rate, and
+an isotropic pitch distribution is stationary at any step. The map back to
+$v = \sqrt u$, $\xi = \mathbf n'\cdot\mathbf b$,
 $v_\parallel = v\xi$ and $\mu = m_a v^2(1 - \xi^2)/(2B)$ preserves their ranges.
 At $|\xi| = 1$, and at $\mu = 0$ in $(v_\parallel, \mu)$, the true derivative of the kick
 with respect to the pitch or $\mu$ is infinite, because the transverse speed is
@@ -270,8 +254,8 @@ has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is
 stationary up to the first-order bias of the step, of order $\nu_s\Delta t$; the
 stationary-distribution test in `tests/test_collision_mu_drifts.py` checks
 $\langle\xi^2\rangle = 1/3$, $\langle m_a v^2/2\rangle = 3T/2$ and the fraction of slow
-markers. `GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto`
-are the same model under two names and give identical results. The
+markers. `GuidingCenterCollisionsMuIto` is another name for
+`GuidingCenterCollisionsMuFixed`. The
 Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.

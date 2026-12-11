@@ -195,15 +195,15 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
 @pytest.mark.parametrize("density", [1e19, 1e20, 1e21])
 def test_like_ion_coulomb_logarithm_is_finite_and_positive_down_to_rest(density):
     """Proton test particle in a proton and electron bath at 1 keV. In NRL eq. (c) the test speed enters the relative
-    energy through T_a = m v^2/3; the screening is by the bath protons and protons at their bath temperature. At rest
-    T_a = 0 and the logarithm is 23 - ln[2/T_b sqrt(2 n_b/T_b)], the v -> 0 limit of eq. (c), and it is approached
+    energy through T_a = m v^2/3; the one proton population screens once, at its bath temperature. At rest
+    T_a = 0 and the logarithm is 23 - ln[2/T_b sqrt(n_b/T_b)], the v -> 0 limit of eq. (c), and it is approached
     continuously; D = v^2 nu_par / 2 tends to the positive constant gamma n G'(0)/v_tb with G'(0) = 2/(3 sqrt(pi))."""
     from essos.background_species import gamma_ab, nu_par_ab
     species = BackgroundSpecies(2, jnp.array([1.0, ELECTRON_MASS / PROTON_MASS]), jnp.array([1.0, -1.0]),
                                 jnp.array([density, density]), jnp.array([1e3, 1e3]))
     point, n_cc = jnp.zeros(3), density * 1e-6
     v_tb = float(species.get_v_thermal(0, point))
-    rest = 23 - np.log(2 / 1e3 * np.sqrt(2 * n_cc / 1e3))
+    rest = 23 - np.log(2 / 1e3 * np.sqrt(n_cc / 1e3))
     ln = lambda v: float(coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, point, species))
     assert ln(0.0) == pytest.approx(rest, rel=1e-12) and rest > 0
     slope = jax.grad(lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, point, species))
@@ -222,7 +222,7 @@ def test_like_ion_logarithm_without_electrons_has_finite_derivatives_at_rest():
     ion-ion logarithm does not use it there; value and forward and reverse derivatives are finite at v = 0."""
     species = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1e20]), jnp.array([1e3]))
     f = lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species)
-    assert float(f(0.0)) == pytest.approx(23 - np.log(2 / 1e3 * np.sqrt(2e14 / 1e3)), rel=1e-12)
+    assert float(f(0.0)) == pytest.approx(23 - np.log(2 / 1e3 * np.sqrt(1e14 / 1e3)), rel=1e-12)
     assert float(jax.grad(f)(0.0)) == 0.0 and float(jax.jvp(f, (0.0,), (1.0,))[1]) == 0.0
 
 
@@ -245,3 +245,16 @@ def test_electron_in_an_ion_bath_keeps_a_positive_logarithm_down_to_rest():
     v, _, _ = _collision_velocity_kick(0.0, 0.5, point, SimpleNamespace(mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE),
                                        ions, 1e-9, jnp.array([0.1, 0.2, 0.3, 0.4, 0.5]) * np.sqrt(1e-9))
     assert float(v) > 0
+
+
+@pytest.mark.parametrize("z, mass", [(1, 1.0), (2, 3.9726)])
+def test_like_ion_logarithm_at_equal_temperatures_screens_one_population(z, mass):
+    """Like ions at T_a = T_b: NRL (2019) eq. (c) with the Debye length of one population, 23 - ln(Z^3 n^1/2 T^-3/2)
+    with n in cm^-3 and T in eV (17.24 for protons at 1e20 m^-3 and 1 keV). Counting the population twice gives 0.35
+    less."""
+    T, n = 1e3, 1e20
+    species = BackgroundSpecies(2, jnp.array([mass, ELECTRON_MASS / PROTON_MASS]), jnp.array([z, -z]),
+                                jnp.array([n, z * n]), jnp.array([T, T]))
+    v = np.sqrt(3 * T * ELEMENTARY_CHARGE / (mass * PROTON_MASS)) * (1 - 1e-12)  # T_a = T_b, thermal branch
+    ln = float(coulomb_logarithm(mass * PROTON_MASS, z * ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species))
+    assert ln == pytest.approx(23 - np.log(z**3 * np.sqrt(n * 1e-6) * T**-1.5), rel=1e-10)
