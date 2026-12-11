@@ -571,3 +571,26 @@ def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
     assert abs(K[0]) > 1e-2 * float(nu_par)
     if v > 10 * float(jnp.sqrt(2 * T * JOULE_PER_EV / M)):
         np.testing.assert_allclose(K[0], 1.5 * float(nu_par), rtol=0.1)
+
+
+def test_speed_pitch_model_starts_at_rest_with_finite_values_and_gradients():
+    """A launch at v = 0 in (v, xi): the collisionless rates are 0/0 there, with limit dv/dt = q E_par xi/m and no
+    finite pitch rate, so the code takes that limit and a zero pitch rate. Ten steps from rest stay finite, and
+    jax.grad of the mean final v^2 with respect to the launch speed at v0 = 0 is finite and equals the forward
+    difference from 0 to 1e-4 v_t within 1e-2, the curvature of a one-sided difference."""
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 0.02 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    keys = jax.random.split(jax.random.PRNGKey(13), 64)
+    model = "GuidingCenterCollisions"
+
+    def mean_v2(v0):
+        ys = _fixed_step_run(model, jnp.concatenate([X0, jnp.array([v0, 0.3])]), species, particle, dt, 10, keys)
+        return jnp.mean(ys[:, -1, 3]**2) / vt**2
+
+    assert np.isfinite(float(mean_v2(0.0)))
+    grad = float(jax.grad(mean_v2)(0.0))
+    assert np.isfinite(grad)
+    h = 1e-4 * vt
+    np.testing.assert_allclose(grad * h, float(mean_v2(h) - mean_v2(0.0)), atol=1e-2 * abs(float(mean_v2(h) - mean_v2(0.0))) + 1e-12)

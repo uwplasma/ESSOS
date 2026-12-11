@@ -175,14 +175,16 @@ $v \gg v_t$ and changes sign well below thermal speed
 (`test_collision_noise_does_not_commute_in_any_two_column_factorization`). The curvature is
 a property of the tensor, so the same holds for the $(v_\parallel, \mu)$ models.
 
-For strong order 1 the Milstein step needs the extra term $[X_1, X_2]\,A_{12}$, with
+For strong order 1 a Milstein step would need the extra term $[X_1, X_2]\,A_{12}$, with
 $A_{12}$ the Levy area of the two Brownian motions over the step (Kloeden and
-Platen 1992, sec. 10.3). Diffrax's Milstein solvers leave it out. The Brownian
+Platen 1992, sec. 10.3). None of the solvers here simulates it: the split step of
+the constant-step models uses only the increments, and Diffrax's solvers leave it
+out. The Brownian
 tree below carries space-time and space-time-time Levy areas, which are
 integrals of each component against time, not $A_{12}$. Schemes that use only the
 Brownian increments are in general limited to strong order 1/2 for such noise
-(Clark and Cameron 1980). `SPaRK` lacks $A_{12}$ as well, so switching solver
-does not help. Ensemble quantities (distributions, loss fractions and
+(Clark and Cameron 1980). This is why the split step and `SPaRK` both have
+strong order 1/2, and switching solver does not help. Ensemble quantities (distributions, loss fractions and
 gradients of means) need only the weak order. Pathwise quantities (one
 marker's orbit for a fixed seed, or the gradient of a single orbit) converge
 as $\Delta t^{1/2}$; check them by halving `timestep`.

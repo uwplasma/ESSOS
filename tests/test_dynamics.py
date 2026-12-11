@@ -1142,6 +1142,21 @@ def _circular_tokamak(xyz):
     return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
 
 
+
+def test_speed_pitch_rates_take_their_limit_at_rest():
+    """At v = 0 the (v, xi) rates are 0/0. With E parallel to a uniform B, dv/dt -> q E xi/m as v -> 0, the rate at
+    1e-6 m/s; the code returns that limit at v = 0 (1e-12 relative), a zero pitch rate, and finite derivatives."""
+    from essos.dynamics import _gc_rates_speed_pitch
+    q, m, E0, xi = 1.602176634e-19, PROTON_MASS, 1e3, 0.6
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        args = (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0)
+        rates = lambda v: _gc_rates_speed_pitch(0., jnp.array([1., 0., 0., v, xi]), args)
+        np.testing.assert_allclose(rates(0.)[3], q * E0 * xi / m, rtol=1e-12)
+        np.testing.assert_allclose(rates(0.)[3], rates(1e-6)[3], rtol=1e-12)
+        assert rates(0.)[4] == 0.0
+        assert np.all(np.isfinite(jax.jacfwd(rates)(0.))) and np.all(np.isfinite(jax.jacrev(rates)(0.)))
+
 @pytest.mark.slow
 def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
     """The collisionless (v, xi) rates are the mu-fixed guiding-centre equations written in speed and pitch, so

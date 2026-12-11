@@ -162,8 +162,8 @@ $$
 \begin{pmatrix} \xi & v \\ m_a v(1 - \xi^2)/B & -m_a v^2\xi/B\end{pmatrix},
 $$
 
-which is continuous in the state, as the Stratonovich form and the Milstein
-correction need. The Ito drift is the divergence of the tensor plus slowing
+which is continuous in the state, as the Stratonovich form of the adaptive model
+needs. The Ito drift is the divergence of the tensor plus slowing
 down. The Stratonovich drift subtracts the noise-induced drift
 $\tfrac12\sum_k \sigma_{jk}\partial_j\sigma_{ik}$, which the code evaluates in
 closed form; with $h = \sqrt{(1 - \xi^2)\nu_D}$ it contains
@@ -199,27 +199,45 @@ $c = \nu_D \Delta t$, let $\mathbf n_* = \mathbf n + \sqrt{\nu_D(1 + 5c/2)}
 $\mathbf n' = \mathbf n_*/|\mathbf n_*|$. Here $\mathbf t_1$ is in the plane of
 $\mathbf n$ and $\mathbf b$, and $\mathbf t_2$ is normal to it.
 
-At fixed speed the Legendre moments match the Lorentz decay factors
-$\exp[-\ell(\ell+1)c/2]$ through terms of order $c^2$. Resolve angular relaxation
-with $c \ll 1$, or $\ell(\ell+1)c/2 \ll 1$ for a higher mode of interest.
-At large $c$ the direction tends to the tangent great circle and the
-$\ell = 2$ factor tends to $-1/2$. The transition probability depends only on
+The step multiplies the Legendre moment $\langle P_\ell(\xi)\rangle$ by a factor
+$\lambda_\ell(c)$, because its transition probability depends only on
+$\mathbf n\cdot\mathbf n'$; for a tangent variance $\tilde c$ per direction,
+$\lambda_1 = \sqrt{\pi/2\tilde c}\,\mathrm{erfcx}(1/\sqrt{2\tilde c})
+= 1 - \tilde c + 3\tilde c^2 + \dots$ and $\lambda_2 = 1 - 3\tilde c + 12\tilde c^2 + \dots$.
+With $\tilde c = c(1 + 5c/2)$ both agree with the Lorentz factors $e^{-c}$ and
+$e^{-3c}$ through order $c^2$, and in general $\lambda_\ell$ agrees with
+$\exp[-\ell(\ell+1)c/2]$ to that order; the relaxation rate of mode $\ell$ is then
+second order in $\Delta t$. Without the correction it would be
+$\nu_D(1 - 5c/2)$ for $\ell = 1$. At $c = 0.1$ the per-step factors of $\ell = 1$ and
+$\ell = 2$ differ from the Lorentz ones by $6\times10^{-4}$ and $4\times10^{-3}$ relative;
+at $c = 1$ the $\ell = 2$ factor is already negative ($-0.13$, against $0.05$), and for
+$c \gg 1$ the new direction lies near the great circle normal to $\mathbf n$ and
+$\lambda_2 \to -1/2$. Where pitch relaxation matters, keep $\nu_D\Delta t \le 0.1$ for
+the modes $\ell \le 2$, or $\ell(\ell+1)\nu_D\Delta t/2 \le 0.1$ for a higher mode.
+$\nu_D$ grows as $v^{-3}$ below thermal speed, so slow markers violate this at any
+practical step; their direction is then close to random after one step, which
+keeps the isotropic distribution. The transition probability depends only on
 $\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is stationary at
 any step. The map back to $v = \sqrt u$, $\xi = \mathbf n'\cdot\mathbf b$,
 $v_\parallel = v\xi$ and $\mu = m_a v^2(1 - \xi^2)/(2B)$ preserves their ranges.
-At $|\xi| = 1$ the kick's derivative with respect to $\xi$ is generally singular
-because the transverse speed contains $\sqrt{1-\xi^2}$. The code returns a
-finite derivative at the endpoint. In $(v,\xi)$ the collisionless implementation
-divides by $v$, so a launch at $v=0$ can produce $0/0$ even at zero electric field.
-The electric-work contribution to $dv/dt$ has a finite limit at fixed pitch,
-while the pitch rate can diverge when $E_\parallel$ is nonzero. The
-$(v_\parallel, \mu)$ models have no such term. The mean and covariance of the kick divided by
+At $|\xi| = 1$, and at $\mu = 0$ in $(v_\parallel, \mu)$, the true derivative of the kick
+with respect to the pitch or $\mu$ is infinite, because the transverse speed is
+$v\sqrt{1-\xi^2}$; the code returns a finite derivative there, without the
+singular term. This set has measure zero, so gradients of means are not
+affected. In $(v, \xi)$ the collisionless rates are $0/0$ at $v = 0$ even without an
+electric field. As $v \to 0$ at fixed pitch, $dv/dt$ tends to $e_aE_\parallel\xi/m_a$,
+while the pitch rate $e_aE_\parallel(1 - \xi^2)/(m_a v)$ diverges when $E_\parallel \ne 0$.
+At $v = 0$ the code takes that limit for $dv/dt$ and a zero pitch rate, so a launch
+at rest and its derivatives are finite. The $(v_\parallel, \mu)$ models have no
+such term. The mean and covariance of the kick divided by
 $\Delta t$ tend to the Ito drift and diffusion of the equations above, so the step
 has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is
 stationary up to the first-order bias of the step, of order $\nu_s\Delta t$; the
 stationary-distribution test in `tests/test_collision_mu_drifts.py` checks
 $\langle\xi^2\rangle = 1/3$, $\langle m_a v^2/2\rangle = 3T/2$ and the fraction of slow
-markers. The Stratonovich and Ito drifts above remain the equations of
+markers. `GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto`
+are the same model under two names and give identical results. The
+Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.
 

@@ -186,7 +186,7 @@ def _mu_collision_noise(vpar, mu, points, field, particles, species):
     The columns are the speed noise v sqrt(nu_par) and the pitch noise
     sqrt((1 - xi^2) nu_D) of the (v, xi) model, mapped by the Jacobian of
     (vpar, mu) = (v xi, m v^2 (1 - xi^2) / 2B). This factor is continuous in
-    the state, which the Stratonovich form and the Milstein correction need."""
+    the state, which the Stratonovich form of the adaptive model needs."""
     m, B = particles.mass, field.AbsB(points)
     v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
     xi = vpar/v
@@ -852,8 +852,13 @@ def _gc_rates_speed_pitch(t, initial_condition, args):
     q, m = particles.charge, particles.mass
     points = jnp.array([x, y, z])
     dxdt, dvpardt = _guiding_center_velocity(field, electric_field, q, m, points, xi*v, energy=0.5*m*v**2)
-    dvdt = q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v)
-    return tag_gc*jnp.append(dxdt, jnp.array([dvdt, (dvpardt - xi*dvdt)/v]))
+    # At v = 0 both rates are 0/0. dv/dt tends to q E_par xi / m, which equals dv_par/dt there, and the pitch
+    # rate q E_par (1 - xi^2)/(m v) has no finite limit; take dv/dt = dv_par/dt xi and zero pitch rate at rest.
+    moving = v > 0
+    v_safe = jnp.where(moving, v, 1.)
+    dvdt = jnp.where(moving, q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v_safe), xi*dvpardt)
+    dxidt = jnp.where(moving, (dvpardt - xi*dvdt)/v_safe, 0.)
+    return tag_gc*jnp.append(dxdt, jnp.array([dvdt, dxidt]))
 
 
 def _kick_mu(t, initial_condition, args, dt, dW):
