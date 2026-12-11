@@ -59,7 +59,7 @@ In the thermal form the test speed enters the relative energy through the test
 temperature $T_a = m_a v^2/(3e)$ in eV, and the screening is by the bath
 populations of $b$ and of the test species, each at its bath temperature, so the
 logarithm stays finite and positive down to rest. As in the pair formula, no
-other species screens, and a like pair counts its one population once. The other ordering conditions of the
+other species screens, and a like pair counts its population once. The other ordering conditions of the
 Formulary are not tested. Without an electron bath the electron density follows
 from quasineutrality and the electron temperature is the test temperature. The
 logarithm depends on the speed, and its derivative enters the derivatives of the

@@ -124,7 +124,7 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     temperature of the background electrons. Ion-ion uses the mixed thermal
     eq. (c), with the test-particle temperature m_a v^2/3 in the relative energy
     and the bath populations of both species, at their bath temperatures, in the
-    screening (a like pair counts its one population once). When the test
+    screening (a like pair counts its population once). When the test
     particle is faster than the rms speed of b, it uses
     the fast-ion (beam) eq. (d).
     Without background electrons a quasineutral electron density at the
