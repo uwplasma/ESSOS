@@ -187,6 +187,16 @@ def test_suggested_gpu_batch_leaves_room_when_a_card_is_shared(monkeypatch):
     assert 0 < shared < empty < len(y0)
 
 
+def test_no_gpu_batch_is_suggested_without_a_gpu_or_its_free_memory(monkeypatch):
+    def missing(*args, **kwargs):
+        raise OSError("nvidia-smi not found")
+    monkeypatch.setattr(pool.subprocess, "run", missing)
+    y0, unknown = jnp.zeros((10, 4)), SimpleNamespace(platform="gpu", memory_stats=lambda: None)
+    assert pool._cuda_free_bytes() is None
+    assert pool.suggested_batch_size(y0, 100, jax.devices("cpu")) is None
+    assert pool.suggested_batch_size(y0, 100, [unknown]) is None
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("batch_size", [None, 2])
 def test_tracing_progress_uses_stderr_only(monkeypatch, capsys, explicit, batch_size):
