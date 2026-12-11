@@ -231,7 +231,7 @@ def GuidingCenterCollisionsDiffusionMu(t,
     x, y, z, vpar,mu = initial_condition
     field, particles,_,species,_ = args
     vpar=SPEED_OF_LIGHT*vpar
-    mu=SPEED_OF_LIGHT**2*particles.mass*mu    
+    mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)  # a stage of the adaptive solver can step past mu = 0    
     points = jnp.array([x, y, z])
     I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(field.B_contravariant(points),jnp.reshape(field.B_contravariant(points),(3,1))))/field.AbsB(points)**2
     sigma=_mu_collision_noise(vpar, mu, points, field, particles, species)
@@ -253,7 +253,7 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
     x, y, z,vpar,mu = initial_condition
     field, particles,electric_field,species,tag_gc = args
     vpar=SPEED_OF_LIGHT*vpar
-    mu=SPEED_OF_LIGHT**2*particles.mass*mu
+    mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)
     m = particles.mass
     q=particles.charge
     points = jnp.array([x, y, z]) 
@@ -942,13 +942,24 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         return terms.terms[0].vf(t0, y0, args)
 
 
+class _SPaRKReflectingMu(diffrax.SPaRK):
+    """SPaRK with mu reflected at zero after each step. mu = m v_perp^2/2B is the square of a radius in velocity space,
+    so a step across mu = 0 is a step through v_perp = 0 and lands at |mu|: the symmetrized scheme for a square-root
+    diffusion (Berkaoui, Bossy and Diop 2008). Steps that keep mu >= 0 are unchanged."""
+
+    def step(self, terms, t0, t1, y0, args, solver_state, made_jump):
+        y1, error, dense, state, result = super().step(terms, t0, t1, y0, args, solver_state, made_jump)
+        y1 = y1.at[4].set(jnp.abs(y1[4]))
+        return y1, error, dict(dense, y1=y1), state, result
+
+
 # Drift, diffusion (or collision kick), solver and noise dimension of the stochastic models.
 _SDE_MODELS = {
     'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuIto': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
-                                            GuidingCenterCollisionsDiffusionMu, diffrax.SPaRK, 5),
+                                            GuidingCenterCollisionsDiffusionMu, _SPaRKReflectingMu, 5),
     'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
 _ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FullOrbitCollisions',
