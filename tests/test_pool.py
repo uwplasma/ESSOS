@@ -192,15 +192,27 @@ def test_suggested_gpu_batch_leaves_room_when_a_card_is_shared(monkeypatch):
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_selected_backend_is_reported_once_on_stderr(monkeypatch, capsys, explicit):
+@pytest.mark.parametrize("batch_size", [None, 2])
+def test_tracing_progress_uses_stderr_only(monkeypatch, capsys, explicit, batch_size):
     monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
     if not explicit and not pool._AVAILABLE:
         pytest.skip("SOLVAX has no dense and rolled RK API")
-    _field_line(progress=True, solver=diffrax.Dopri8() if explicit else None)
+    options = dict(initial_conditions=jnp.zeros((3, 3)), solver=diffrax.Dopri8() if explicit else None,
+                   particle_batch_size=batch_size)
+    _field_line(progress=True, **options)
     streams = capsys.readouterr()
     name = "Diffrax, explicit solver" if explicit else "slot pool"
     assert streams.err.count(f"({name})") == 1
-    assert f"({name})" not in streams.out
+    assert streams.out == ""
+    if batch_size is None:
+        assert "traced 3/3 particles" in streams.err
+    else:
+        assert "first batch finished (2/3 particles)" in streams.err
+        assert "3/3" in streams.err
+
+    _field_line(progress=False, **options)
+    silent = capsys.readouterr()
+    assert silent.out == silent.err == ""
 
 
 def test_competing_user_stop_preserves_the_wall_loss():

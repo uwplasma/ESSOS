@@ -990,8 +990,9 @@ class Tracing():
     lines) are traced by a pool of slots (``essos.pool``): every orbit takes its own steps, so a slow orbit does not hold
     the batch, with one pool per device. Under a JAX transformation, with a ``solver`` or for the other models the
     orbits use Diffrax. Callers supplying a custom stopping criterion also use Diffrax to preserve its event semantics.
-    Fixed-step and collision models and VMEC exterior or wall continuation use their existing solvers. Pooling requires
-    a SOLVAX build with dense output and rolled stages. On GPUs the pool sizes batches from available device memory.
+    Fixed-step and collision models and VMEC exterior or wall continuation use their existing solvers. Nondefault state
+    or time dtypes also use Diffrax. Pooling requires a SOLVAX build with dense output and rolled stages. On GPUs the
+    pool sizes batches from available device memory.
     An explicit ``particle_batch_size`` overrides that estimate and bounds the eager solve size for either backend.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
@@ -1391,7 +1392,7 @@ class Tracing():
             result = run(y0, keys)
             if report:
                 jax.block_until_ready(result)
-                print(f"{self.model}: traced {n}/{n} particles.", flush=True)
+                print(f"{self.model}: traced {n}/{n} particles.", file=sys.stderr, flush=True)
             # Gather the sharded outputs once, so postprocessing can combine them with field arrays on the first device.
             if count > 1:
                 result = tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
@@ -1401,14 +1402,14 @@ class Tracing():
         # on the host, so the result combines with arrays on any device.
         from tqdm.auto import tqdm
         results = []
-        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report) as bar:
+        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report, file=sys.stderr) as bar:
             for start in range(0, n, batch):
                 index = np.minimum(np.arange(start, start + batch), n - 1)
                 done = min(batch, n - start)
                 result = run(y0[index], None if keys is None else keys[index])
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
                 if report and start == 0:
-                    print(f"{self.model}: first batch finished ({done}/{n} particles).", flush=True)
+                    print(f"{self.model}: first batch finished ({done}/{n} particles).", file=sys.stderr, flush=True)
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 

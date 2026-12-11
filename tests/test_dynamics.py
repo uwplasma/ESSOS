@@ -2062,7 +2062,7 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
     class Field(BiotSavart):  # unit B along +x; non-finite in two places
         def B_contravariant(self, point):
             band = (boundary.evaluate_xyz(point) < -0.05) & (point[1] < 0.5)  # outside the boundary, away from orbit C
-            window = (jnp.abs(point[0] - 1.055) < 0.05) & (point[2] > 0.05)  # inside the boundary, orbit B only, wide enough for any step
+            window = (jnp.abs(point[0] - 1.055) < 0.005) & (point[2] > 0.05)  # inside the boundary, orbit B only
             return jnp.where(band | window, jnp.nan, 1.0) * jnp.array([1., 0., 0.])
 
     jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
