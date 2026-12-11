@@ -3,7 +3,7 @@
 Test particles of mass $m_a$ and charge $e_a$ collide with Maxwellian
 background species $b$ of density $n_b$, temperature $T_b$ and thermal speed
 $v_{tb} = \sqrt{2T_b/m_b}$, given by `BackgroundSpecies` (constants, or
-profiles of the first coordinate of the traced point, interpolated linearly) or
+profiles of the first coordinate of the traced point, interpolated linearly, for a field in flux coordinates) or
 by `[[species]]` tables of a case file. The interface takes densities in
 m$^{-3}$, temperatures in eV, masses in proton masses and charges in elementary
 charges; the equations on this page are in SI units with $T$ in J. The source is

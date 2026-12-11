@@ -1164,6 +1164,8 @@ class Tracing():
         self.atol = rtol if atol is None else atol  # an atol above rtol would floor the error of O(1) states
         self._trajectories = trajectories_input
         self.particles = particles
+        if getattr(species, "radial_grid", None) is not None and getattr(self.field, "coordinates", "cartesian") == "cartesian":
+            raise ValueError("species with a radial_grid need a field in flux coordinates; a Cartesian field has no s to interpolate on")
         self.species=species
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the

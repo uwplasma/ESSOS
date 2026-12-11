@@ -18,7 +18,7 @@ class BackgroundSpecies():
 
     ``n_array`` [m^-3] and ``T_array`` [eV] hold one value per species, or,
     with ``radial_grid``, one profile per species sampled on that grid of the
-    first coordinate of the traced points (``s`` for a VMEC field), shape
+    first coordinate of the traced points (``s`` for a VMEC field; ``Tracing`` rejects them for a Cartesian field), shape
     ``(number_species, len(radial_grid))``. Profiles are interpolated
     linearly and held constant beyond the ends of the grid.
     """
