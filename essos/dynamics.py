@@ -225,7 +225,7 @@ def _mu_noise_induced_drift(vpar, mu, points, field, particles, species):
     pitch_term = jnp.array([-v*xi*nu_D, m*v**2*nu_D*(xi**2 - sin2)/B])
     return 0.5*(speed_term + pitch_term)
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit  # array leaves of the field, e.g. of an eqx.Module, are traced; other objects key the cache
 def GuidingCenterCollisionsDiffusionMu(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -247,7 +247,7 @@ def GuidingCenterCollisionsDiffusionMu(t,
     return jnp.append(jnp.append(dxdt,Dxv,axis=0),jnp.append(Dvx,sigma,axis=0),axis=1)
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenterCollisionsDriftMuStratonovich(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -299,7 +299,7 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
 
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenterCollisionsDriftMuIto(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -345,7 +345,7 @@ def GuidingCenterCollisionsDriftMuIto(t,
     dmudt = Amu/(SPEED_OF_LIGHT**2*particles.mass) 
     return jnp.append(dxdt,jnp.append(dvpardt,dmudt))
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenterCollisionsDiffusion(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -372,7 +372,7 @@ def GuidingCenterCollisionsDiffusion(t,
     Dvx=jnp.zeros((3,2))
     return jnp.append(jnp.append(dxdt,Dxv,axis=0),jnp.append(Dvx,jnp.diag(jnp.append(dvdt,dxidt)),axis=0),axis=1)
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenterCollisionsDrift(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -439,7 +439,7 @@ def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None,
     return dxdt, dvdt
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenter(t,
                   initial_condition,
                   args) -> jnp.ndarray:
@@ -454,7 +454,7 @@ def GuidingCenter(t,
     return jnp.append(dxdt,dvdt)
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """Collisionless guiding center with state (x, y, z, v_par, mu), mu in J/T and constant.
 
@@ -506,7 +506,7 @@ def _full_orbit_collision_coefficients(m, q, v_vector, points, species):
     return nu_s, r_par, r_perp, split, noise_drift
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def LorentzCollisionsDiffusion(t,
             initial_condition,
             args) -> jnp.ndarray:
@@ -523,7 +523,7 @@ def LorentzCollisionsDiffusion(t,
     return jnp.zeros((6, 6), dtype=sigma.dtype).at[3:, 3:].set(sigma)
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def LorentzCollisionsDrift(t,
             initial_condition,
             args) -> jnp.ndarray:
@@ -545,7 +545,7 @@ def LorentzCollisionsDrift(t,
 
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def Lorentz(t,
             initial_condition,
             args) -> jnp.ndarray:
@@ -560,7 +560,7 @@ def Lorentz(t,
     dvdt = q / m * jnp.cross(dxdt, B_contravariant)
     return jnp.append(dxdt, dvdt)
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def FieldLine(t,
               initial_condition,
               field) -> jnp.ndarray:
@@ -572,7 +572,7 @@ def FieldLine(t,
     return dxdt
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def FieldLineArclength(t, initial_condition, field) -> jnp.ndarray:
     """Trace the same field line with physical arclength as the parameter: ``dx^i/dl = B^i / |B|``, with ``|B|`` the field's own norm (the metric norm in flux coordinates)."""
     del t
@@ -580,7 +580,7 @@ def FieldLineArclength(t, initial_condition, field) -> jnp.ndarray:
     return B / jnp.maximum(field.AbsB(initial_condition), jnp.finfo(B.dtype).tiny)
 
 
-@partial(jit, static_argnums=(2))
+@eqx.filter_jit
 def FieldLineToroidal(t, initial_condition, field) -> jnp.ndarray:
     """Trace a flux-coordinate field with toroidal angle as the parameter."""
     del t
