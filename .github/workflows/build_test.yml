@@ -66,9 +66,9 @@ jobs:
             echo "documentation only: skipping the test jobs"
           fi
 
-  # Hosted and cheap: runs for fork PRs too, which never reach the self-hosted runners.
+  # Hosted and cheap, so it runs for fork PRs, which never reach the self-hosted runners, and for drafts, where a
+  # failing documentation build then shows before the pull request is marked ready.
   lint:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-22.04
     name: Lint and import smoke
     timeout-minutes: 15
