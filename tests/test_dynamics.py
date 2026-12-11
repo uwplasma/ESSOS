@@ -1875,12 +1875,14 @@ def test_full_orbit_collision_noise_is_parallel_plus_perpendicular():
     np.testing.assert_allclose(block, speed * (jnp.sqrt(nu_par) * P + jnp.sqrt(nu_D) * (jnp.eye(3) - P)), rtol=1e-12)
 
 
-def test_collisional_guiding_center_v_perp_uses_speed_and_pitch():
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collisional_guiding_center_launch_energy_and_v_perp(model):
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = _near_axis_particles()
-    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterCollisions", particles=particles,
+    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=particles,
                     maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
     np.testing.assert_allclose(trace.v_perp()[:, 0], particles.initial_vperpendicular, rtol=1e-10)
+    np.testing.assert_allclose(trace.energy()[:, 0], particles.energy, rtol=1e-10)
 
 
 def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
