@@ -11,6 +11,11 @@ on either side (two saves, or the integration step in `trace_boozer`). It is
 the `stopping_criteria` (`stopped` and `event_mask` tell them apart). The loss
 fields are filled for VMEC fields and for Biot-Savart traces with a classifier.
 
+When more than one supplied criterion triggers in a Diffrax step, the first
+listed triggered criterion determines the stop. Boolean criteria trigger at
+the accepted step endpoint. To give a boundary criterion priority in the
+same step, list it first.
+
 ## Failed
 
 An orbit with a non-finite state, a solver failure, or an adaptive solve that

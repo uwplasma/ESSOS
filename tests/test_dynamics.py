@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import pytest
 from pathlib import Path
 import jax
@@ -113,6 +117,9 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
 
+        def AbsB(self, points):
+            return 5.0
+
     derivative = FieldLineArclength(0.0, jnp.zeros(3), ScaledField())
     assert jnp.allclose(derivative, jnp.array([0.6, 0.8, 0.0]))
 
@@ -124,12 +131,29 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         tracing.trajectories[0, -1], jnp.array([1.2, 1.6, 0.0]))
 
 
+def test_arclength_in_flux_coordinates_follows_the_metric_norm():
+    """dx^i/dl = B^i/|B| is a unit step in space: mapped to Cartesian by the Jacobian of to_xyz it has length 1. In the
+    QA reactor field at (s, theta, phi) = (0.5, 1, 0.3) a 10 um trace advances phi by B^phi/|B| = 0.0823 per metre
+    (the coordinate norm of B^i gave 0.915)."""
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    point = jnp.array([0.5, 1.0, 0.3])
+    step = FieldLineArclength(0.0, point, vmec)
+    assert float(jnp.linalg.norm(jax.jacfwd(vmec.to_xyz)(point) @ step)) == pytest.approx(1.0, rel=1e-10)
+    line = trace_field_lines(vmec, point[None], length=1e-5, samples=2, tolerance=1e-10, progress=False, label=None)
+    assert float(line.trajectories[0, -1, 2] - point[2]) / 1e-5 == pytest.approx(float(step[2]), rel=1e-4)
+    gradient = jax.grad(lambda p: FieldLineArclength(0.0, p, vmec)[2])(point)
+    assert bool(jnp.all(jnp.isfinite(gradient)))
+
+
 def test_tracing_is_differentiable_in_its_initial_conditions():
     """Tracing inside jax.grad, as in the coil-optimization losses, must not move
     traced initial conditions to the host."""
     class ScaledField(MockField):
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
+
+        def AbsB(self, points):
+            return 5.0
 
     def end_x(x0):
         tracing = Tracing(field=ScaledField(), model="FieldLineArclength", initial_conditions=x0,
@@ -360,7 +384,6 @@ def test_vmec_axis_events_cover_every_guiding_center_stepper():
         "GuidingCenter",
         "GuidingCenterAdaptative",
         "GuidingCenterCollisions",
-        "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
         "GuidingCenterCollisionsMuAdaptative",
     }
@@ -756,6 +779,19 @@ def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature()
     assert np.all(np.abs(energy.mean(axis=0) - 1) < 4 * error)
 
 
+@pytest.mark.parametrize("coordinates, model", [("cartesian", "GuidingCenterCollisions"), ("near-axis", "GuidingCenterCollisions"),
+                                               ("vmec", "FullOrbitCollisions")])
+def test_species_profiles_on_s_are_rejected_where_the_first_coordinate_is_not_s(coordinates, model):
+    """With a radial_grid the profile is read at points[0], which is s only for a guiding centre in a VMEC or MRX field;
+    elsewhere it is x or r in metres (density 0 at 1 m for profiles on s in [0, 1]), so Tracing refuses it."""
+    field = _UniformField((0., 0., 1.), magnitude=1e-3)
+    field.coordinates = coordinates
+    profile = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([[1e18, 0.]]), jnp.array([[1e3, 1e3]]),
+                                radial_grid=jnp.array([0., 1.]))
+    with pytest.raises(ValueError, match="first coordinate is s"):
+        Tracing(field=field, model=model, species=profile, initial_conditions=jnp.zeros((1, 5)), maxtime=1e-7)
+
+
 def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
     """The orbit born at s = 1e-7 used to stop at once, at s <= axis_threshold = 1e-6. Over 4e-5 s every orbit ends at
     least 8 times above its closest pass (measured 12.6 to 739); energy 4.9e-9 with |B|^2 = B_cov.B^contra."""
@@ -791,13 +827,20 @@ def test_vmec_collisional_guiding_centers_cross_the_magnetic_axis(model):
     species = BackgroundSpecies(number_species=2, mass_array=jnp.array([ELECTRON_MASS / PROTON_MASS, 2.0]),
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e20, 1e20]),
                                 T_array=jnp.array([1e4, 1e4]))
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=_near_axis_particles(),
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=100, species=species)
+    field = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    kwargs = dict(field=field, particles=_near_axis_particles(), maxtime=2e-5, timestep=1e-8, times_to_trace=100)
+    tracing = Tracing(model=model, species=species, **kwargs)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any()
     assert jnp.isfinite(tracing.trajectories).all()
     assert (s.min(axis=1) < 2e-3).all()
-    assert (s[:, -1] > 1.5 * s.min(axis=1)).all()
+    # Collisions slow 3.5 MeV alphas over about 0.1 s, so over 2e-5 s the orbit is the collisionless one: in the
+    # axis-regular coordinates sqrt(s) (cos theta, sin theta) it stays within 1e-3 of GuidingCenter.
+    reference = Tracing(model="GuidingCenter", **kwargs).trajectories
+
+    def chart(y):
+        return jnp.sqrt(y[..., 0]) * jnp.stack([jnp.cos(y[..., 1]), jnp.sin(y[..., 1])])
+    assert jnp.abs(chart(tracing.trajectories) - chart(reference)).max() < 1e-3
 
 
 def test_tracing_initialization(field, particles,electric_field):
@@ -869,6 +912,7 @@ def test_tracing_trace_collisions_ito(field, particles,electric_field):
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
+    assert tracing.model == 'GuidingCenterCollisionsMuFixed'  # another name for the same split step
 
 def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     x = jnp.linspace(1, 2, particles.nparticles)
@@ -1134,6 +1178,21 @@ def _circular_tokamak(xyz):
     B_R, B_z = -poloidal * z, poloidal * (R - 1.2)
     return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
 
+
+
+def test_speed_pitch_rates_take_their_limit_at_rest():
+    """At v = 0 the (v, xi) rates are 0/0. With E parallel to a uniform B, dv/dt -> q E xi/m as v -> 0, the rate at
+    1e-6 m/s; the code returns that limit at v = 0 (1e-12 relative), a zero pitch rate, and finite derivatives."""
+    from essos.dynamics import _gc_rates_speed_pitch
+    q, m, E0, xi = 1.602176634e-19, PROTON_MASS, 1e3, 0.6
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        args = (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0)
+        rates = lambda v: _gc_rates_speed_pitch(0., jnp.array([1., 0., 0., v, xi]), args)
+        np.testing.assert_allclose(rates(0.)[3], q * E0 * xi / m, rtol=1e-12)
+        np.testing.assert_allclose(rates(0.)[3], rates(1e-6)[3], rtol=1e-12)
+        assert rates(0.)[4] == 0.0
+        assert np.all(np.isfinite(jax.jacfwd(rates)(0.))) and np.all(np.isfinite(jax.jacrev(rates)(0.)))
 
 @pytest.mark.slow
 def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
@@ -1853,12 +1912,14 @@ def test_full_orbit_collision_noise_is_parallel_plus_perpendicular():
     np.testing.assert_allclose(block, speed * (jnp.sqrt(nu_par) * P + jnp.sqrt(nu_D) * (jnp.eye(3) - P)), rtol=1e-12)
 
 
-def test_collisional_guiding_center_v_perp_uses_speed_and_pitch():
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collisional_guiding_center_launch_energy_and_v_perp(model):
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = _near_axis_particles()
-    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterCollisions", particles=particles,
+    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=particles,
                     maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
     np.testing.assert_allclose(trace.v_perp()[:, 0], particles.initial_vperpendicular, rtol=1e-10)
+    np.testing.assert_allclose(trace.energy()[:, 0], particles.energy, rtol=1e-10)
 
 
 def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
@@ -2242,3 +2303,37 @@ def test_births_in_boozer_angles_and_a_failed_rejection():
     assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
     with pytest.raises(ValueError, match="rejection sampling failed"):
         sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)
+
+
+MODULE_FIELD_TRACING = """
+import jax, jax.numpy as jnp, numpy as np, equinox as eqx
+jax.config.update("jax_enable_x64", True)
+from essos.dynamics import Tracing
+from essos.fields import MagneticField
+assert len(jax.devices()) == 2
+
+class Field(eqx.Module, MagneticField):  # array leaves, so the field is not hashable as a static argument
+    a: jax.Array
+    def B(self, x):
+        return jnp.array([self.a * x[1], 0.1, 1.0])
+    def AbsB(self, x):
+        return jnp.linalg.norm(self.B(x))
+    def to_xyz(self, x):
+        return x
+
+y0 = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0]])
+end = lambda a, devices: Tracing(field=Field(a), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
+                                 times_to_trace=5, devices=devices, progress=False).trajectories[:, -1, 0]
+for devices in (jax.devices()[:1], jax.devices()):  # x = x0 + a (y0 t + 0.05 t^2) at t = 1
+    np.testing.assert_allclose(end(0.3, devices), [0.1 + 0.05 * 0.3, 0.2 + 0.15 * 0.3], rtol=1e-8)
+np.testing.assert_allclose(jax.grad(lambda a: end(a, jax.devices())[1])(0.3), 0.15, rtol=1e-8)
+print("ok")
+"""
+
+
+def test_module_field_with_array_leaves_traces_on_one_and_two_devices():
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
+    env.pop("XLA_FLAGS", None)
+    out = subprocess.run([sys.executable, "-c", MODULE_FIELD_TRACING], env=env, capture_output=True, text=True,
+                         cwd=Path(__file__).parents[1])
+    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]

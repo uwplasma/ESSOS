@@ -38,7 +38,7 @@ def evaluate(field, points, quantity="B", chunk_size=None):
                          f"e.g. 1024; got {chunk_size!r}")
     method, flat = getattr(field, quantity), points.reshape((-1, 3))
     flat = vmap(method)(flat) if chunk_size is None else lax.map(
-        jax.checkpoint(method, prevent_cse=False), flat, batch_size=int(chunk_size))
+        jax.checkpoint(lambda x: method(x), prevent_cse=False), flat, batch_size=int(chunk_size))
     return flat.reshape(points.shape[:-1] + flat.shape[1:])
 
 

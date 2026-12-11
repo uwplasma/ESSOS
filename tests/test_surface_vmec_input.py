@@ -1,4 +1,6 @@
-"""Boundary mode support and equilibrium solver controls are independent."""
+"""A VMEC input boundary is read with VMEC's MPOL and NTOR; explicit limits replace them."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 from f90nml import read
@@ -22,7 +24,8 @@ def test_exported_boundary_volume(tmp_path, close, range_torus):
     np.testing.assert_allclose(SurfaceRZFourier.from_input_file(filename).volume, surface.volume, rtol=1e-12)
 
 
-@pytest.mark.parametrize('solver_resolution', ['MPOL=2, NTOR=0,', 'MPOL=20, NTOR=16,', ''])
+# MPOL=4 keeps m=3 and NTOR=4 keeps |n|=4: both ends of VMEC's range.
+@pytest.mark.parametrize('solver_resolution', ['MPOL=4, NTOR=4,', 'MPOL=20, NTOR=16,'])
 def test_input_infers_nonzero_boundary_support(tmp_path, solver_resolution):
     filename = tmp_path / 'input.boundary'
     filename.write_text('&INDATA NFP=3, ' + solver_resolution +
@@ -63,9 +66,50 @@ def test_independent_input_limits_pad_and_truncate(tmp_path):
             SurfaceRZFourier.from_input_file(filename, **kwargs)
 
 
+def test_input_drops_modes_vmec_ignores(tmp_path):
+    filename = tmp_path / 'input.range'
+    filename.write_text('&INDATA NFP=2, MPOL=3, NTOR=1, RBC(0,0)=3, RBC(0,1)=.4, ZBS(0,1)=.5, '
+                        'RBC(1,2)=.02, ZBS(-1,2)=.01, RBC(0,3)=.05, ZBS(2,1)=.03, RBC(-2,0)=.04 /')
+    surface = SurfaceRZFourier.from_input_file(filename)
+    assert (surface.mpol, surface.ntor) == (2, 1)
+    assert coefficient(surface, 'rc', 2, 1) == pytest.approx(.02)
+    assert coefficient(surface, 'zs', 2, -1) == pytest.approx(.01)
+    assert coefficient(surface, 'rc', 0, 0) == 3
+    # Explicit limits read the coefficients VMEC ignores.
+    full = SurfaceRZFourier.from_input_file(filename, mpol=3, ntor=2)
+    assert coefficient(full, 'rc', 3, 0) == pytest.approx(.05)
+    assert coefficient(full, 'zs', 1, 2) == pytest.approx(.03)
+    assert coefficient(full, 'rc', 0, 2) == pytest.approx(.04)
+    filename.write_text('&INDATA MPOL=0, RBC(0,0)=3 /')
+    with pytest.raises(ValueError, match='MPOL >= 1'):
+        SurfaceRZFourier.from_input_file(filename)
+    assert SurfaceRZFourier.from_input_file(filename, mpol=0).rc[0] == 3
+
+
+INPUTS = Path(__file__).parents[1] / 'examples' / 'input_files'
+
+
+@pytest.mark.parametrize('name', ['input.LandremanPaul2021_QA_reactorScale_lowres', 'input.rotating_ellipse',
+                                  'input.LandremanPaul2021_QA_beta0p5_bootstrap'])
+def test_input_boundary_matches_the_vmex_reader(name):
+    vmex = pytest.importorskip('vmex')
+    inp = vmex.VmecInput.from_file(str(INPUTS / name))
+    surface = SurfaceRZFourier.from_input_file(INPUTS / name, ntheta=12, nphi=14, close=False)
+    theta = np.asarray(surface.theta2d, dtype=float)[..., None, None]
+    phi = np.asarray(surface.phi2d, dtype=float)[..., None, None]
+    n = np.arange(-inp.ntor, inp.ntor + 1)[:, None]
+    angle = np.arange(inp.mpol)[None, :] * theta - n * inp.nfp * phi
+    radius = (inp.rbc * np.cos(angle)).sum(axis=(-2, -1))
+    height = (inp.zbs * np.sin(angle)).sum(axis=(-2, -1))
+    gamma = np.asarray(surface.gamma)
+    atol = 1e-12 if gamma.dtype == np.float64 else 2e-5
+    np.testing.assert_allclose(np.hypot(gamma[..., 0], gamma[..., 1]), radius, rtol=0, atol=atol)
+    np.testing.assert_allclose(gamma[..., 2], height, rtol=0, atol=atol)
+
+
 def test_asymmetric_support_and_negative_n_folding(tmp_path):
     filename = tmp_path / 'input.asymmetric'
-    filename.write_text('&INDATA LASYM=.true., RBC(0,0)=3, RBC(-6,0)=.2, RBC(6,0)=-.2, '
+    filename.write_text('&INDATA LASYM=.true., MPOL=4, NTOR=6, RBC(0,0)=3, RBC(-6,0)=.2, RBC(6,0)=-.2, '
                         'ZBS(0,1)=.5, RBS(-2,3)=.03, RBS(-1,0)=.1, RBS(1,0)=.4, '
                         'ZBC(4,2)=.02, ZBC(-1,0)=.1, ZBC(1,0)=.2 /')
     surface = SurfaceRZFourier.from_input_file(filename)
@@ -82,7 +126,7 @@ def test_asymmetric_support_and_negative_n_folding(tmp_path):
 
 def test_vmec_export_vacuum_solver_defaults_and_overrides(tmp_path):
     filename = tmp_path / 'input.surface'
-    filename.write_text('&INDATA RBC(0,0)=3, RBC(0,1)=.4, RBC(-2,3)=.03, ZBS(0,1)=.5 /')
+    filename.write_text('&INDATA NTOR=2, RBC(0,0)=3, RBC(0,1)=.4, RBC(-2,3)=.03, ZBS(0,1)=.5 /')
     surface = SurfaceRZFourier.from_input_file(filename)
     surface.to_vmec(filename)
     nml = read(filename)['indata']

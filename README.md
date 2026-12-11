@@ -194,6 +194,10 @@ Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
 
+By default, adaptive collisionless tracing runs on a SOLVAX DOPRI8(7) slot pool,
+in which each orbit takes independent steps. See
+[solver selection and GPU batch sizing](docs/howto/run-on-gpu-and-hpc.md#adaptive-tracing).
+
 ![Poincare sections at the start and the middle of a field period of the QA coils](docs/gallery/poincare.webp)
 
 Field lines of the QA coils, 8 km each from 14 starting points, at two toroidal

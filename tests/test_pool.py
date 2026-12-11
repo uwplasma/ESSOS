@@ -1,0 +1,303 @@
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import diffrax
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from essos import pool
+from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.constants import ONE_EV
+from essos.dynamics import LevelsetStoppingCriterion, Particles, Tracing
+from essos.fields import BiotSavart
+from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
+
+TIMES = jnp.linspace(0.0, 2.0, 5)
+
+
+def trace(rhs, y0, values=lambda t, y: jnp.ones(1)):
+    return pool.trace(rhs, jnp.asarray(y0), TIMES, 1e-3, 1e-10, 1e-10, values, tmax=2.0)
+
+
+def test_gyration_in_a_uniform_field_is_the_closed_form():
+    omega = 3.0
+    y0 = jnp.array([[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.5, 2.0]])
+    ys, t_end, _, hit, failed = trace(lambda t, y: jnp.array([y[2], y[3], omega * y[3], -omega * y[2]]), y0)
+    c, s = jnp.cos(omega * TIMES), jnp.sin(omega * TIMES)
+    for row, (vx, vy) in zip(ys, y0[:, 2:]):
+        exact = jnp.stack([(vx * s + vy * (1 - c)) / omega, (vy * s - vx * (1 - c)) / omega,
+                           vx * c + vy * s, vy * c - vx * s], -1)
+        np.testing.assert_allclose(row, exact, atol=1e-8)
+    assert np.all(t_end == 2.0) and not hit.any() and not failed.any()
+
+
+def test_a_blow_up_fails_alone_and_a_crossing_is_found_in_time():
+    # dy/dt = -y with y(0) = 1 or 2, and dy/dt = y^2 with y(0) = 1, which blows up at t = 1; the state is (y, c)
+    # with c = 1 for the blow-up. Orbits end at y = 1/2: t = ln 2 and ln 4.
+    y0 = jnp.array([[1.0, 0.0], [1.0, 1.0], [2.0, 0.0]])
+    rhs = lambda t, y: jnp.array([y[1] * y[0] ** 2 - (1 - y[1]) * y[0], 0.0])
+    ys, t_end, _, hit, failed = trace(rhs, y0, lambda t, y: y[:1] - 0.5)
+    assert failed.tolist() == [False, True, False] and hit[:, 0].tolist() == [True, False, True]
+    np.testing.assert_allclose(np.asarray(t_end)[[0, 2]], np.log([2.0, 4.0]), rtol=1e-7)
+    assert abs(t_end[1] - 1.0) < 1e-6
+    assert np.isinf(ys[0, -1]).all() and ys[0, 1, 0] == pytest.approx(np.exp(-0.5), rel=1e-8)  # saves stop at the end
+    ys, t_end, y_end, _, failed = trace(rhs, y0[:1])
+    assert t_end[0] == 2.0 and y_end[0, 0] == pytest.approx(np.exp(-2.0), rel=1e-8)
+
+
+def _small_coils():
+    curves = CreateEquallySpacedCurves(n_curves=2, order=1, R=1.0, r=0.4, n_segments=24, nfp=2, stellsym=True)
+    return Coils(curves=curves, currents=jnp.array([1e6, 1e6]))
+
+
+def _tracing(coils, n=6, **kwargs):
+    R0 = jnp.linspace(0.9, 1.1, n)
+    particles = Particles(initial_xyz=jnp.array([R0, 0 * R0, 0 * R0]).T, initial_vparallel_over_v=jnp.linspace(-0.9, 0.9, n),
+                          energy=1e5 * ONE_EV)
+    surface = SurfaceRZFourier(jnp.array([1.0, 0.1]), jnp.array([0.0, 0.1]), 2, 1, 0, ntheta=24, nphi=24)
+    return Tracing(field=BiotSavart(coils), model="GuidingCenterAdaptative", particles=particles, maxtime=2e-6,
+                   times_to_trace=9, boundary=SurfaceClassifier(surface, h=0.05), progress=False, **kwargs)
+
+
+def test_coil_orbits_agree_with_the_diffrax_path_in_saves_loss_times_and_failures():
+    pooled, diffrax_path = _tracing(_small_coils()), _tracing(_small_coils(), solver=diffrax.Dopri8())
+    a, b = np.asarray(pooled.trajectories), np.asarray(diffrax_path.trajectories)
+    assert (np.isfinite(a) == np.isfinite(b)).all() and np.isfinite(a).any(axis=(1, 2)).all()
+    finite = np.isfinite(a)
+    np.testing.assert_allclose(a[finite], b[finite], rtol=1e-6, atol=1e-7)
+    lost = np.asarray(pooled.lost_times) >= 0
+    assert 0 < lost.sum() < len(lost) and (lost == (np.asarray(diffrax_path.lost_times) >= 0)).all()
+    np.testing.assert_allclose(np.asarray(pooled.lost_times)[lost], np.asarray(diffrax_path.lost_times)[lost], rtol=1e-3)
+    assert (np.asarray(pooled.failed) == np.asarray(diffrax_path.failed)).all()
+
+
+def test_gradient_through_tracing_keeps_the_differentiable_path_and_matches_finite_differences():
+    def end_radius(scale):
+        coils = _small_coils()
+        coils = Coils(curves=coils.curves, currents=scale * coils.currents)
+        x = Tracing(field=BiotSavart(coils), model="GuidingCenterAdaptative", times_to_trace=3, maxtime=1e-6, progress=False,
+                    particles=Particles(initial_xyz=jnp.array([[0.95, 0.0, 0.0], [1.05, 0.0, 0.0]]), energy=1e5 * ONE_EV),
+                    rtol=1e-10, atol=1e-10).trajectories[:, -1, :3]
+        return jnp.sum(jnp.hypot(x[:, 0], x[:, 1]) + x[:, 2])
+
+    gradient = jax.grad(end_radius)(1.0)  # traced: Diffrax
+    step = 1e-4
+    central = float((end_radius(1 + step) - end_radius(1 - step)) / (2 * step))  # pool
+    assert float(gradient) == pytest.approx(central, rel=1e-5)
+
+
+class _ConstantField:
+    def B_contravariant(self, point):
+        return jnp.array([1.0, 0.0, 0.0], dtype=point.dtype)
+
+    def to_xyz(self, point):
+        return point
+
+
+def _field_line(**kwargs):
+    options = dict(initial_conditions=jnp.zeros((1, 3)), maxtime=1.0, timestep=0.2, times_to_trace=11,
+                   devices=jax.devices()[:1], progress=False)
+    return Tracing(field=_ConstantField(), model="FieldLineAdaptative", **(options | kwargs))
+
+
+@pytest.mark.parametrize("state_dtype", [jnp.float32, jnp.int32])
+def test_adaptive_tracing_preserves_diffrax_precision_for_nondefault_inputs(state_dtype):
+    options = dict(initial_conditions=jnp.zeros((3, 3), state_dtype), particle_batch_size=2)
+    result = _field_line(**options)
+    reference = _field_line(solver=diffrax.Dopri8(), **options)
+    assert result.trajectories.dtype == reference.trajectories.dtype
+    np.testing.assert_allclose(result.trajectories, reference.trajectories)
+
+
+def test_one_save_preserves_the_integration_horizon():
+    result = _field_line(times_to_trace=1)
+    np.testing.assert_array_equal(result.trajectories, np.zeros((1, 1, 3)))
+    np.testing.assert_allclose(result._end_times, [1.0])
+    np.testing.assert_allclose(result._end_states, [[1.0, 0.0, 0.0]])
+    assert not result.failed.any()
+
+
+@pytest.mark.parametrize(("parameter", "expected"), [("maxtime", 1.0), ("timestep", 0.0), ("rtol", 0.0),
+                                                     ("atol", 0.0), ("threshold", 1.0)])
+def test_reverse_mode_with_only_solve_configuration_traced(parameter, expected):
+    def end(value):
+        options = ({"stopping_criteria": lambda t, y, args, **kwargs: y[0] - value}
+                   if parameter == "threshold" else {parameter: value})
+        return _field_line(**({"timestep": 0.05} | options))._end_states[0, 0]
+
+    assert jax.grad(end)(0.2) == pytest.approx(expected, abs=1e-10)
+
+
+def test_reverse_mode_with_a_traced_surface_boundary():
+    class UniformCoils(BiotSavart):
+        def B_contravariant(self, point):
+            return jnp.array([1.0, 0.0, 0.0])
+
+        def to_xyz(self, point):
+            return point
+
+    field = UniformCoils(_small_coils())
+    initial = jnp.array([[1.0, 0.0, 0.0]])
+    rc, zs = jnp.array([1.0, 0.12]), jnp.array([0.0, 0.12])
+
+    def end(scale):
+        surface = SurfaceRZFourier(scale * rc, scale * zs, 2, 1, 0, ntheta=24, nphi=24)
+        result = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=initial,
+                         boundary=SurfaceClassifier(surface, h=0.047), times_to_trace=5, maxtime=1.0,
+                         timestep=0.02, progress=False, devices=jax.devices()[:1])
+        return result._end_states[0, 0]
+
+    # The outgoing ray crosses at the outer cylindrical radius, scale * (1 + 0.12).
+    value, slope = jax.value_and_grad(end)(1.0)
+    np.testing.assert_allclose([value, slope], [1.12, 1.12], atol=1e-10)
+
+
+def test_competing_real_events_keep_the_first_listed_priority():
+    farther = lambda t, y, args, **kwargs: y[0] - 0.70
+    nearer = lambda t, y, args, **kwargs: y[0] - 0.37
+    for criteria, expected in [((farther, nearer), 0.70), ((nearer, farther), 0.37)]:
+        result = _field_line(stopping_criteria=criteria)
+        assert [flag.tolist() for flag in result.event_mask] == [[True], [False]]
+        assert result._end_times[0] == pytest.approx(expected, abs=1e-10)
+
+
+def test_cuda_memory_query_does_not_assume_numeric_device_order(monkeypatch):
+    stdout = "00000000:81:00.0, GPU-large, 12000\n00000000:01:00.0, GPU-small, 6000\n"
+    monkeypatch.setattr(pool.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout))
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert pool._cuda_free_bytes() == 6000 * 2**20
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    assert pool._cuda_free_bytes() == 12000 * 2**20
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-large")
+    assert pool._cuda_free_bytes() == 12000 * 2**20
+
+
+def test_suggested_gpu_batch_leaves_room_when_a_card_is_shared(monkeypatch):
+    gpu = SimpleNamespace(platform="gpu", memory_stats=lambda: {"bytes_limit": 12 * 2**30})
+    y0 = jnp.zeros((100_000, 4))
+    monkeypatch.setattr(pool, "_cuda_free_bytes", lambda: 15 * 2**30)
+    empty = pool.suggested_batch_size(y0, 100, [gpu], coil_nodes=1200)
+    monkeypatch.setattr(pool, "_cuda_free_bytes", lambda: 7 * 2**30)
+    shared = pool.suggested_batch_size(y0, 100, [gpu], coil_nodes=1200)
+    assert 0 < shared < empty < len(y0)
+
+
+def test_no_gpu_batch_is_suggested_without_a_gpu_or_its_free_memory(monkeypatch):
+    def missing(*args, **kwargs):
+        raise OSError("nvidia-smi not found")
+    monkeypatch.setattr(pool.subprocess, "run", missing)
+    y0, unknown = jnp.zeros((10, 4)), SimpleNamespace(platform="gpu", memory_stats=lambda: None)
+    assert pool._cuda_free_bytes() is None
+    assert pool.suggested_batch_size(y0, 100, jax.devices("cpu")) is None
+    assert pool.suggested_batch_size(y0, 100, [unknown]) is None
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("batch_size", [None, 2])
+def test_tracing_progress_uses_stderr_only(monkeypatch, capsys, explicit, batch_size):
+    monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
+    options = dict(initial_conditions=jnp.zeros((3, 3)), solver=diffrax.Dopri8() if explicit else None,
+                   particle_batch_size=batch_size)
+    _field_line(progress=True, **options)
+    streams = capsys.readouterr()
+    name = "Diffrax, explicit solver" if explicit else "slot pool"
+    assert streams.err.count(f"({name})") == 1
+    assert streams.out == ""
+    if batch_size is None:
+        assert "traced 3/3 particles" in streams.err
+    else:
+        assert "first batch finished (2/3 particles)" in streams.err
+        assert "3/3" in streams.err
+
+    _field_line(progress=False, **options)
+    silent = capsys.readouterr()
+    assert silent.out == silent.err == ""
+
+
+def test_competing_user_stop_preserves_the_wall_loss():
+    class Wall:
+        def evaluate_xyz(self, point):
+            return 0.7 - point[0]
+
+    wall = Wall()
+    result = _field_line(stopping_criteria=(LevelsetStoppingCriterion(wall),
+                                           lambda t, y, args, **kwargs: y[0] >= 0.37))
+    assert [flag.tolist() for flag in result.event_mask] == [[True], [False]]
+    _, losses, lost_times = result.loss_fraction(wall)
+    assert losses == 1
+    np.testing.assert_allclose(lost_times, [0.7], atol=1e-10)
+
+
+@pytest.mark.parametrize("criterion", [
+    lambda t, y, args, **kwargs: y[0] >= 0.37,
+    lambda t, y, args, **kwargs: jnp.where(y[0] >= 0.37, jnp.nan, 1.0),
+    lambda t, y, args, **kwargs: y[0],
+])
+def test_user_event_matches_diffrax_for_boolean_nonfinite_and_launch_values(criterion):
+    result = _field_line(stopping_criteria=criterion)
+    reference = _field_line(stopping_criteria=criterion, solver=diffrax.Dopri8())
+    np.testing.assert_array_equal(result.event_mask, reference.event_mask)
+    np.testing.assert_array_equal(result.failed, reference.failed)
+    np.testing.assert_array_equal(result.trajectories, reference.trajectories)
+    np.testing.assert_array_equal(result._end_times, reference._end_times)
+
+
+def test_last_allowed_accepted_step_is_saved_on_failure():
+    result = _field_line(max_steps=1)
+    assert result.failed.tolist() == [True]
+    np.testing.assert_allclose(result._end_times, [0.2])
+    np.testing.assert_allclose(result._end_states, [[0.2, 0.0, 0.0]])
+    np.testing.assert_allclose(result.trajectories[0, :3, 0], [0.0, 0.1, 0.2], atol=1e-10)
+    assert np.isinf(result.trajectories[0, 3:]).all()
+
+
+def test_pool_respects_the_explicit_batch_bound(monkeypatch):
+    original = pool.trace
+    shapes = []
+
+    def record(rhs, y0, *args, **kwargs):
+        shapes.append(len(y0))
+        return original(rhs, y0, *args, **kwargs)
+
+    monkeypatch.setattr(pool, "trace", record)
+    y0 = jnp.arange(15, dtype=float).reshape(5, 3)
+    bounded = _field_line(initial_conditions=y0, particle_batch_size=2)
+    assert shapes and all(size <= 2 for size in shapes)
+    np.testing.assert_allclose(bounded.trajectories[:, -1], y0 + jnp.array([1.0, 0.0, 0.0]))
+
+
+POOLS_ON_TWO_DEVICES = """
+import jax, jax.numpy as jnp, numpy as np
+from essos.dynamics import Particles, Tracing
+from essos.fields import BiotSavart
+from tests.test_pool import _small_coils, _tracing
+assert len(jax.devices()) == 2
+one = _tracing(_small_coils(), n=5, devices=jax.devices()[:1]).trajectories  # 5 orbits do not divide over 2 devices
+import essos.dynamics as dynamics
+put = dynamics.device_put
+seen = []
+def check_result(x, device):
+    if getattr(x, "ndim", 0) == 3 and x.shape[1:] == one.shape[1:]:
+        shards = [shard.data for shard in x.addressable_shards]
+        if len(shards) == 2:
+            seen.append([shard.shape[0] for shard in shards])
+    return put(x, device)
+dynamics.device_put = check_result
+two = _tracing(_small_coils(), n=5).trajectories
+assert seen == [[3, 3]], seen
+np.testing.assert_allclose(two, one, rtol=1e-6, atol=1e-6)  # a pool follows its orbit up to rounding in its lanes
+print("ok")
+"""
+
+
+def test_one_pool_per_device_gives_the_orbits_of_one_device():
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
+    env.pop("XLA_FLAGS", None)
+    out = subprocess.run([sys.executable, "-c", POOLS_ON_TWO_DEVICES], env=env, capture_output=True, text=True,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
