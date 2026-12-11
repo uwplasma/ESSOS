@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import pytest
 from pathlib import Path
 import jax
@@ -2299,3 +2303,37 @@ def test_births_in_boozer_angles_and_a_failed_rejection():
     assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
     with pytest.raises(ValueError, match="rejection sampling failed"):
         sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)
+
+
+MODULE_FIELD_TRACING = """
+import jax, jax.numpy as jnp, numpy as np, equinox as eqx
+jax.config.update("jax_enable_x64", True)
+from essos.dynamics import Tracing
+from essos.fields import MagneticField
+assert len(jax.devices()) == 2
+
+class Field(eqx.Module, MagneticField):  # array leaves, so the field is not hashable as a static argument
+    a: jax.Array
+    def B(self, x):
+        return jnp.array([self.a * x[1], 0.1, 1.0])
+    def AbsB(self, x):
+        return jnp.linalg.norm(self.B(x))
+    def to_xyz(self, x):
+        return x
+
+y0 = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0]])
+end = lambda a, devices: Tracing(field=Field(a), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
+                                 times_to_trace=5, devices=devices, progress=False).trajectories[:, -1, 0]
+for devices in (jax.devices()[:1], jax.devices()):  # x = x0 + a (y0 t + 0.05 t^2) at t = 1
+    np.testing.assert_allclose(end(0.3, devices), [0.1 + 0.05 * 0.3, 0.2 + 0.15 * 0.3], rtol=1e-8)
+np.testing.assert_allclose(jax.grad(lambda a: end(a, jax.devices())[1])(0.3), 0.15, rtol=1e-8)
+print("ok")
+"""
+
+
+def test_module_field_with_array_leaves_traces_on_one_and_two_devices():
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
+    env.pop("XLA_FLAGS", None)
+    out = subprocess.run([sys.executable, "-c", MODULE_FIELD_TRACING], env=env, capture_output=True, text=True,
+                         cwd=Path(__file__).parents[1])
+    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
