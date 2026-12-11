@@ -613,6 +613,60 @@ def test_pitch_kick_has_finite_difference_derivatives(s):
     np.testing.assert_allclose(jax.vjp(pitch, p)[1](1.0)[0], grad, rtol=1e-10, atol=1e-14)
 
 
+def _kick_and_jacobian(species, v, pitch, dt, noise):
+    def f(p):
+        return jnp.stack(collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, p[0], p[1], jnp.array([0.5, 0.0, 0.0]),
+                                        p[2], p[3:]))
+    p = jnp.concatenate([jnp.array([v, pitch, dt]), noise])
+    return f(p), jax.jacfwd(f)(p), jax.jacrev(f)(p)
+
+
+def test_kick_from_rest_is_the_isotropic_gaussian_step():
+    """At v = 0 the step is a 3D Gaussian of variance 2 D0 dt per direction, D0 = gamma n G'(0)/v_tb with
+    G'(0) = 2/(3 sqrt(pi)): v_new^2 = 2 D0 dt (xi_0^2 + xi_2^2 + xi_3^2), and the new direction is uniform, so
+    lambda_new is uniform in [-1, 1] for any starting pitch (chi^2 of 40000 kicks in 20 bins below its 1e-3 tail
+    point). Value and both Jacobians are finite."""
+    from essos.background_species import gamma_ab
+    from scipy.stats import chi2
+    species, dt = electron_background(T=1e3), 1e-7
+    point = jnp.array([0.5, 0.0, 0.0])
+    D0 = float(gamma_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 0.0, point, species)) * 1e20 * 2 / (3 * np.sqrt(np.pi)) \
+        / float(species.get_v_thermal(0, point))
+    noise = jnp.array([0.7, -0.4, 1.1, -0.2, 0.3])
+    value, forward, reverse = _kick_and_jacobian(species, 0.0, 0.3, dt, noise)
+    assert float(value[0]) == pytest.approx(np.sqrt(2 * D0 * dt * (0.49 + 1.21 + 0.04)), rel=1e-12)
+    lam = jax.vmap(lambda x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, 0.0, 0.9, point, dt, x)[1])(
+        jax.random.normal(jax.random.key(2), (40000, 5)))
+    observed = np.histogram(np.asarray(lam), np.linspace(-1, 1, 21))[0]
+    assert np.sum((observed - 2000) ** 2 / 2000) < chi2.isf(1e-3, 19)
+    assert jnp.isfinite(forward).all() and jnp.isfinite(reverse).all()
+    np.testing.assert_allclose(forward, reverse, rtol=1e-10, atol=1e-12 * float(jnp.abs(forward).max()))
+
+
+def test_kick_without_collisions_keeps_the_state_with_unit_jacobian():
+    """Zero density: no drift, no diffusion and no deflection, so (v, lambda) is unchanged and its Jacobian with respect
+    to (v, lambda) is the identity, with zero sensitivity to dt and the noise."""
+    vacuum = electron_background(n=0.0, T=1e3)
+    value, forward, reverse = _kick_and_jacobian(vacuum, 1e6, 0.3, 1e-7, jnp.array([0.7, -0.4, 1.1, -0.2, 0.3]))
+    np.testing.assert_array_equal(value, jnp.array([1e6, 0.3]))
+    expected = np.zeros((2, 8))
+    expected[0, 0] = expected[1, 1] = 1.0
+    np.testing.assert_array_equal(forward, expected)
+    np.testing.assert_array_equal(reverse, expected)
+
+
+def test_kick_that_lands_at_rest_has_a_finite_jacobian():
+    """u_new = 0 when the parallel Gaussian cancels v + (-nu_s v + D') dt and xi_2 = xi_3 = 0: v_new = 0, and the
+    derivative of v_new = |w| there is taken as zero, as for jnp.abs, instead of an infinite one."""
+    from essos.boozer import _kick_coefficients
+    species, point, v, dt = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 1e5, 1e-7
+    D, dD, nu_s, _ = _kick_coefficients(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, point)
+    xi0 = -(v + (-nu_s * v + dD) * dt) / jnp.sqrt(2 * D * dt)
+    value, forward, reverse = _kick_and_jacobian(species, v, 0.3, dt, jnp.array([xi0, -0.4, 0.0, 0.0, 0.3]))
+    assert float(value[0]) == pytest.approx(0.0, abs=1e-9 * v)
+    assert jnp.isfinite(forward).all() and jnp.isfinite(reverse).all()
+
+
 @pytest.mark.parametrize("density", [0., 1e20, -1., np.nan])
 def test_coulomb_logarithm_preserves_positive_and_invalid_densities(density):
     value = float(coulomb_logarithm(M, Q, 0, V0, jnp.zeros(3), electron_background(density)))

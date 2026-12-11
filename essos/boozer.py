@@ -30,7 +30,8 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from solvax import cubic_spline, cubic_spline_coefficients, piecewise_cubic_evaluate
 from solvax.ode import DOPRI5_4, DOPRI8_7, RK4_2, erk_step
 
-from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV
+from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV, gamma_ab, dlog_coulomb_dv
+from essos.collisions import _shapes as _maxwellian_shapes
 
 jax.config.update("jax_enable_x64", True)
 
@@ -387,6 +388,34 @@ def _collision_rates(species, mass, charge, v, point):
     return total(nu_D_ab), total(nu_s_ab), total(nu_par_ab), total(d_nu_par_ab)
 
 
+def _kick_coefficients(species, mass, charge, v, point):
+    """``D = v^2 nu_par/2``, ``dD/dv``, ``nu_s`` and ``v^2 nu_D``, summed over the species and finite at ``v = 0``.
+
+    With ``x = v/v_tb``, ``t = x^2`` and the shapes ``c = G(x)/x`` and ``e = erf(x)/x`` of ``essos.collisions``:
+    ``D = gamma n c/v_tb``, ``nu_s = gamma n m c/(T_b v_tb)``, ``v^2 nu_D = gamma n (e - c)/v_tb`` and
+    ``dD/dv = 2 v dD/ds`` with ``s = v^2``. The rates of ``background_species`` divide ``G(x)`` by ``v^3``.
+    """
+    moving = jnp.asarray(v) > 0
+    v_safe = jnp.where(moving, v, 1.0)
+
+    def one(b):
+        n, vtb, mb = species.get_density(b, point), species.get_v_thermal(b, point), species.mass[b]
+        t = v * v / vtb**2
+        (c, e, _), (dc, _, _) = jax.jvp(_maxwellian_shapes, (t,), (jnp.ones_like(t),))
+        gamma_n = gamma_ab(mass, charge, b, v, point, species) * n
+        dlog_ds = jnp.where(moving, dlog_coulomb_dv(mass, charge, b, v, point, species) / (2 * v_safe), 0.0)
+        D = gamma_n * c / vtb
+        return D, 2 * v * (D * dlog_ds + gamma_n * dc / vtb**3), gamma_n * mass * c / (mb * vtb**3 / 2), \
+            gamma_n * (e - c) / vtb
+
+    return tuple(jnp.sum(x) for x in jax.vmap(one)(species.species_indeces))
+
+
+def _root(x):
+    """sqrt(x) for x >= 0, with derivative 0 at x = 0 instead of an infinite one."""
+    return jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.0)), 0.0)
+
+
 def _langevin(kappa):
     """L(kappa) = coth(kappa) - 1/kappa, the mean cosine of a von Mises-Fisher direction on the sphere, and dL/dkappa."""
     small = kappa < 1e-2
@@ -416,7 +445,9 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     by ``(-nu_s v + dD/dv) dt`` along itself plus an isotropic Gaussian of variance ``2 D dt`` per direction:
     ``u = (v + (-nu_s v + dD/dv) dt + sqrt(2 D dt) xi_0)^2 + 2 D dt (xi_2^2 + xi_3^2)``. Its mean and variance
     are those of the ``u`` equation to first order in ``dt``, ``u`` is never negative, and near rest, where
-    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact.
+    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact as ``dt -> 0``. At a finite step
+    it is first order: the process from rest has variance ``(T_b/m_a)(1 - exp(-2 nu_s(0) dt))`` per direction
+    against the kick's ``2 D0 dt``, a relative error ``nu_s(0) dt``.
 
     The pitch follows the Lorentz operator ``(nu_D / 2) d/dlambda (1 - lambda^2) d/dlambda``, diffusion of the
     velocity direction on the sphere. The step turns the direction by an angle ``theta`` about a uniformly random
@@ -428,24 +459,20 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     """
     if jnp.shape(noise) != (5,):
         raise ValueError(f"collision_kick needs 5 standard normals, got shape {jnp.shape(noise)}")
-    nu_D, nu_s, nu_par, dnu_par = _collision_rates(species, mass, charge, v, point)
-    D = 0.5 * v * v * nu_par
-    dD = v * nu_par + 0.5 * v * v * dnu_par
-    w = v + (-nu_s * v + dD) * dt + jnp.sqrt(2 * D * dt) * noise[0]
-    v_new = jnp.sqrt(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
-    scattering = nu_D * dt > 0  # without deflection the direction is kept
-    kappa = _pitch_concentration(jnp.where(scattering, nu_D * dt, 1.0))
-    flat = kappa < 1e-12  # the law is uniform to O(kappa): cos(theta) = 2 U - 1
+    D, dD, nu_s, v2_nu_D = _kick_coefficients(species, mass, charge, v, point)
+    w = v + (-nu_s * v + dD) * dt + _root(2 * D * dt) * noise[0]
+    v_new = _root(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
+    scattering = v2_nu_D * dt > 0  # without deflection the direction is kept
+    moving = jnp.asarray(v) > 0  # at rest nu_D dt is infinite and the new direction uniform
+    s = jnp.where(moving & scattering, v2_nu_D * dt / jnp.where(moving, v, 1.0) ** 2, 1.0)
+    kappa = _pitch_concentration(s)
+    flat = (kappa < 1e-12) | ~moving  # the law is uniform to O(kappa): cos(theta) = 2 U - 1
     k = jnp.where(flat, 1.0, kappa)
     upper = jax.scipy.special.ndtr(-noise[1])  # 1 - U
     cos_theta = jnp.where(flat, 1 - 2 * upper, 1 + jnp.log1p(jnp.expm1(-2 * k) * upper) / k)
     cos_theta = jnp.where(scattering, jnp.clip(cos_theta, -1.0, 1.0), 1.0)
-
-    def root(x):  # sqrt with a finite derivative where x = 0
-        return jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.0)), 0.0)
-
     phi = 2 * jnp.pi * jax.scipy.special.ndtr(noise[4])
-    lam = pitch * cos_theta + root((1 - pitch**2) * (1 - cos_theta**2)) * jnp.cos(phi)
+    lam = pitch * cos_theta + _root((1 - pitch**2) * (1 - cos_theta**2)) * jnp.cos(phi)
     return v_new, jnp.clip(lam, -1.0, 1.0)
 
 
