@@ -224,3 +224,24 @@ def test_like_ion_logarithm_without_electrons_has_finite_derivatives_at_rest():
     f = lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species)
     assert float(f(0.0)) == pytest.approx(23 - np.log(2 / 1e3 * np.sqrt(2e14 / 1e3)), rel=1e-12)
     assert float(jax.grad(f)(0.0)) == 0.0 and float(jax.jvp(f, (0.0,), (1.0,))[1]) == 0.0
+
+
+def test_electron_in_an_ion_bath_keeps_a_positive_logarithm_down_to_rest():
+    """Electron test particle in a 1 keV proton bath at 1e20 m^-3 with no electron species. The electron temperature
+    of NRL (2019) eq. (b) is that of the mean-square speed relative to the bath ions, m_e (v^2 + 3 T_b/m_b)/3; at rest
+    T_b m_e/m_b = 0.545 eV, the lower limit of eq. (b), and ln Lambda = 23 - ln(n^1/2 T^-3/2) = 5.97. It was -inf at
+    rest and negative below 0.005 v_te; at v_te it changes by 6e-5 relative. The kick from rest leaves zero speed."""
+    from types import SimpleNamespace
+    from essos.dynamics import _collision_velocity_kick
+    ions = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1e20]), jnp.array([1e3]))
+    point, vte = jnp.zeros(3), np.sqrt(2e3 * ELEMENTARY_CHARGE / ELECTRON_MASS)
+    ln = lambda v: coulomb_logarithm(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, point, ions)
+    T_rest = 1e3 * ELECTRON_MASS / PROTON_MASS
+    assert float(ln(0.0)) == pytest.approx(23 - np.log(1e7 * T_rest**-1.5), rel=1e-12)
+    for x in (1e-6, 1e-3, 3e-3, 1e-2, 1.0):
+        assert 5.9 < float(ln(x * vte)) < 15 and float(nu_D_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, x * vte, point, ions)) > 0
+    assert float(ln(vte)) == pytest.approx(24 - np.log(1e7 / (2e3 / 3 + T_rest)), rel=1e-12)
+    assert float(jax.grad(ln)(0.0)) == 0.0
+    v, _, _ = _collision_velocity_kick(0.0, 0.5, point, SimpleNamespace(mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE),
+                                       ions, 1e-9, jnp.array([0.1, 0.2, 0.3, 0.4, 0.5]) * np.sqrt(1e-9))
+    assert float(v) > 0

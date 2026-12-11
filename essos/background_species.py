@@ -128,7 +128,9 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     does). When the test particle is faster than the rms speed of b, it uses
     the fast-ion (beam) eq. (d).
     Without background electrons a quasineutral electron density at the
-    test-particle temperature is assumed. Densities in cm^-3, temperatures in eV.
+    test-particle temperature is assumed; for an electron test particle that
+    temperature is m_a (v^2 + 3 T_b/m_b)/3, from its mean-square speed relative
+    to the bath ions. Densities in cm^-3, temperatures in eV.
     """
     e, mp = ELEMENTARY_CHARGE, PROTON_MASS
     safe = lambda n: jnp.where(n == 0, 1.0, n)  # absent species: rate 0, finite log
@@ -138,7 +140,10 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     mb, nb, Tb, Zb, Za = species.mass[species_b], n[species_b], T[species_b], Z[species_b], jnp.abs(ea)/e
     a_e, b_e, Ta = ma < 0.01*mp, is_e[species_b], ma*v**2/(3*e)
     ne = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, n, 0.)), jnp.sum(jnp.where(is_e, 0., Z*n)))
-    Te_or_test = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, T, 0.))/jnp.maximum(jnp.sum(is_e), 1), Ta)
+    # Without an electron bath an electron test particle takes the temperature of its mean-square speed relative to
+    # the bath ions, m_a (v^2 + 3 T_b/m_b)/3: at rest m_a T_b/m_b, the lower limit of eq. (b), so the log stays finite.
+    Ta_relative = jnp.where(a_e, Ta + ma/mb*Tb, Ta)
+    Te_or_test = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, T, 0.))/jnp.maximum(jnp.sum(is_e), 1), Ta_relative)
     # Te = Ta = 0 only for a test particle at rest without an electron bath: ion pairs do not use Te there, and
     # an electron test particle's electron-ion logarithm is -inf. Te = 1 keeps the unused branches and their
     # derivatives finite.
