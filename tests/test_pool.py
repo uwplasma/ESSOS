@@ -96,7 +96,7 @@ def test_gradient_through_tracing_keeps_the_differentiable_path_and_matches_fini
 
 class _ConstantField:
     def B_contravariant(self, point):
-        return jnp.array([1.0, 0.0, 0.0])
+        return jnp.array([1.0, 0.0, 0.0], dtype=point.dtype)
 
     def to_xyz(self, point):
         return point
@@ -106,6 +106,15 @@ def _field_line(**kwargs):
     options = dict(initial_conditions=jnp.zeros((1, 3)), maxtime=1.0, timestep=0.2, times_to_trace=11,
                    devices=jax.devices()[:1], progress=False)
     return Tracing(field=_ConstantField(), model="FieldLineAdaptative", **(options | kwargs))
+
+
+@pytest.mark.parametrize("state_dtype", [jnp.float32, jnp.int32])
+def test_adaptive_tracing_preserves_diffrax_precision_for_nondefault_inputs(state_dtype):
+    options = dict(initial_conditions=jnp.zeros((3, 3), state_dtype), particle_batch_size=2)
+    result = _field_line(**options)
+    reference = _field_line(solver=diffrax.Dopri8(), **options)
+    assert result.trajectories.dtype == reference.trajectories.dtype
+    np.testing.assert_allclose(result.trajectories, reference.trajectories)
 
 
 def test_one_save_preserves_the_integration_horizon():

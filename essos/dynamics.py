@@ -1343,6 +1343,10 @@ class Tracing():
             return "Diffrax", "VMEC exterior field or wall"
         if not pool._AVAILABLE:
             return "Diffrax", "SOLVAX lacks the pool API"
+        dtype = jnp.asarray(0.0).dtype
+        if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
+                or jnp.asarray(self.timestep).dtype != dtype):
+            return "Diffrax", "nondefault state or time dtype"
         return "slot pool", None
 
     def _trace_on(self, y0, keys, traced):

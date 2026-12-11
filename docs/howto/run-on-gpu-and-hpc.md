@@ -24,8 +24,8 @@ slot pool for adaptive deterministic guiding-centre, full-orbit, and field-line
 models. The pool gives each orbit independent steps. The existing solver path
 handles traces when the installed SOLVAX lacks those APIs, JAX is tracing solve
 inputs or the boundary, a solver is supplied, the model uses fixed steps or
-collisions, custom stop criteria are supplied, or VMEC has an exterior field
-or wall. The initial progress message reports the selected backend on stderr.
+collisions, custom stop criteria are supplied, VMEC has an exterior field or
+wall, or states or time inputs use a nondefault dtype. The initial progress message reports the selected backend on stderr.
 Set `progress=False` or `ESSOS_PROGRESS=0` to suppress it.
 
 On a GPU, the slot pool estimates a working batch size from device memory and
