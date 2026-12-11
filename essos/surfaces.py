@@ -1,5 +1,6 @@
 import os
 from functools import lru_cache, partial
+from operator import index
 import numpy as np
 import jax
 import jax.numpy as jnp
@@ -15,6 +16,19 @@ def _cacheable(*values):
     """Return false for values created while an outer JAX transform is tracing."""
     return not any(isinstance(leaf, jax.core.Tracer)
                    for leaf in tree_util.tree_leaves(values))
+
+
+def _nonnegative_index(value, name):
+    message = f"{name} must be a non-negative integer"
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(message)
+    try:
+        value = index(value)
+    except TypeError as exc:
+        raise TypeError(message) from exc
+    if value < 0:
+        raise ValueError(message)
+    return value
 
 
 @jit
@@ -81,7 +95,6 @@ def _points_per_chunk(field, n_points):
     return -(-n_points // -(-n_points // most))  # equal chunks
 
 
-@partial(jit, static_argnames=["chunk_size"])
 def B_on_surface(surface, field, chunk_size=None):
     """``field.B`` at every point of ``surface``, shape ``(nphi, ntheta, 3)``.
 
@@ -89,6 +102,13 @@ def B_on_surface(surface, field, chunk_size=None):
     from the free device memory, see ``ESSOS_SURFACE_CHUNK``), each chunk recomputed in reverse mode, so memory
     stays bounded on large surfaces and coil sets.
     """
+    if chunk_size is not None:
+        chunk_size = _nonnegative_index(chunk_size, "chunk_size")
+    return _B_on_surface(surface, field, chunk_size)
+
+
+@partial(jit, static_argnames=["chunk_size"])
+def _B_on_surface(surface, field, chunk_size):
     points = surface.gamma.reshape(-1, 3)
     chunk = chunk_size or _points_per_chunk(field, len(points))
     mesh = _device_mesh()
@@ -97,6 +117,9 @@ def B_on_surface(surface, field, chunk_size=None):
     else:
         B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
     return B.reshape(surface.nphi, surface.ntheta, 3)
+
+
+B_on_surface.clear_cache = _B_on_surface.clear_cache
 
 
 @jit
@@ -145,7 +168,7 @@ def _squared_flux_normalized(surface, field):
                  _surface_mean(surface, jnp.sum(B_on_surface(surface, field)**2, axis=2) * surface.area_element)
 
 def SquaredFlux(surface, field, definition='local'):
-    """Squared normal field on ``surface``, as SIMSOPT's ``SquaredFlux``.
+    """Squared normal field on ``surface``.
 
     ``'quadratic flux'``: (1/2) int (B.n)^2 dS, in T^2 m^2.
     ``'local'``: (1/2) int (B.n)^2 / ``|B|^2`` dS, in m^2.
@@ -190,6 +213,7 @@ def surfacerzfourier_from_boundary(rbc, zbs, nfp, ntheta=30, nphi=30,
     
 
 class SurfaceRZFourier:
+    """Toroidal surface ``R(theta, phi)``, ``Z(theta, phi)`` from Fourier coefficients ``rc`` and ``zs`` (and ``rs``, ``zc`` when asymmetric), sampled on an ``ntheta`` by ``nphi`` grid, with its normals and areas."""
     def __init__(self, rc, zs, nfp, mpol, ntor, ntheta=30, nphi=30, close=True, range_torus='full torus',
                  scaling_type=2, scaling_factor=0, *, rs=None, zc=None):
         """Initialize a Fourier surface.
@@ -215,8 +239,8 @@ class SurfaceRZFourier:
         """
 
         assert isinstance(nfp, int) and nfp > 0, "nfp must be a positive integer."
-        assert isinstance(mpol, int) and mpol >= 0, "mpol must be a non-negative integer."
-        assert isinstance(ntor, int) and ntor >= 0, "ntor must be a non-negative integer."
+        mpol = _nonnegative_index(mpol, "mpol")
+        ntor = _nonnegative_index(ntor, "ntor")
         assert isinstance(ntheta, int) and ntheta > 0, "ntheta must be a positive integer."
         assert isinstance(nphi, int) and nphi > 0, "nphi must be a positive integer."
         assert isinstance(close, bool), "close must be a boolean."
@@ -290,32 +314,68 @@ class SurfaceRZFourier:
 
 
     @classmethod
-    def from_input_file(cls, file, ntheta=30, nphi=30, close=True, range_torus='full torus'):
-        """Read indexed boundary coefficients; truncate outside MPOL/NTOR as VMEC does."""
+    def from_input_file(cls, file, ntheta=30, nphi=30, close=True, range_torus='full torus',
+                        *, mpol=None, ntor=None, max_mode=None):
+        """Read a boundary independently of the VMEC solver's MPOL and NTOR.
+
+        By default the surface contains the nonzero boundary modes (including
+        asymmetric partners when LASYM is true). Explicit ``mpol`` and ``ntor``
+        are maximum surface mode numbers: smaller limits truncate the boundary,
+        while larger limits pad it with zeros. ``max_mode`` sets both limits.
+        """
         from f90nml import Parser
         nml = Parser().read(file)['indata']
 
-        nfp, mpol, ntor = int(nml.get('nfp', 1)), int(nml.get('mpol', 6)) - 1, int(nml.get('ntor', 0))
-        if mpol < 0 or ntor < 0:
-            raise ValueError('Require MPOL >= 1 and NTOR >= 0')
-        def coefficients(name):
-            matrix = np.zeros((mpol + 1, 2 * ntor + 1))
-            if name not in nml:
-                return jnp.asarray(matrix.T)
-            n0, m0 = nml.start_index[name]
-            for i, row in enumerate(nml[name]):
-                for j, value in enumerate(row or []):
-                    m, n = m0 + i, n0 + j
-                    if value is not None and 0 <= m <= mpol and abs(n) <= ntor:
+        def mode_limit(value, name):
+            if value is not None and (isinstance(value, bool) or
+                                      not isinstance(value, (int, np.integer)) or value < 0):
+                raise ValueError(f'{name} must be a non-negative integer')
+            return int(value) if value is not None else None
+
+        mpol, ntor = mode_limit(mpol, 'mpol'), mode_limit(ntor, 'ntor')
+        max_mode = mode_limit(max_mode, 'max_mode')
+        if max_mode is not None:
+            if any(value is not None and value != max_mode for value in (mpol, ntor)):
+                raise ValueError('max_mode conflicts with mpol or ntor')
+            mpol = ntor = max_mode
+
+        # f90nml reverses Fortran's axes: rows vary m, entries within a row
+        # vary n. Each family can have its own lower bounds and ragged rows.
+        names = ['rbc', 'zbs']
+        if nml.get('lasym', False):
+            names += [name for name in ('rbs', 'zbc') if name in nml]
+        tables = {}
+        for name in names:
+            table = {}
+            if name in nml:
+                n0, m0 = nml.start_index[name]
+                for i, row in enumerate(nml[name]):
+                    for j, value in enumerate(row or []):
+                        m, n = m0 + i, n0 + j
+                        if value is None or m < 0:
+                            continue
+                        # The m=0 negative-n modes duplicate positive-n modes.
                         sign = -1 if m == 0 and n < 0 and name in ('rbs', 'zbs') else 1
                         n = abs(n) if m == 0 else n
-                        matrix[m, n + ntor] += sign * value
-            return jnp.asarray(matrix.T)
-        partners = {name: coefficients(name) for name in ('rbs', 'zbc')
-                    if nml.get('lasym', False) and name in nml}
-        return surfacerzfourier_from_boundary(coefficients('rbc'), coefficients('zbs'), nfp,
+                        table[m, n] = table.get((m, n), 0.0) + sign * value
+            tables[name] = table
+        support = [(m, n) for table in tables.values() for (m, n), value in table.items() if value != 0]
+        if mpol is None:
+            mpol = max((m for m, n in support), default=0)
+        if ntor is None:
+            ntor = max((abs(n) for m, n in support), default=0)
+
+        def coefficients(name):
+            matrix = np.zeros((2 * ntor + 1, mpol + 1))
+            for (m, n), value in tables[name].items():
+                if m <= mpol and abs(n) <= ntor:
+                    matrix[n + ntor, m] = value
+            return jnp.asarray(matrix)
+
+        partners = {name: coefficients(name) for name in ('rbs', 'zbc') if name in tables}
+        return surfacerzfourier_from_boundary(coefficients('rbc'), coefficients('zbs'), int(nml.get('nfp', 1)),
                                              ntheta=ntheta, nphi=nphi, close=close, range_torus=range_torus, _cls=cls, **partners)
-    
+
     @classmethod
     def from_vmec(cls, vmec, s=1, ntheta=30, nphi=30, close=True, range_torus='full torus', offset=0.):
         """Flux surface ``s`` of a VMEC field; ``offset`` [m] grows its m = 1, n = 0 modes, e.g. a wall that far outside the LCFS."""
@@ -770,12 +830,27 @@ class SurfaceRZFourier:
             pointData = {**pointData, **extra_data}
         gridToVTK(str(filename), x, y, z, pointData=pointData)
 
-    def to_vmec(self, filename):
-        """Write a VMEC boundary namelist, including any asymmetric partners."""
+    def to_vmec(self, filename, *, mpol=None, ntor=None,
+                ftol_array=(1e-12,), ns_array=(51,), niter_array=(3500,)):
+        """Write a vacuum VMEC input, including any asymmetric boundary partners.
+
+        Solver MPOL/NTOR default to the boundary maxima plus two. Since MPOL
+        is a count, this retains ``m`` through the boundary maximum plus one
+        and ``|n|`` through the boundary maximum plus two. Override these
+        independently and check convergence.
+        The default zero-current constraint lets VMEC compute vacuum iota.
+        """
         families = {'RBC': self.rc, 'ZBS': self.zs, 'RBS': self.rs, 'ZBC': self.zc}
         asym = self.rs is not None or self.zc is not None
+        solver_mpol = self.mpol + 2 if mpol is None else _nonnegative_index(mpol, 'mpol')
+        solver_ntor = self.ntor + 2 if ntor is None else _nonnegative_index(ntor, 'ntor')
+        if solver_mpol <= self.mpol or solver_ntor < self.ntor:
+            raise ValueError('Solver MPOL/NTOR must retain all surface modes')
         lines = ['&INDATA', f'LASYM = .{str(asym).upper()}.', f'NFP = {self.nfp}',
-                 f'MPOL = {self.mpol + 1}', f'NTOR = {self.ntor}']
+                 f'MPOL = {solver_mpol}', f'NTOR = {solver_ntor}',
+                 'NCURR = 1', 'CURTOR = 0.0', 'AC = 0.0', 'AM = 0.0']
+        for name, values in (('FTOL_ARRAY', ftol_array), ('NS_ARRAY', ns_array), ('NITER_ARRAY', niter_array)):
+            lines.append(f'{name} = ' + ', '.join(str(value) for value in np.atleast_1d(values)))
         for m, xn, i in zip(self.xm, self.xn, range(len(self.xm))):
             if int(xn) % self.nfp:
                 raise ValueError('Toroidal mode numbers must be multiples of nfp')
@@ -784,7 +859,7 @@ class SurfaceRZFourier:
                                    for name, table in families.items() if table is not None))
         with open(filename, 'w') as f:
             f.write('\n'.join(lines) + '\n/\n')
-            
+
     def mean_cross_sectional_area(self):
         """Mean over phi of the constant-phi cross-section area ``int R dZ/dtheta dtheta``.
 
@@ -946,7 +1021,19 @@ class SurfaceClassifier():
         return self.dist(jnp.array([rphiz[0], jnp.where(flip, self.period - phi, phi), jnp.where(flip, -rphiz[2], rphiz[2])]))[0][0]
     
 
+def _single_or_batch(single):
+    """Let a one-point signed-distance function also accept an ``(N, 3)`` array of points."""
+    def wrapped(xyz, surface):
+        if jnp.ndim(xyz) == 2:
+            return vmap(lambda p: single(p, surface)[0])(xyz)
+        return single(xyz, surface)
+    wrapped.__doc__ = single.__doc__
+    wrapped.__name__ = single.__name__
+    return wrapped
+
+
 @partial(jit, static_argnames=['surface'])
+@_single_or_batch
 def signed_distance_from_surface_jax(xyz, surface):
     """
     Compute the signed distances from points ``xyz`` to a surface.  The sign is

@@ -1,21 +1,20 @@
 # Compare with another code
 
-## Alpha losses against SIMPLE, FIRM3D, SIMSOPT and DESC
+## Alpha losses against SIMPLE, FIRM3D and SIMSOPT
 
 `examples/cross_code_benchmark/benchmark.py` traces the same collisionless
-3.5 MeV alpha guiding centres in three equilibria with each code, using the
-same `booz_xform` resolution for the Boozer codes and the same number of CPU
-cores, and writes `cross_code_benchmark.json`:
+3.5 MeV alpha guiding centres in the QA, ARIES-CS and W7-X equilibria with each
+code, with the same `booz_xform` resolution for the Boozer codes and the same
+number of CPU cores. Set the inputs at the top of the script (`MODE = "alphas"`,
+the paths of the other codes, `W7X`, `PARTICLES`, `TMAX`, `CORES`), then run it:
 
 ```console
 cd examples/cross_code_benchmark
-python benchmark.py alphas --simple PATH/simple.x --firm3d-python PATH/python \
-    --w7x PATH/wout_w7x_standardConfig.nc --particles 256 --tmax 1e-2 --cores 8
-python benchmark.py figure
+python benchmark.py
 ```
 
-The other codes are not ESSOS dependencies: install them separately and pass
-their paths. The docstring of the script lists every setting, and
+It prints the loss fraction, run time and energy error of each code. The other
+codes are not ESSOS dependencies: install them separately and set their paths.
 {doc}`../reference/validation` shows the result.
 
 ## Coils, fields and orbits against SIMSOPT

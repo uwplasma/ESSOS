@@ -1,0 +1,7 @@
+# Run from the repository root with python examples/comparisons_regcoil_quadcoil/current_potential.py.
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+lambda = 1e-14
+mpol = 4
+ntor = 4
+ntheta = 32
+nphi_per_period = 32

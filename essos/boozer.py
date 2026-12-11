@@ -11,7 +11,7 @@ an analytic ``|B|`` at the axis (Landreman & Sengupta, 2019, eqs. 2.10-2.12). On
 the axis m = 0 has no slope and m >= 2 no value, so ``|B|`` is C1 there; the angle
 table and the mode sum cover r < r1 at no extra cost. Explicit RK runs in
 sqrt(s)*(cos(theta), sin(theta)). LCFS crossings are lost; nonfinite steps
-are failed. Optional Euler-Maruyama collisions apply pitch scattering,
+are failed. Optional first-order collision kicks apply pitch scattering,
 slowing down and energy diffusion (Boozer & Kuo-Petravic, 1981).
 """
 
@@ -150,9 +150,8 @@ class BoozerField(eqx.Module):
     def from_booz_xform(cls, booz, *, dpsi_ds, mode_tolerance=1e-6, angle_grid=6, signgs=-1, with_K=False):
         """Build from a ``Booz_xform`` that has read a wout; ``dpsi_ds`` and ``signgs`` as in ``from_arrays``.
 
-        A transform that has not been run takes one jitted, batched pass over every
-        surface (``magnetic_only`` when ``booz_xform_jax`` offers it), several times
-        faster than ``booz.run()``; a run transform (``booz.run()``) is used as it is.
+        If no transform is available, evaluate it in one jitted batch across
+        all surfaces, with ``magnetic_only`` when ``booz_xform_jax`` offers it.
         ``with_K`` adds the finite-beta ``K`` of :func:`k_harmonics`, which needs ``booz.run()``.
         """
         if with_K and getattr(booz, "bmnc_b", None) is None:
@@ -207,7 +206,7 @@ def k_harmonics(booz, psi0):
     """Harmonics ``(kmnc, kmns)`` of ``K = B . dr/dpsi`` on the surfaces of a run ``booz``, ``psi = psi0 s``.
 
     ``K = (g_{psi zeta} + iota g_{psi theta}) / sqrt(g)`` with ``sqrt(g) = (G + iota I) / B^2`` and
-    positions ``(R, zeta - nu, Z)`` (SIMSOPT ``BoozerRadialInterpolant.compute_K``); ``d/ds`` of each
+    positions ``(R, zeta - nu, Z)``; ``d/ds`` of each
     harmonic divided by ``sqrt(s)^min(m, 1)`` is a cubic spline in ``sqrt(s)``.
     """
     from scipy.interpolate import CubicSpline
@@ -389,16 +388,23 @@ def _collision_rates(species, mass, charge, v, point):
 
 
 def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
-    """One Ito Euler-Maruyama step of the Lorentz and energy-scattering operator.
+    """One Ito step of the Lorentz and energy-scattering operator; ``noise`` holds four standard normals.
 
-    ``dv = (-nu_s v + v^-2 d(v^2 D)/dv) dt + sqrt(2 D dt) xi_1`` with
-    ``D = v^2 nu_par / 2``, and ``dlambda = -lambda nu_D dt +
-    sqrt((1 - lambda^2) nu_D dt) xi_2``.
+    The speed obeys ``dv = (-nu_s v + v^-2 d(v^2 D)/dv) dt + sqrt(2 D) dW`` with ``D = v^2 nu_par / 2``, that is
+    ``du = (-2 nu_s v^2 + 6 D + 2 v dD/dv) dt + 2 v sqrt(2 D) dW`` for ``u = v^2``. The step moves the velocity
+    by ``(-nu_s v + dD/dv) dt`` along itself plus an isotropic Gaussian of variance ``2 D dt`` per direction:
+    ``u = (v + (-nu_s v + dD/dv) dt + sqrt(2 D dt) xi_0)^2 + 2 D dt (xi_2^2 + xi_3^2)``. Its mean and variance
+    are those of the ``u`` equation to first order in ``dt``, ``u`` is never negative, and near rest, where
+    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact. The pitch obeys
+    ``dlambda = -lambda nu_D dt + sqrt((1 - lambda^2) nu_D dt) xi_1``.
     """
+    if jnp.shape(noise) != (4,):
+        raise ValueError(f"collision_kick needs 4 standard normals, got shape {jnp.shape(noise)}")
     nu_D, nu_s, nu_par, dnu_par = _collision_rates(species, mass, charge, v, point)
     D = 0.5 * v * v * nu_par
     dD = v * nu_par + 0.5 * v * v * dnu_par
-    v_new = jnp.abs(v + (-nu_s * v + 2 * D / v + dD) * dt + jnp.sqrt(2 * D * dt) * noise[0])
+    w = v + (-nu_s * v + dD) * dt + jnp.sqrt(2 * D * dt) * noise[0]
+    v_new = jnp.sqrt(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
     lam = pitch - pitch * nu_D * dt + jnp.sqrt(jnp.maximum(1 - pitch**2, 0.0) * nu_D * dt) * noise[1]
     lam = jnp.where(jnp.abs(lam) > 1, jnp.sign(lam) * (2 - jnp.abs(lam)), lam)
     return v_new, jnp.clip(lam, -1.0, 1.0)
@@ -463,7 +469,7 @@ def _rk_step(rhs, y, dt, method):
 
 # attempted adaptive steps allowed per saved interval before a particle is failed
 MAX_ATTEMPTS = 1_000_000
-# Largest nu h of an adaptive collisional step: the Euler-Maruyama kick has a weak error of order nu h.
+# Largest nu h of an adaptive collisional step: the collision kick has a weak error of order nu h.
 MAX_COLLISIONAL_STEP = 0.02
 _PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
@@ -507,8 +513,8 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 # the noise does not depend on the orbit steps.
                 j0, j1 = (jnp.floor(x / dt * (1 + 1e-12)).astype(jnp.int32) for x in (t, t + h))
                 ticks = jnp.maximum(j1 - j0, 1)
-                noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (2,)),
-                                          jnp.zeros(2))
+                noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (4,)),
+                                          jnp.zeros(4))
                 kick = j1 > j0
                 v_kick, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, ticks * dt,
                                              noise / jnp.sqrt(ticks))
@@ -635,12 +641,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     stopped particles are dropped and the survivors rebalanced over the devices
     whenever that shrinks the batch (sizes rounded up to 3 significant bits). ``compact=False`` skips the host
     synchronizations and extra compiled batch sizes.
-    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and
-    ``"rk4"``. For an energy error near 1e-6 the lower orders are cheaper: 3.5 MeV alphas over 1 ms
-    reach it with ``"dopri5"`` at 0.4-0.5x the CPU time of ``"dopri8"`` (QA at the default step: 5.7e-7 against
-    3.6e-7; ARIES-CS at half of it: 8.8e-7 against 1.8e-7), and ``"rk4"`` at half the default step is
-    between the two. In W7-X (standard configuration) the default step leaves 3.4e-4 with ``"dopri8"``, ``"dopri5"`` at
-    half the step costs the same for 3.6e-4, and ``"adaptive"`` reaches 3.3e-7 at 5.4x the time of ``"dopri8"``.
+    Fixed explicit methods are ``"dopri8"`` (default), ``"dopri5"`` and ``"rk4"``.
     Refine timestep and modes to check loss labels and bounce phase.
     ``"adaptive"`` (Dopri5) and ``"adaptive8"`` (Dopri8) control each particle's step so the embedded error
     stays below ``tolerance`` (in ``sqrt(s)`` and ``zeta`` units and relative to the

@@ -22,6 +22,7 @@ def _require_plotly():
 
 
 class MultiObjectiveOptimizer:
+    """Coil optimization for several losses at once with Optuna: it builds initial coils for the ``vmec`` boundary unless ``coils_init`` is given, and runs ``n_trials`` trials with the optimizers in ``opt_config``."""
     def __init__(self, loss_functions, vmec, coils_init=None, function_inputs=None, opt_config=None):
         self.loss_functions = loss_functions  
         self.loss_names = [f.__name__ for f in self.loss_functions]
@@ -367,7 +368,7 @@ class MultiObjectiveOptimizer:
                 fig.add_trace(go.Parcoords(**{k: v for k, v in trj.items() if k != "type"}))
 
             fig.update_layout(
-                title_text=f"Parallel Coordinates — {name}" + (" (objective log10)" if logy else ""),
+                title_text=f"Parallel Coordinates for {name}" + (" (objective log10)" if logy else ""),
                 showlegend=False
             )
 

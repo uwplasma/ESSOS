@@ -238,11 +238,7 @@ def report():
     return "\n".join(_scrub(line) for line in lines), all(ok for ok, _ in results)
 
 
-def main():
+if __name__ == "__main__":
     text, ok = report()
     print(text)
-    return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(not ok)

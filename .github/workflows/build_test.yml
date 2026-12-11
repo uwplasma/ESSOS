@@ -9,23 +9,63 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch:
 
+# A new push to a pull request cancels the superseded run. Pushes to main and
+# the nightly run are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 env:
-  # Pull requests: every test not marked slow on Python 3.12, a smoke subset on 3.10, 3.11 and 3.14.
+  # Pull requests: every test not marked slow on Python 3.12, a smoke subset on 3.10, 3.11 and 3.14. The subset
+  # includes the dipole memory bound, whose compiled size changes with the JAX version.
   # Pushes to main: Python 3.12, and the whole suite on Python 3.10 with the oldest supported JAX.
   # The nightly schedule and manual runs: the full matrix, slow included.
   NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_doctor.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py tests/test_evaluate_chunks.py
+  SMOKE_TESTS: tests/test_constants.py tests/test_cpu_devices.py tests/test_doctor.py tests/test_surface_integrals.py tests/test_surface_cross_section.py tests/test_interpolated_field.py tests/test_evaluate_chunks.py tests/test_point_dipole_field.py tests/test_dynamics.py::test_connection_length_on_two_devices_matches_one_device_and_chunks_match_to_the_tolerance tests/test_dynamics.py::test_connection_length_gradients_in_one_batch_and_in_chunks_agree_to_rounding
   JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
   JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "0"
 
 jobs:
+  # A pull request that touches only documentation and metadata cannot change
+  # what the tests measure. The required checks are matrix names, and a matrix job
+  # skipped at job level would leave them waiting, so on such a pull request the
+  # build job still starts, on a hosted runner, skips its steps and reports success.
+  # Pushes to main and the nightly run always take the full suite.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "not a pull request: taking the full suite"
+            exit 0
+          fi
+          git fetch --quiet origin "${BASE_REF}"
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "changed files:"
+          echo "${changed}"
+          if [ -z "${changed}" ] || printf '%s\n' "${changed}" | grep -qvE '^(docs/|[^/]+\.(md|rst)$|(LICENSE|NOTICE|CITATION\.cff)$)'; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "code paths touched: taking the full suite"
+          else
+            echo "code=false" >> "${GITHUB_OUTPUT}"
+            echo "documentation only: skipping the test jobs"
+          fi
+
   # Hosted and cheap: runs for fork PRs too, which never reach the self-hosted runners.
   lint:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -57,9 +97,10 @@ jobs:
       run: python -m sphinx -W -q -b html docs docs/_build/html
 
   build:
+    needs: changes
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # never run fork code on the org's own machines
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && matrix.python-version == '3.12' && !matrix.jax)) && fromJSON('["self-hosted","macOS","ARM64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.changes.outputs.code == 'false' && 'ubuntu-latest' || ((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && matrix.python-version == '3.12' && !matrix.jax)) && fromJSON('["self-hosted","macOS","ARM64"]') || 'ubuntu-latest') }}
     timeout-minutes: 90
     env:
       JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.jax_cache
@@ -72,38 +113,73 @@ jobs:
     name: Python ${{ matrix.python-version }} Test${{ matrix.suffix }}
 
     steps:
+    - name: Cap threads per job
+      env:
+        CI_THREADS_OVERRIDE: ${{ vars.CI_THREADS }}
+      run: |
+        # One variable sets every thread count. Three self-hosted runners share a
+        # 10-core Mac, so a job gets 3 threads there; set the repository variable
+        # CI_THREADS to change it without editing the workflows. This job runs
+        # pytest-xdist with that many workers, so each process gets one thread
+        # and the job as a whole uses about CI_THREADS cores.
+        if [ -n "$CI_THREADS_OVERRIDE" ]; then
+          n="$CI_THREADS_OVERRIDE"
+        elif [ "$RUNNER_OS" = "macOS" ]; then
+          n=3
+        else
+          n=$(getconf _NPROCESSORS_ONLN)
+        fi
+        flags="${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false"
+        # XLA stops reading flags at a token without dashes, which would drop
+        # every flag a test appends later, such as the host device count.
+        for t in $flags; do
+          case "$t" in --*) ;; *) echo "::error::XLA_FLAGS token without --: $t"; exit 1 ;; esac
+        done
+        {
+          echo "CI_THREADS=$n"
+          echo "OMP_NUM_THREADS=1"
+          echo "OPENBLAS_NUM_THREADS=1"
+          echo "MKL_NUM_THREADS=1"
+          echo "VECLIB_MAXIMUM_THREADS=1"
+          echo "XLA_FLAGS=$flags"
+        } >> "$GITHUB_ENV"
+      if: needs.changes.outputs.code != 'false'
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+      if: needs.changes.outputs.code != 'false'
     - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         python-version: ${{ matrix.python-version }}
         enable-cache: false
+      if: needs.changes.outputs.code != 'false'
     - name: Install ESSOS and test tools
       run: |
         # outside the checkout, so the self-hosted runners drop it at the end of the job
         echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
         uv venv "$RUNNER_TEMP/venv"
         export VIRTUAL_ENV="$RUNNER_TEMP/venv" UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/venv"
-        uv pip install ".[booz,efield,multiobjective]" pytest pytest-cov pytest-xdist ${{ matrix.jax && format('jax=={0} jaxlib=={0}', matrix.jax) || '' }}
+        uv pip install ".[booz,efield,multiobjective,ash]" pytest pytest-cov pytest-xdist ${{ matrix.jax && format('jax=={0} jaxlib=={0}', matrix.jax) || '' }}
         echo "JAX_VERSION=$(uv run --no-sync python -c 'import jax; print(jax.__version__)')" >> "$GITHUB_ENV"
+      if: needs.changes.outputs.code != 'false'
     - name: Cache JAX compilations
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .jax_cache
         key: xla-${{ runner.os }}-py${{ matrix.python-version }}-jax${{ env.JAX_VERSION }}-${{ github.sha }}
         restore-keys: xla-${{ runner.os }}-py${{ matrix.python-version }}-jax${{ env.JAX_VERSION }}-
+      if: needs.changes.outputs.code != 'false'
 
     - name: Run tests
-      if: matrix.python-version != '3.12' || matrix.jax
-      run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
+      if: ${{ needs.changes.outputs.code != 'false' && (matrix.python-version != '3.12' || matrix.jax) }}
+      run: uv run --no-sync pytest -n "$CI_THREADS" ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
 
     - name: Run tests with coverage
-      if: matrix.python-version == '3.12' && !matrix.jax
-      run: uv run --no-sync pytest -n 3 ${{ env.NIGHTLY != 'true' && '-m "not slow"' || '' }} --cov-branch --cov-report=xml --cov=essos --cov-fail-under=76
+      if: ${{ needs.changes.outputs.code != 'false' && (matrix.python-version == '3.12' && !matrix.jax) }}
+      run: uv run --no-sync pytest -n "$CI_THREADS" ${{ env.NIGHTLY != 'true' && '-m "not slow"' || '' }} --cov-branch --cov-report=xml --cov=essos --cov-fail-under=76
 
     - name: Upload coverage reports to Codecov
-      if: matrix.python-version == '3.12' && !matrix.jax
+      if: ${{ needs.changes.outputs.code != 'false' && (matrix.python-version == '3.12' && !matrix.jax) }}
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
@@ -117,6 +193,36 @@ jobs:
     env:
       JAX_COMPILATION_CACHE_DIR: ${{ github.workspace }}/.jax_cache
     steps:
+    - name: Cap threads per job
+      env:
+        CI_THREADS_OVERRIDE: ${{ vars.CI_THREADS }}
+      run: |
+        # One variable sets every thread count. Three self-hosted runners share a
+        # 10-core Mac, so a job gets 3 threads there; set the repository variable
+        # CI_THREADS to change it without editing the workflows. This job runs
+        # pytest-xdist with that many workers, so each process gets one thread
+        # and the job as a whole uses about CI_THREADS cores.
+        if [ -n "$CI_THREADS_OVERRIDE" ]; then
+          n="$CI_THREADS_OVERRIDE"
+        elif [ "$RUNNER_OS" = "macOS" ]; then
+          n=3
+        else
+          n=$(getconf _NPROCESSORS_ONLN)
+        fi
+        flags="${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false"
+        # XLA stops reading flags at a token without dashes, which would drop
+        # every flag a test appends later, such as the host device count.
+        for t in $flags; do
+          case "$t" in --*) ;; *) echo "::error::XLA_FLAGS token without --: $t"; exit 1 ;; esac
+        done
+        {
+          echo "CI_THREADS=$n"
+          echo "OMP_NUM_THREADS=1"
+          echo "OPENBLAS_NUM_THREADS=1"
+          echo "MKL_NUM_THREADS=1"
+          echo "VECLIB_MAXIMUM_THREADS=1"
+          echo "XLA_FLAGS=$flags"
+        } >> "$GITHUB_ENV"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
@@ -137,7 +243,7 @@ jobs:
         key: xla-${{ runner.os }}-py3.10-jax0.6.2-${{ github.sha }}
         restore-keys: xla-${{ runner.os }}-py3.10-jax0.6.2-
     - name: Run tests
-      run: uv run --no-sync pytest -n 3 ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
+      run: uv run --no-sync pytest -n "$CI_THREADS" ${{ github.event_name == 'pull_request' && format('-x {0}', env.SMOKE_TESTS) || '' }}
 
   # Nightly and manual runs only, so no pull-request code reaches the GPU machine: the whole suite on Linux x86
   # (the other full runs are on macOS arm64) on an office CPU runner, and the GPU-marked tests on its CUDA runner.

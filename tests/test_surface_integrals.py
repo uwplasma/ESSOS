@@ -3,12 +3,24 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
 from essos.surfaces import SurfaceRZFourier
 
 RC = jnp.array([1., .05, .01, .02, .03, .3, .04, -.02])
 ZS = jnp.array([0., .04, .01, -.01, .02, .3, .03, .01])
 
+
+@pytest.mark.parametrize("name", ["mpol", "ntor"])
+@pytest.mark.parametrize("value", [2.9, 2.0, True, np.bool_(False)])
+def test_surface_mode_limits_reject_nonintegers(name, value):
+    modes = {"mpol": 0, "ntor": 0, name: value}
+    with pytest.raises(TypeError, match=rf"{name} must be a non-negative integer"):
+        SurfaceRZFourier(jnp.array([1.0]), jnp.array([0.0]), nfp=1, **modes)
+
+
+def test_surface_mode_limits_accept_integer_scalars():
+    surface = SurfaceRZFourier(RC, ZS, nfp=3, mpol=np.int64(1), ntor=jnp.int32(2))
+    assert type(surface.mpol) is int and surface.mpol == 1
+    assert type(surface.ntor) is int and surface.ntor == 2
 
 @pytest.mark.parametrize("close", [False, True])
 def test_circular_torus_volume_and_area(close):
@@ -82,6 +94,104 @@ def test_half_period_integrals_converge_spectrally(close):
         np.testing.assert_allclose(surface(nphi + 6).area, surface(64).area, rtol=1e-8)
 
 
+class _UniformField:
+    """B = B0 e_z with vector potential A = B0/2 (-y, x, 0); a pytree with no leaves so it can enter jit."""
+    def __init__(self, B0=2.0):
+        self.B0 = B0
+
+    def B(self, x):
+        return jnp.array([0.0, 0.0, self.B0])
+
+    def AbsB(self, x):
+        return jnp.asarray(self.B0)
+
+    def A(self, x):
+        return 0.5 * self.B0 * jnp.array([-x[1], x[0], 0.0])
+
+
+jax.tree_util.register_pytree_node(_UniformField, lambda f: ((), f.B0), lambda b0, _: _UniformField(b0))
+
+
+def test_circular_torus_squared_flux_definitions_and_boundary_flux():
+    """Uniform B0 e_z on a circular torus: n_z = sin(theta), |n| = a (R + a cos theta).
+
+    mean(sin^2 theta |n|) = a R / 2 and the torus has (2 pi)^2 of parameter measure, so the quadratic flux is
+    (2 pi)^2 B0^2 a R / 4, the local one (2 pi)^2 a R / 4 and the normalised one 1/4 (the share of B^2 crossing the surface); B.n/|B| = n_z.
+    Stokes: the loop integral of A over a poloidal or toroidal circle equals B through its disc.
+    """
+    from essos.surfaces import (BdotN, BdotN_over_B, B_on_surface, SquaredFlux, poloidal_flux,
+                                toroidal_flux)
+    R, a, B0, n = 3.0, 0.4, 2.0, 64
+    s = SurfaceRZFourier(jnp.array([R, a]), jnp.array([0.0, a]), nfp=1, mpol=1, ntor=0,
+                         ntheta=n, nphi=n, close=False)
+    field = _UniformField(B0)
+    np.testing.assert_allclose(B_on_surface(s, field)[..., 2], B0)
+    nz = s.unitnormal[..., 2]
+    np.testing.assert_allclose(BdotN(s, field), B0 * nz, atol=1e-13)
+    np.testing.assert_allclose(BdotN_over_B(s, field), nz, atol=1e-13)
+    np.testing.assert_allclose(SquaredFlux(s, field, "quadratic flux"), (2 * np.pi) ** 2 * B0 ** 2 * a * R / 4, rtol=1e-12)
+    np.testing.assert_allclose(SquaredFlux(s, field), (2 * np.pi) ** 2 * a * R / 4, rtol=1e-12)
+    np.testing.assert_allclose(SquaredFlux(s, field, "normalized"), 0.25, rtol=1e-12)
+    with pytest.raises(ValueError, match="Unknown definition"):
+        SquaredFlux(s, field, "bogus")
+    disc = lambda r: np.pi * r ** 2  # the periodic tangent quadrature integrates the circle exactly
+    # the toroidal circle at theta index 0 has radius R + a; the poloidal circle has radius a (field is axial)
+    np.testing.assert_allclose(abs(poloidal_flux(s, field, 0)), B0 * disc(R + a), rtol=1e-12)
+    np.testing.assert_allclose(toroidal_flux(s, field, 0), 0.0, atol=1e-12)  # B has no component through a phi = const disc
+
+
+def test_surface_setters_validation_exports_and_signed_distance(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from essos.surfaces import (SurfaceRZFourier,
+                                signed_distance_from_surface_jax, surfacerzfourier_from_boundary)
+    R, a = 1.0, 0.3
+    s = SurfaceRZFourier(jnp.array([R, a]), jnp.array([0.0, a]), nfp=1, mpol=1, ntor=0, ntheta=24, nphi=24, close=False)
+    # setters invalidate the geometry; partner tables must keep the shape of rc
+    area = s.area
+    s.rc = jnp.array([R, 2 * a])
+    s.zs = jnp.array([0.0, 2 * a])
+    np.testing.assert_allclose(s.area, 4 * np.pi ** 2 * R * 2 * a, rtol=1e-12)
+    assert s.area > area
+    s.rs = jnp.zeros(2)
+    s.zc = jnp.zeros(2)
+    for name in ("rs", "zc"):
+        with pytest.raises(ValueError, match="must match rc.shape"):
+            setattr(s, name, jnp.zeros(3))
+    s.rs = None
+    s.zc = None
+    s.ntheta, s.nphi, s.close, s.range_torus = 16, 20, True, "full torus"
+    assert s.gamma.shape == (20, 16, 3)
+    s.scaling_type, s.scaling_factor = "L1", 0.2
+    assert s.scaling_type == 1
+    with pytest.raises(ValueError):
+        SurfaceRZFourier(jnp.ones(2), jnp.ones(2), nfp=1, mpol=1, ntor=0, rs=jnp.ones(3))
+    with pytest.raises(NotImplementedError):
+        s.plot(close=True)
+    # nested lists with None holes (VMEC namelist style) become a zero padded array
+    with pytest.raises(ValueError, match="equal shape"):
+        surfacerzfourier_from_boundary(jnp.zeros((3, 2)), jnp.zeros((5, 2)), 1)
+    with pytest.raises(ValueError, match="must match rbc.shape"):
+        surfacerzfourier_from_boundary(jnp.zeros((3, 2)), jnp.zeros((3, 2)), 1, rbs=jnp.zeros((5, 2)))
+
+    # plot and VTK export (with and without a field's B.n/|B| and |B|)
+    s.plot(show=False)
+    s.plot(show=False, axis_equal=False)
+    plt.close("all")
+    s.to_vtk(str(tmp_path / "plain"))
+    s.to_vtk(str(tmp_path / "with_field"), extra_data={"w": np.zeros((1, 20, 16))}, field=_UniformField())
+
+    # signed distance to a circular torus: +(a - d) inside, -(d - a) outside, with the plane approximation
+    t = SurfaceRZFourier(jnp.array([R, a]), jnp.array([0.0, a]), nfp=1, mpol=1, ntor=0, ntheta=64, nphi=64, close=False)
+    pts = jnp.array([[R, 0.0, 0.0], [R + 2 * a, 0.0, 0.0], [R + 0.5 * a, 0.0, 0.0]])
+    expected = np.array([a, -a, 0.5 * a])
+    for fun in (signed_distance_from_surface_jax,):  # one point per call
+        got = np.concatenate([np.asarray(fun(p, t)) for p in pts])
+        np.testing.assert_allclose(got, expected, atol=2e-3)
+        np.testing.assert_allclose(fun(pts, t), expected, atol=2e-3)  # a batch of points gives one distance each
+
+
 # SIMSOPT 1.10.7 and 1.11.1, full torus, 32 x 32 points: SquaredFlux(surface, BiotSavart(coils_via_symmetries(...)),
 # definition).J(), dJ along v_k = sin(1 + k) over the base-curve dofs, dJ/dI of the four base currents, and dJ of
 # the first three curve dofs, for the coils and boundary loaded below.
@@ -135,11 +245,14 @@ def test_field_on_surface_in_chunks_and_over_devices_matches_one_vmap(monkeypatc
     for mesh in meshes:
         monkeypatch.setattr(surfaces, "_device_mesh", lambda: mesh)
         surfaces.B_on_surface.clear_cache()
-        for chunk in (None, 7):
+        for chunk in (None, np.int64(7), jnp.int32(7)):
             got = lambda d: surfaces.B_on_surface(s, BiotSavart(coils.with_dofs(d)), chunk)
             np.testing.assert_allclose(got(coils.dofs), ref, rtol=1e-13, atol=1e-13 * float(jnp.abs(ref).max()))
             np.testing.assert_allclose(jax.grad(lambda d: loss(got(d)))(coils.dofs), gref, rtol=1e-10,
                                        atol=1e-12 * float(jnp.abs(gref).max()))
+        for chunk in (2.9, 7.0, True, np.bool_(False)):
+            with pytest.raises(TypeError, match="chunk_size must be a non-negative integer"):
+                surfaces.B_on_surface(s, BiotSavart(coils), chunk)
 
 
 def test_points_per_chunk_override_coil_free_fields_and_equal_chunks(monkeypatch):

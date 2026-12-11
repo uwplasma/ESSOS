@@ -29,7 +29,7 @@ html_static_path = []
 autodoc_member_order = "bysource"
 napoleon_use_ivar = True  # "Attributes:" sections, not a second description of each attribute
 autodoc_default_options = {"members": True, "undoc-members": False}
-autodoc_mock_imports = ["booz_xform_jax", "optuna", "plotly", "qsc", "h5py", "vmex"]
+autodoc_mock_imports = ["booz_xform_jax", "optuna", "plotly", "qsc", "pyqsc_jax", "h5py", "vmex", "solvax", "mrx"]
 # Docstrings predate the documentation build and are written for help(), not for reStructuredText.
 
 GITHUB = "https://github.com/uwplasma/ESSOS/blob/main/"

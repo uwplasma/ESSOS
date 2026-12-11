@@ -17,6 +17,7 @@ field = BiotSavart(Coils.from_json(os.path.join(input_dir, 'ESSOS_biot_savart_La
 wout = SurfaceRZFourier.from_wout_file(os.path.join(input_dir, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc'))
 scale = wout.rc[0]  # reactor-scale boundary rescaled to the 1 m coils
 boundary = SurfaceRZFourier(wout.rc / scale, wout.zs / scale, wout.nfp, wout.mpol, wout.ntor, ntheta=64, nphi=64)
+print("Building the wall classifier.", flush=True)
 classifier = SurfaceClassifier(boundary, h=0.03, padding=2 * clearance)
 
 
@@ -27,15 +28,16 @@ def wall(xyz):  # positive inside the wall, zero on it
 R_lcfs = jnp.sum(boundary.rc)  # outboard midplane at phi=0
 R0 = jnp.linspace(R_lcfs, R_lcfs + clearance, nseeds + 2)[1:-1]
 seeds = jnp.stack([R0, jnp.zeros_like(R0), jnp.zeros_like(R0)], axis=1)
+print(f"Starting the connection-length trace for {nseeds} field lines. The first call may compile.", flush=True)
 time0 = time()
 result = connection_length(field, seeds, wall, max_length=max_length)
 Lc = result["connection_length"].block_until_ready()
 print(f"Connection lengths of {nseeds} lines took {time() - time0:.1f} s; "
-      f"{int(result['hit'].all(axis=1).sum())}/{nseeds} hit the wall both ways")
+      f"{int(result['hit'].all(axis=1).sum())}/{nseeds} hit the wall both ways", flush=True)
 
 # Poincare section of the closed vacuum surfaces for context
 poincare = trace_field_lines(field, jnp.stack([jnp.linspace(1.22, 1.42, 10), jnp.zeros(10), jnp.zeros(10)], 1),
-                             length=1000.0, samples=100000, progress=False, label=None)
+                             length=1000.0, samples=100000, progress=False, label="vacuum field lines for the Poincaré section")
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.8), gridspec_kw={"width_ratios": [1, 1.3]})
 plt.sca(ax1)
 poincare.poincare_plot(ax=ax1, show=False, shifts=[0.0], color="0.65", s=0.2)

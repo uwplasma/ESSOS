@@ -1,6 +1,6 @@
 # 3.52 MeV alphas born at random on the surface s = 0.25 (normalized toroidal flux) of the reactor-scale QA
-# equilibrium and traced for 1 ms; orbits that cross its boundary are lost. Leave out particles and time_s for
-# the defaults of vmex --trace, 500 alphas for 10 ms (minutes on a CPU).
+# equilibrium and traced for 1 ms. Orbits that cross its boundary are lost.
+# Omit particles and time_s for the defaults of 500 alphas and 10 ms.
 [field]
 wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1

@@ -358,10 +358,6 @@ def test_composite_loss_value_and_grad():
     assert jnp.allclose(grad, jnp.concatenate([2 * a * b + jnp.cos(a), a**2])) and jnp.allclose(grad, loss.grad(dofs))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @jax.tree_util.register_dataclass
 @dataclasses.dataclass
 class _Quadrature:
@@ -442,6 +438,58 @@ def test_particle_iota_uses_the_poloidal_angle_gradient(monkeypatch):
     np.testing.assert_allclose(loss, jnp.sum(10. - iota), rtol=1e-9)
 
 
+def _spiral(turns, gain, r0=0.1, scale=1.0, n=41):
+    """Offsets (R, Z) of a guiding centre circling the axis by ``turns`` (negative: clockwise) while its minor radius
+    grows linearly from ``r0`` by ``gain``."""
+    u = jnp.linspace(0.0, 1.0, n)
+    alpha, r = 2 * jnp.pi * turns * u, (r0 + gain * u) * scale
+    return (r * jnp.cos(alpha))[None], (r * jnp.sin(alpha))[None]
+
+
+@pytest.mark.parametrize("turns", [0.25, -0.25, 0.9, -0.9, 1.0, -2.5])
+@pytest.mark.parametrize("gain", [0.0, 1e-3, 2e-2])
+def test_drift_angle_is_the_angle_between_the_drift_and_the_poloidal_arc(monkeypatch, turns, gain):
+    """For r = r0 + g u and alpha = 2 pi T u the mean radial step is g / N and the mean arc r dalpha is
+    2 pi |T| (r0 + g / 2) / N (the midpoint rule is exact for linear r), so the value is
+    (2 / pi) atan(g / (2 pi |T| (r0 + g / 2))) in either direction, across the atan2 cut and in any length unit."""
+    import essos.objective_functions as of
+    expected = 2 / np.pi * np.arctan(gain / (2 * np.pi * abs(turns) * (0.1 + gain / 2)))
+    for scale in (1.0, 1e3):
+        monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *_spiral(turns, gain, scale=scale)))
+        assert float(of.loss_particle_drift_angle(None, None)) == pytest.approx(expected, rel=1e-10, abs=1e-14)
+
+
+def test_drift_angle_is_one_for_a_radial_drift_and_has_the_analytic_gradient(monkeypatch):
+    import essos.objective_functions as of
+    radial = (jnp.linspace(0.1, 0.2, 41)[None] * np.cos(0.3), jnp.linspace(0.1, 0.2, 41)[None] * np.sin(0.3))
+    monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *radial))
+    assert float(of.loss_particle_drift_angle(None, None)) == pytest.approx(1.0, rel=1e-14)
+    # the gain as the traced parameter: d/dg (2 / pi) atan(g / (2 pi T (r0 + g / 2))) for T = -0.6, r0 = 0.1
+    monkeypatch.setattr(of, "_orbit", lambda gain, particles, **kw: (None, None, *_spiral(-0.6, gain)))
+    loss = lambda g: of.loss_particle_drift_angle(g, None)
+    exact = lambda g: 2 / jnp.pi * jnp.arctan(g / (2 * jnp.pi * 0.6 * (0.1 + g / 2)))
+    g = 4e-3
+    expected = float(jax.grad(exact)(g))
+    assert float(jax.grad(loss)(g)) == pytest.approx(expected, rel=1e-9)
+    assert float(jax.jvp(loss, (g,), (1.0,))[1]) == pytest.approx(expected, rel=1e-9)
+    assert float(jax.vjp(loss, g)[1](1.0)[0]) == pytest.approx(expected, rel=1e-9)
+
+
+def test_drift_angle_of_a_stationary_orbit_is_zero_with_a_zero_gradient(monkeypatch):
+    import essos.objective_functions as of
+    monkeypatch.setattr(of, "_orbit", lambda scale, particles, **kw: (None, None, scale * jnp.full((1, 41), 0.1),
+                                                                       scale * jnp.full((1, 41), 0.05)))
+    assert float(of.loss_particle_drift_angle(1.0, None)) == 0.0
+    assert float(jax.grad(of.loss_particle_drift_angle)(1.0, None)) == 0.0
+
+
+def test_alpha_drift_steps_do_not_jump_at_the_atan2_cut(monkeypatch):
+    """A uniform circle through alpha = pi has mean step 2 pi T / (N - 1), with no 2 pi jump."""
+    import essos.objective_functions as of
+    monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *_spiral(0.9, 0.0)))
+    assert float(of.loss_particle_alpha_drift(None, None)) == pytest.approx((2 * np.pi * 0.9 / 40) ** 2, rel=1e-12)
+
+
 def test_bdotn_constraint_gradient_is_zero_not_nan_when_satisfied(monkeypatch):
     import essos.objective_functions as of
     monkeypatch.setattr(of, "BdotN_over_B", lambda surface, field: field)
@@ -450,6 +498,48 @@ def test_bdotn_constraint_gradient_is_zero_not_nan_when_satisfied(monkeypatch):
     g = jax.grad(lambda b: of.loss_BdotN_constraint(b, None, target_tol=1e-6))(jnp.array([1e-2, 2e-4]))
     assert jnp.isfinite(g).all() and g[0] > 0
 
+
+
+def test_loss_algebra_values_gradients_and_errors():
+    """custom_loss / composite_loss: sums, scalar multiples and gradients against the hand derivatives."""
+    from essos.losses import base_loss, composite_loss, custom_loss
+    deps = {"x": jnp.asarray(2.0), "y": jnp.array([1.0, 3.0])}
+    a = custom_loss(lambda x, y, k: k * x ** 2 + jnp.sum(y ** 2), "x", "y", k=3.0)
+    b = custom_loss(lambda y: jnp.sum(y), "y")
+    a.dependencies = deps
+    b.dependencies = deps
+    d0 = jnp.array([2.0, 1.0, 3.0])  # ravel order of the dict: x, then y
+    np.testing.assert_allclose(a.starting_dofs, d0)
+    np.testing.assert_allclose(a(d0), 3 * 4 + 10)
+    np.testing.assert_allclose(a.grad(d0), [12.0, 2.0, 6.0])  # (2 k x, 2 y)
+    value, grad = a.value_and_grad(d0)
+    np.testing.assert_allclose([value, *grad], [22.0, 12.0, 2.0, 6.0])
+    np.testing.assert_allclose(a.call_pytree({"x": 1.0, "y": jnp.zeros(2)}), 3.0)
+    np.testing.assert_allclose(a.call_pytree((1.0, jnp.zeros(2))), 3.0)
+    g = a.grad_pytree((jnp.asarray(2.0), jnp.array([1.0, 3.0])))
+    np.testing.assert_allclose(g["x"], 12.0)
+    np.testing.assert_allclose(a.dofs_to_pytree(d0)["y"], [1.0, 3.0])
+    assert jax.tree_util.tree_leaves(a.dependencies_buffer)[0] == 0.0  # zeros_like buffer
+
+    total = 2.0 * a + b  # __rmul__ then __add__
+    assert isinstance(total, composite_loss) and list(total) == total.losses
+    np.testing.assert_allclose(total.starting_dofs, d0)
+    np.testing.assert_allclose(total(d0), 2 * 22.0 + 4.0)
+    np.testing.assert_allclose(total.grad(d0), [24.0, 4.0 + 1.0, 12.0 + 1.0])
+    np.testing.assert_allclose(total.dofs_to_pytree(d0)["x"], 2.0)
+    total.dependencies = {"x": jnp.asarray(1.0), "y": jnp.array([0.0, 0.0])}  # clears the caches
+    np.testing.assert_allclose(total.starting_dofs, [1.0, 0.0, 0.0])
+
+    with pytest.raises(TypeError):
+        a + 1.0
+    with pytest.raises(TypeError):
+        a * jnp.ones(2)
+    with pytest.raises(NotImplementedError):
+        base_loss() * 2.0
+    with pytest.raises(AssertionError):
+        a.dependencies = [1.0]
+    with pytest.raises(AssertionError):
+        total.dependencies = 3
 
 
 def test_coil_pair_losses_use_the_base_coils_and_match_all_pairs():

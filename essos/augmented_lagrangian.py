@@ -105,9 +105,8 @@ class CompositeConstraint:
 class SelectiveConstraint:
     """Wraps a constraint with selective named dependencies, similar to custom_loss.
     
-    This allows constraints to only depend on a subset of the available degrees of freedom
-    by name, enabling combination of constraints with different argument requirements.
-    No need to specify indices - just the dependency names!
+    Each constraint names the degrees of freedom it needs. Constraints with
+    different argument lists can share the same optimization.
     
     Why filtering is necessary:
 
@@ -653,6 +652,7 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
 
 #Augmented lagrangian method classes
 class ALM(NamedTuple):
+    """The pair of functions ``init`` and ``update`` of an augmented-Lagrangian optimizer, in the style of optax."""
     init: Callable
     update: Callable
 

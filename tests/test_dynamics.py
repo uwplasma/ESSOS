@@ -489,6 +489,22 @@ def test_surface_classifier_signed_distance_for_circular_torus():
         SurfaceClassifier(surface, h=0.1, padding=0.0)
 
 
+def test_joining_particle_sets_concatenates_and_requires_matching_species():
+    a = Particles(initial_xyz=jnp.zeros((2, 3)), initial_vparallel_over_v=jnp.array([0.1, 0.2]))
+    b = Particles(initial_xyz=jnp.ones((3, 3)), initial_vparallel_over_v=jnp.array([0.3, 0.4, 0.5]))
+    both = a.join(b)
+    assert both.nparticles == 5 and both.energy == a.energy and both.charge == a.charge
+    np.testing.assert_allclose(both.initial_vparallel_over_v, [0.1, 0.2, 0.3, 0.4, 0.5])
+    np.testing.assert_allclose(both.initial_xyz[2:], 1.0)
+    for other in (Particles(initial_xyz=jnp.ones((1, 3)), charge=-1.0 * a.charge),
+                  Particles(initial_xyz=jnp.ones((1, 3)), mass=2 * a.mass),
+                  Particles(initial_xyz=jnp.ones((1, 3)), energy=2 * a.energy)):
+        with pytest.raises(AssertionError):
+            a.join(other)
+    with pytest.raises(AssertionError, match="non-Particles"):
+        a.join(object())
+
+
 def test_surface_classifier_tabulates_half_a_period_of_a_symmetric_surface():
     import types
     surface = SurfaceRZFourier.from_wout_file(str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
@@ -1072,6 +1088,93 @@ def test_mu_collision_stratonovich_correction_matches_noise_derivative(v, xi):
         np.testing.assert_allclose(drift, expected, rtol=1e-5, atol=1e-8 * float(jnp.abs(expected).max()))
 
 
+
+class _UniformParallelE:
+    """E = (0, 0, E0) V/m, parallel to the field of _MuField."""
+
+    def __init__(self, E0):
+        self.E0 = E0
+
+    def E_covariant(self, x):
+        return jnp.array([0.0, 0.0, 1.0]) * self.E0
+
+
+def _absent_bath():
+    return BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([0.]), jnp.array([1e3]))
+
+
+@pytest.mark.parametrize("xi", [0.6, 0.0, 1.0, -1.0])
+def test_speed_pitch_guiding_center_gains_the_work_of_a_parallel_electric_field(xi):
+    """Without collisions, a guiding centre in uniform B with E parallel to B has dv_par/dt = qE/m and constant
+    v_perp, so dv/dt = qE xi/m and dxi/dt = qE (1 - xi^2)/(m v), zero at |xi| = 1 (5.2 keV proton,
+    v = 1e6 m/s, E = 1 kV/m). Analytic result; tolerance 1e-12 relative."""
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    q, m, v, E0 = 1.602176634e-19, PROTON_MASS, 1e6, 1e3
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        drift = lambda E0, y: GuidingCenterCollisionsDrift(
+            0., y, (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0))
+        y = jnp.array([1., 0., 0., v, xi])
+        rates = drift(E0, y)
+        np.testing.assert_allclose(rates[3], q * E0 * xi / m, rtol=1e-12, atol=1e-12 * q * E0 / m)
+        np.testing.assert_allclose(rates[4], q * E0 * (1 - xi**2) / (m * v), rtol=1e-12, atol=1e-12 * q * E0 / (m * v))
+        # d(dv/dt)/dE = q xi/m in forward and reverse mode
+        tangent = jax.jvp(lambda E: drift(E, y)[3], (E0,), (1.0,))[1]
+        np.testing.assert_allclose([tangent, jax.grad(lambda E: drift(E, y)[3])(E0)], q * xi / m, rtol=1e-12,
+                                   atol=1e-12 * q / m)
+
+
+def _circular_tokamak(xyz):
+    """B = B0 R0/R phi_hat + B0 r/(q0 R) theta_hat about the circle R = R0, z = 0 (B0 = 2 T, R0 = 1.2 m, q0 = 2).
+    R B_theta does not depend on theta, so div B = 0. xyz has shape (n, 3)."""
+    x, y, z = xyz[..., 0], xyz[..., 1], xyz[..., 2]
+    R = jnp.sqrt(x**2 + y**2)
+    toroidal = 2.0 * 1.2 / R
+    poloidal = 2.0 / (2.0 * R)  # B_theta / r
+    B_R, B_z = -poloidal * z, poloidal * (R - 1.2)
+    return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
+
+
+@pytest.mark.slow
+def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
+    """The collisionless (v, xi) rates are the mu-fixed guiding-centre equations written in speed and pitch, so
+    W = m v^2/2 + q Phi is constant (Cary and Brizard 2009). 5 keV protons in a circular tokamak field with
+    Phi = 10 kV |x|^2 / m^2, empty bath, Dopri8 at a fixed 1e-8 s step for 1e-6 s, whose truncation
+    error at this step is below rounding. Analytic result: W constant; tolerance 1e-12 relative, and 1e-10 for the
+    reverse-mode derivative dW/dv0 = m v0."""
+    import diffrax
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    from essos.fields import ExternalField
+    potential = type("Potential", (_QuadraticPotential,), {"PHI0": 1e4})()
+    particles = type("P", (), {"mass": PROTON_MASS, "charge": ELEMENTARY_CHARGE})()
+    args = (ExternalField(_circular_tokamak), particles, potential, _absent_bath(), 1.0)
+    v0 = float(np.sqrt(2 * 5000 * ELEMENTARY_CHARGE / PROTON_MASS))
+    xyz = jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02], [1.25, -0.05, 0.0], [1.22, 0.0, -0.03]])
+    y0 = jnp.concatenate([xyz, jnp.full((4, 1), v0), jnp.linspace(-0.8, 0.8, 4)[:, None]], axis=1)
+
+    def energy(y):
+        return 0.5 * PROTON_MASS * y[..., 3]**2 + ELEMENTARY_CHARGE * potential.PHI0 * jnp.sum(y[..., :3]**2, -1)
+
+    def solve(y):
+        saveat = diffrax.SaveAt(ts=jnp.linspace(0, 1e-6, 11))
+        return diffrax.diffeqsolve(diffrax.ODETerm(GuidingCenterCollisionsDrift), diffrax.Dopri8(), 0., 1e-6, 1e-8, y,
+                                   args=args, saveat=saveat, max_steps=101).ys
+
+    def final_energy(v, y):
+        ys = solve(y.at[3].set(v))
+        return energy(ys[-1]), ys
+
+    (_, ys), slope = jax.jit(jax.vmap(jax.value_and_grad(final_energy, has_aux=True)))(y0[:, 3], y0)
+    work = np.asarray(0.5 * PROTON_MASS * (ys[..., 3]**2 - ys[..., :1, 3]**2))
+    total = np.asarray(energy(ys))
+    assert np.max(np.abs(work)) > 1e-2 * 0.5 * PROTON_MASS * v0**2  # the kinetic energy does change
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-12
+    assert np.all(np.abs(np.asarray(ys[..., 4])) <= 1)
+    # W(t) = W(0) = m v0^2/2 + q Phi(x0), so dW(t)/dv0 = m v0
+    np.testing.assert_allclose(slope, PROTON_MASS * v0, rtol=1e-10)
+
+
 def _legacy_positive_charge_start(field, xyz, vpar, total_speed, mass, charge, phase):
     """The pre-fix construction, correct for a positive charge and B not along z."""
     b = field.B_contravariant(xyz) / jnp.linalg.norm(field.B_contravariant(xyz))
@@ -1163,6 +1266,114 @@ def test_connection_length_flags_outside_seeds_and_step_exhaustion():
     result = connection_length(HelicalSlabField(0.5), jnp.array([[1.0, 0.0, 0.2]]), wall,
                                max_length=20.0, max_steps=3)
     assert jnp.all(jnp.isnan(result["lengths"])) and not jnp.any(result["hit"])
+
+
+def test_connection_length_on_two_devices_matches_one_device_and_chunks_match_to_the_tolerance(monkeypatch):
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [12.0, 0.0, 0.0], [0.3, 0.3, 0.1], [1.0, 0.0, 1.5]])
+    trace = lambda **kwargs: connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2,  # noqa: E731
+                                               max_length=20.0, **kwargs)
+    constraints = []
+    constrain = jax.lax.with_sharding_constraint
+    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
+                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
+    one = trace(devices=devices[:1])
+    # Each seed follows the same steps on either device, so the results differ only by the rounding of the CPU
+    # kernels for another batch size: eps |L| = 4e-15 per step for lengths up to max_length = 20, summed over the
+    # steps. macOS arm64 gives identical results and Linux x86 with jax 0.10.2 7e-15.
+    two = trace(devices=devices[:2])
+    for key in ("lengths", "strike_points"):
+        np.testing.assert_allclose(two[key], one[key], rtol=0, atol=1e-12)
+    # A chunk is a different batch, which can change the accepted steps and the event iterations, so the results agree
+    # to the solver tolerance (1e-8) rather than to rounding: 3e-13 in lengths and 5e-12 in strike points with jax
+    # 0.12.1 on macOS arm64.
+    for kwargs in ({"devices": devices[:2], "chunk_size": 3}, {"devices": devices[:1], "chunk_size": 2}):
+        result = trace(**kwargs)
+        for key in ("lengths", "strike_points"):
+            np.testing.assert_allclose(result[key], one[key], rtol=0, atol=1e-8)
+        assert (result["hit"] == one["hit"]).all()
+        assert result["lengths"].devices() == {devices[0]}
+    assert (two["hit"] == one["hit"]).all() and two["lengths"].devices() == {devices[0]}
+    # 5 seeds in chunks of at most 3 over 2 devices: 2 chunks of 4 (3 padded seeds), each chunk over both devices
+    assert constraints == [((2, 4, 3), list(devices[:2]), (None, "dev"))]
+    with pytest.raises(ValueError, match="chunk_size"):
+        trace(chunk_size=0)
+
+
+def test_connection_length_in_chunks_differentiates_to_the_closed_form():
+    # forward length (1 - z) |B| / pitch, so d/dz = -|B| / pitch for seeds that hit the wall
+    pitch, seeds = 0.5, jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [0.3, 0.3, 0.1]])
+    loss = lambda z: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(pitch), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=2)["lengths"][:, 0])
+    np.testing.assert_allclose(jax.grad(loss)(seeds[:, 2]), -jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch,
+                               rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
+
+
+@jax.tree_util.register_pytree_node_class
+class PytreeHelicalSlabField(HelicalSlabField):
+    def tree_flatten(self):
+        return (self.pitch,), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        return cls(*children)
+
+
+class SlabWall:
+    def __init__(self, height):
+        self.height = height
+
+    def evaluate_xyz(self, xyz):
+        return self.height**2 - xyz[2] ** 2
+
+
+def test_connection_length_sees_fields_and_walls_changed_in_place():
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.3]])
+    lengths = lambda field, wall: connection_length(field, seeds, wall, max_length=20.0)["lengths"]  # noqa: E731
+    expected = lambda pitch, height: (  # noqa: E731
+        (height - seeds[:, 2]) * jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch)
+    field, wall = HelicalSlabField(0.5), SlabWall(1.0)
+    for pitch, height in ((0.5, 1.0), (0.25, 1.0), (0.25, 0.5)):  # a plain field and wall, compiled on every call
+        field.pitch, wall.height = pitch, height
+        np.testing.assert_allclose(lengths(field, wall)[:, 0], expected(pitch, height), rtol=1e-7)
+    field = PytreeHelicalSlabField(jnp.array(0.5))  # pytree field and closure-free wall: compiled once, pitch traced
+    for pitch in (0.5, 0.25):
+        field.pitch = jnp.array(pitch)
+        np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
+
+
+def _summed_lengths(z, chunk):
+    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), z], axis=1)
+    return jnp.sum(connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+                                     chunk_size=chunk)["lengths"])
+
+
+def test_connection_length_chunks_bound_reverse_mode_memory():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    temp = lambda chunk: jax.jit(jax.grad(_summed_lengths), static_argnums=1).lower(  # noqa: E731
+        z, chunk).compile().memory_analysis().temp_size_in_bytes
+    assert temp(2) < temp(None) / 4
+
+
+def test_connection_length_gradients_in_one_batch_and_in_chunks_agree_to_rounding():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    grads = [jax.grad(_summed_lengths)(z, chunk) for chunk in (None, 5)]
+    # The summed lengths are 2 |B| / pitch for every seed, so the exact gradient is zero and each computed one is the
+    # difference of two terms of size |B| / pitch < 2.3. Under grad every call runs on one device, and 16 seeds in
+    # one batch or in chunks of 4 differ only in the rounding of the CPU kernels: eps |B| / pitch = 5e-16 per step,
+    # summed over the steps. Linux x86 with jax 0.10.2 gives 5e-14 to 1.3e-13 for tolerances 1e-6 to 1e-10;
+    # macOS arm64 gives identical gradients.
+    np.testing.assert_allclose(grads[1], grads[0], rtol=0, atol=1e-12)
+
+
+def test_trace_field_lines_in_batches_matches_one_batch():
+    seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
+    lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
+                               particle_batch_size=size).trajectories for size in (None, 2)]
+    np.testing.assert_allclose(lines[1], lines[0], rtol=1e-12)
 
 
 class _UniformCartesianField:

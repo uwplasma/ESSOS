@@ -15,6 +15,15 @@ objectives and adaptive tracing support `jax.grad`, and the same code runs on a
 laptop CPU, a GPU or several nodes. Documentation:
 [essos.readthedocs.io](https://essos.readthedocs.io).
 
+![Coils for the Landreman-Paul QA boundary, which is coloured by the normal field B.n/|B|](docs/gallery/coils.webp)
+
+Coils for a quasi-axisymmetric (QA) boundary from
+`essos optimize_coils_2_distances.toml`, 33 s on a laptop CPU. The boundary is
+coloured by the remaining normal field, on a scale of ±1% of B: 0.12% on
+average, 0.88% at most.
+The picture is the ParaView files the run writes, read with pyvista
+([ParaView files](#paraview-files)).
+
 ## Install
 
 ```sh
@@ -24,12 +33,13 @@ python -m essos.doctor     # machine, installed stack, devices and a short self-
 ```
 
 The clone also holds the examples and their input files. Python 3.10 or later;
-the full-orbit collision model needs 3.11. Three features need an extra:
+the full-orbit collision model needs 3.11. Four features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
 pip install '.[vmex]'            # examples that build VMEX equilibria
+pip install '.[ash]'             # SOLVAX, for essos.ash helium residence
 ```
 
 Near-axis fields need [pyQSC_JAX](https://github.com/uwplasma/pyQSC_JAX), which
@@ -59,7 +69,16 @@ particles = 64
 time_s = 1e-3
 ```
 
-![Radial position and top view of the alpha orbits written by essos alphas.toml](docs/readme_cli_alphas.webp)
+The run writes `alphas_trace.npz`. With `s = 0.5`, `particles = 192` and
+`time_s = 1e-2` (about 4 min on an idle laptop CPU) it gives the loss fraction in
+time with its binomial standard error, where the lost alphas leave the
+boundary, the birth pitch of lost and confined alphas, sample orbits, the loss
+times and the largest and median energy error. 15 of the 192 alphas are lost.
+All of them are born with `0 < v_par/v < 0.4`: for this sign of `v_par` the
+banana orbits of trapped and barely passing alphas sit outside the birth
+surface, and for the other sign inside it:
+
+![Alpha losses from a command-line run: loss fraction, loss locations, birth pitch, orbits, loss times and energy error](docs/gallery/command_line_trace.webp)
 
 **Coils for that boundary.** An empty `[optimize]` table optimizes coils for the
 wout boundary, with coil sizes and penalty thresholds derived from its major
@@ -79,7 +98,8 @@ scale_to_aries_cs = true
 max_evaluations = 50
 ```
 
-![Optimized coils over the boundary coloured by B.n/|B|](docs/readme_cli_coils.webp)
+The image at the top of this page is this case file, run with
+`[output] vtk = true`.
 
 Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
 timings, loss fractions or coil properties), `<case>_trace.npz` or
@@ -122,9 +142,15 @@ extra or another code, which they name.
 Coils are Fourier curves with currents, repeated by the field periods and
 stellarator symmetry. Losses compose with `+`; `L.grad` is the exact gradient
 and `L.value_and_grad` returns both from one pass. Below, coils for a VMEC
-boundary trading the normal field against length and curvature:
+boundary trading the normal field against length and curvature. The movie is
+this script: each frame is an L-BFGS-B iterate, with the boundary coloured by
+B.n/|B| on a scale of ±10% (the top image uses ±1%) and the loss (the sum
+of the three terms) on the right. The loss falls
+from 204 to 17.4 in 341 iterations and leaves at most 4.5% of B normal to the
+boundary; the case file behind the top image, with four coils per half period
+and distance terms, reaches 0.88%.
 
-![Coils optimized for a QA boundary](docs/readme_coil_optimization.png)
+![Coil optimization movie: coils, the boundary coloured by B.n/|B|, and the loss at each iteration](docs/gallery/coil_optimization.webp)
 
 ```python
 from essos.coils import Coils, CreateEquallySpacedCurves
@@ -170,7 +196,11 @@ Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
 
-![Poincare section of a coil field](docs/readme_fieldlines.png)
+![Poincare sections at the start and the middle of a field period of the QA coils](docs/gallery/poincare.webp)
+
+Field lines of the QA coils, 8 km each from 14 starting points, at two toroidal
+angles. The snippet below is the same calculation with 8 starting points and
+one section.
 
 ```python
 import jax.numpy as jnp
@@ -187,8 +217,6 @@ tracing = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=s
 tracing.poincare_plot(shifts=[0.0])
 ```
 
-![Guiding-centre alpha orbits](docs/readme_particles.png)
-
 ```python
 from essos.constants import ALPHA_PARTICLE_CHARGE, ALPHA_PARTICLE_MASS, ONE_EV
 from essos.dynamics import Particles, Tracing
@@ -201,17 +229,49 @@ tracing.plot()
 print(abs(tracing.energy()[:, -1] / particles.energy - 1).max())   # relative energy error
 ```
 
+In a VMEC equilibrium the start points are `(s, theta, phi)`. A passing and a
+trapped 3.52 MeV alpha from `s = 0.3` of the QA equilibrium at reactor size:
+the trapped one makes a banana and its parallel velocity changes sign. Its two
+legs sit at different `s`, so `v_par` peaks at different values on them. The
+middle panel overlays R and Z from all toroidal angles, so it spans the
+rotating cross-section.
+
+![A passing and a trapped alpha: orbit in VMEC coordinates, in R and Z, and parallel velocity in time](docs/gallery/orbits.webp)
+
+Thirty-two 3.52 MeV alphas from `s = 0.5` with random pitch, traced for 0.1 ms;
+the three that leave the boundary turn vermilion.
+
+![Movie of 32 alpha guiding centres in the QA equilibrium](docs/gallery/particle_movie.webp)
+
 Guiding centres in a VMEC field cross the LCFS and continue in a field you
 supply for the outside (coils, an mgrid, or a VMEX `VmecExtender`) until they
 strike a wall or come back
-([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)):
+([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)).
 
-![Guiding centres traced through the LCFS to a wall](docs/readme_wall.png)
+Below, 128 protons of 3 keV from `s = 0.5` to `0.95` in a VMEX free-boundary
+equilibrium of the QA coils, traced for 40 µs: 33 stay inside, 14 cross the
+LCFS and come back, 78 strike a wall 3 cm outside it, mostly below the
+midplane, and 3 are outside the LCFS at the end. The VMEX solve and the trace
+take one to two minutes on a laptop CPU.
+
+![Proton orbits near phi = 0 and the toroidal and poloidal angles of the wall strikes](docs/gallery/wall.webp)
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a
 `booz_xform` spectrum, with fixed-step or adaptive Dormand-Prince stepping and
-optional collisions; the alpha-loss comparison below uses it
+optional collisions
 ([Boozer tracing](docs/howto/trace-alphas.md#boozer-coordinates)).
+
+### Thermal-helium residence
+
+`essos.ash` solves the radial transport of helium ash,
+`Gamma = -D*dn/dr + V*n`, from supplied transport, geometry, source and
+boundary data, and gives the source-weighted mean core residence time from a
+forward and an adjoint solve. Install `pip install 'essos[ash]'` and enable
+JAX float64. The [example](examples/particle_tracing/helium_ash_removal.py)
+runs a manufactured cylinder as is; set `COEFFICIENTS` and `WOUT` at its top
+for your own response bundle ([deck](examples/particle_tracing/helium_ash_removal.toml)).
+Inputs, units, boundary conditions, checks and the fits from traced markers are on the
+[helium residence page](docs/explanation/helium-residence.md).
 
 ### Collisions
 
@@ -224,9 +284,12 @@ deuterium and tritium; the
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
 
-### Equilibria and fields
+`essos.collisions.maxwellian_cartesian_coefficients` gives the Maxwellian
+test-particle Ito drift, diffusion and noise in Cartesian velocity, for your
+own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
+([units and conventions](docs/explanation/collisions.md#maxwellian-coefficients-in-cartesian-velocity)).
 
-<!-- Equilibria: DESC, GVEC and M3D-C1 readers are being added; this section lists them when they merge. -->
+### Equilibria and fields
 
 - **VMEC** `wout` files (`Vmec`): stellarator-symmetric or not, with analytic
   derivatives and optional `mode_tolerance` truncation.
@@ -234,36 +297,81 @@ the Python examples.
   component `K` at finite beta.
 - **Coils** (`BiotSavart`), MGRID files (export and load), near-axis
   expansions, and `CombinedField` to trace a sum of fields as one.
+- **Point dipoles** (`PointDipoleField`): Cartesian fields with differentiable
+  vector moments. The [field-line example](examples/fieldline_tracing/trace_fieldlines_point_dipoles.py)
+  combines two dipoles with the Landreman-Paul QA coils.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
   cylindrical grid with a tricubic spline, under `jit` and `grad`; faster than
   Biot-Savart for long traces on a CPU
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
+- **Winding surfaces** (`essos.current_potential`): the REGCOIL problem,
+  minimizing `f_B + lambda f_K` for a single-valued current potential. On the QA
+  reactor-scale case it agrees with QUADCOIL to 1e-6 in `f_B` and 1e-8 in
+  `f_K`, and with REGCOIL to 6e-3 in `f_B` and 8e-5 in `f_K` at 32 x 32 points
+  per field period (7e-4 and 6e-6 at 48 x 48). The
+  [comparison](examples/comparisons_regcoil_quadcoil/current_potential.py) runs
+  all three codes, and
+  [`winding_surface_opt.py`](examples/winding_surface_opt.py) optimizes the
+  winding surface with a singular-value proxy of the dipole-to-plasma operator.
+- **MRX** (`MRXField`): field lines and guiding centres in a vacuum or relaxed
+  [MRX](https://github.com/ToBlick/mrx) spline field, differentiable in the
+  spline coefficients: `python examples/fieldline_tracing/trace_fieldlines_mrx.py`
+  with its [TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml)
+  ([install and details](docs/explanation/fields.md#mrx)).
+
+Two point dipoles next to the QA coils, from the field-line example above
+(moments of 3.0 and 1.6 kA m² at R = 1.58 and 1.75 m), break up the
+outer flux surfaces; the scattered points are field lines that no longer stay
+on a surface:
+
+![Poincare sections of the QA coils alone and with two point dipoles](docs/gallery/dipoles.webp)
+
+`essos.fields.section_flux(field, vertices, phi, order=4)` integrates the
+toroidal flux through a polygon on a toroidal section, differentiable in the
+field and the vertices
+([conventions and checks](docs/explanation/fields.md#flux-through-a-section)).
+
+### VMEC MGRID fields
+
+Run [`examples/simple_examples/mgrid_from_coils.py`](examples/simple_examples/mgrid_from_coils.py)
+to export the included Landreman-Paul QA coils, load the file as a magnetic
+field, and compare its interpolated field with direct Biot-Savart. It prints
+the differences and saves a plot; the maximum difference at its four sample
+points is about 0.2%. Accuracy depends on grid resolution and distance from
+the coils, so compare in your region of interest before using a grid.
+
+The cylindrical grid covers one field period in phi. The field repeats across
+periods, and R and Z queries are clamped to the grid bounds, so set the bounds
+to cover the region you intend to evaluate.
 
 ### Alpha-particle confinement
 
-<!-- Alpha-particle confinement: fusion-weighted births and an updated cross-code table are being added. -->
-
-256 collisionless 3.5 MeV alphas per equilibrium, started at `s = 0.5` with
-uniform Boozer angles and pitch, traced for 10 ms and lost at `s = 1`, in the
-Landreman-Paul QA reactor-scale `wout`, the ARIES-CS `n3are` `wout`, and W7-X
-scaled to the same minor radius (1.70 m) and volume-averaged `|B|` (5.86 T).
-Apple M4, 8 CPU cores per code, compilation and set-up excluded; ± is the
-binomial standard error. Run with
-[`examples/cross_code_benchmark/benchmark.py`](examples/cross_code_benchmark/benchmark.py);
-the [validation page](docs/reference/validation.md) has the full table with
-DESC, the energy errors and the settings.
-
-![Alpha losses against time in three equilibria](docs/cross_code_losses.png)
-
-| Equilibrium | ESSOS `trace_boozer` | SIMPLE | FIRM3D | SIMSOPT |
-|---|---|---|---|---|
-| QA | 7.0 ± 1.6% in 19 s | 7.0 ± 1.6% in 17 s | 7.4 ± 1.6% in 48 s | 8.2 ± 1.7% in 17 s |
-| ARIES-CS | 22.7 ± 2.6% in 36 s | 23.4 ± 2.6% in 24 s | 21.5 ± 2.6% in 146 s | 23.8 ± 2.7% in 64 s |
-| W7-X | 25.8 ± 2.7% in 26 s | 27.3 ± 2.8% in 191 s | 27.0 ± 2.8% in 191 s | 28.9 ± 2.8% in 111 s |
+ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
+alpha losses of the QA, ARIES-CS and W7-X equilibria. The
+[validation page](docs/reference/validation.md) has the comparison, and
+[`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
+On 2026-12-08 the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the
+QA equilibrium, traced for 10 ms on 4 CPU cores per code, gave 7.0% lost in
+ESSOS, 7.4% in SIMPLE, 7.4% in FIRM3D and 8.6% in SIMSOPT, each with a standard
+error of 1.6 to 1.8%.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
 losses with SIMSOPT on the same inputs.
+
+### ParaView files
+
+`essos case.toml` writes ParaView files with `[output] vtk = true`. From Python:
+
+```python
+coils.to_vtk("coils")                                  # coils.vtu
+surface.to_vtk("surface", field=BiotSavart(coils))     # surface.vts, with B_dot_n_over_B
+tracing.to_vtk("orbits")                               # orbits.vtu
+```
+
+The picture at the top is the coils and boundary files of a command-line run,
+read with pyvista ([`make_gallery.py`](docs/gallery/make_gallery.py), panel
+`coils`).
 
 ### Differentiability
 
@@ -288,19 +396,19 @@ print(B_on_axis(coils.dofs), jax.grad(B_on_axis)(coils.dofs).shape)
 ### CPUs, GPUs and several nodes
 
 ESSOS asks JAX for one device per CPU core and shards particles over every CPU
-core or GPU; normal-field losses split the surface points over the devices in
-memory-bounded chunks. Under Slurm, each task traces its own share of the
+core or GPU, and connection-length seeds over every GPU; normal-field losses split
+the surface points over the devices in memory-bounded chunks.
+`particle_batch_size` (`Tracing`, `trace_field_lines`) and `chunk_size`
+(`connection_length`, `evaluate`, `PointDipoleField`) bound the memory of many
+particles, seeds, points or dipoles. Under Slurm, each task traces its own share of the
 particles
 ([`trace_particles_many_devices.sbatch`](examples/particle_tracing/trace_particles_many_devices.sbatch)).
 Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-![Strong and weak scaling of tracing and of the coil objective on A100 GPUs](docs/readme_scaling.png)
-
-On Perlmutter (4 A100 GPUs per node, one task per node) 16384 guiding centres trace 8.6 times faster on 16 GPUs than
-on one, and the time stays flat to 2% from 1 to 16 GPUs at 4096 particles per GPU. Each point is a call of
-[`docs/scaling.py`](docs/scaling.py), recorded in [`docs/scaling.jsonl`](docs/scaling.jsonl) with its commit.
+The [GPU and HPC guide](docs/howto/run-on-gpu-and-hpc.md) covers runs on
+several nodes.
 
 ## Performance and platforms
 
@@ -318,30 +426,25 @@ in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defa
 
 ### Fields on many points
 
-`field.evaluate(points)` maps a single-point method (`"B"`, `"AbsB"`,
-`"dB_by_dX"`, ...) over a `(..., 3)` array of points. With `chunk_size` the
-points are evaluated that many at a time and recomputed in reverse mode, so
-memory follows the chunk instead of the number of points, also under `grad`:
+`field.evaluate(points, chunk_size=1024)` maps `"B"`, `"AbsB"`, `"dB_by_dX"`
+or another single-point method over a `(..., 3)` array of points, a chunk at a
+time, so memory follows the chunk and not the number of points, also under
+`grad`. For 48 coils of 256 segments the gradient needs about 1 GB with
+`chunk_size=1024`; without chunks, 16,384 points need about 15 GB on an A100
+([example and memory model](docs/explanation/biot-savart.md#fields-on-many-points)).
 
-```python
-import jax, jax.numpy as jnp
-from essos.coils import Coils, CreateEquallySpacedCurves
-from essos.fields import BiotSavart
+## Gallery
 
-coils = Coils(CreateEquallySpacedCurves(n_curves=4, order=3, R=1.0, r=0.4, n_segments=128, nfp=3, stellsym=True),
-              jnp.full(4, 1e5))
-points = jax.random.uniform(jax.random.PRNGKey(0), (100_000, 3), minval=-0.2, maxval=0.2) + jnp.array([1.0, 0.0, 0.0])
-loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, chunk_size=1024) ** 2)
-value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
+Every image and movie above comes from
+[`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py), which reruns
+each calculation: under two minutes per panel on a laptop CPU, about four for
+the command-line trace. The wall panel needs VMEX and the coils panel pyvista. The
+script imports the essos of its own tree.
+
+```sh
+python docs/gallery/make_gallery.py                           # every panel
+GALLERY_PANEL=poincare python docs/gallery/make_gallery.py    # one panel
 ```
-
-The default, `chunk_size=None`, evaluates all points at once. The Biot-Savart
-temporaries grow as chunk x coils x segments: the gradient takes up to about
-90 bytes per point and coil quadrature point, so 48 coils of 256 segments
-need about 1 GB with `chunk_size=1024` and 4 GB with 4096, at any number of
-points. Without a chunk the same gradient at 16,384 points needs about 15 GB
-on an A100 GPU and 9 to 11.5 GB on CPU host cores. On a GPU, chunks of 1024
-to 4096 points cost up to about 12% more time than one batch.
 
 ## Validation
 

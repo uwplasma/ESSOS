@@ -101,15 +101,29 @@ def loss_particle_radial_drift_fullorbit(field, particles, **trace):
     particles.to_full_orbit(field)
     return loss_particle_radial_drift(field, particles, **trace)
 
+def _poloidal_angle(dR, dZ):
+    """Angle about the axis point, unwrapped along each orbit: a step has no 2 pi jump where atan2 wraps, provided
+    the orbit turns by less than pi between saved states."""
+    return jnp.unwrap(jnp.arctan2(dZ, dR), axis=1)
+
 def loss_particle_alpha_drift(field, particles, **trace):
     _, _, dR, dZ = _orbit(field, particles, **trace)
-    return jnp.sum(jnp.square(_mean_step(jnp.arctan2(dZ, dR))))
+    return jnp.sum(jnp.square(_mean_step(_poloidal_angle(dR, dZ))))
 
 def loss_particle_drift_angle(field, particles, **trace):
     """Largest angle, in units of pi/2, between a guiding centre's mean drift in the (R, Z) plane about the
-    axis and the poloidal direction: 0 for a closed poloidal orbit, 1 for a purely radial drift."""
+    axis and the poloidal direction: 0 for a closed poloidal orbit turning either way, 1 for a purely radial
+    drift. The mean radial step and the mean poloidal arc ``r dalpha`` are both lengths, so the value does not
+    depend on units, and it is in [0, 1]. An orbit that neither drifts nor turns, such as a trapped orbit whose
+    angle returns to its start, has both means near zero and no defined angle; an orbit with both exactly zero
+    scores 0 with a zero gradient."""
     _, _, dR, dZ = _orbit(field, particles, **trace)
-    return jnp.max(2. / jnp.pi * jnp.absolute(jnp.arctan2(_mean_step(_r_cross(dR, dZ)), _mean_step(jnp.arctan2(dZ, dR)))))
+    r = _r_cross(dR, dZ)
+    arc = jnp.absolute(jnp.average(0.5 * (r[:, 1:] + r[:, :-1]) * jnp.diff(_poloidal_angle(dR, dZ), axis=1), axis=1))
+    drift = jnp.absolute(_mean_step(r))
+    moving = drift + arc > 0  # atan2(0, 0) has no derivative
+    angle = jnp.arctan2(jnp.where(moving, drift, 0.0), jnp.where(moving, arc, 1.0))
+    return jnp.max(2. / jnp.pi * angle)
 
 def loss_particle_rcross_final(field, particles, **trace):
     _, _, dR, dZ = _orbit(field, particles, **trace)
@@ -219,7 +233,7 @@ def constraint_bdotn_stochastic(field, surface, sampler, keys, target_tol=1.0e-6
 
 @partial(jit, static_argnames=['max_coil_length'])
 def loss_coil_length(coils, max_coil_length=0):
-    """Two-sided target sum((L/L0 - 1)^2), as in SIMSOPT; L0 <= 0 disables it."""
+    """Two-sided target sum((L/L0 - 1)^2). L0 <= 0 disables it."""
     if max_coil_length <= 0:
         return jnp.zeros(())
     return jnp.sum(jnp.square(coils.length/max_coil_length - 1))
@@ -448,7 +462,7 @@ def coil_force_density(coils, conductor_radius=None, block_size=None):
 
     B is the field of the other coils plus, if ``conductor_radius`` (m) is given, the self field of a circular
     conductor of that radius, regularized with delta = a^2 / sqrt(e) (Hurwitz, Landreman and Antonsen,
-    arXiv:2310.09313), as in SIMSOPT. Every other coil carries a rotated or flipped copy of a base coil's force."""
+    arXiv:2310.09313). Every other coil carries a rotated or flipped copy of a base coil's force."""
     n_coils, n_base = coils.gamma.shape[0], _n_base(coils)
     others = jnp.array([[j for j in range(n_coils) if j != i] for i in range(n_base)], dtype=jnp.int32)
     def one(i):
@@ -470,7 +484,7 @@ def coil_force_density(coils, conductor_radius=None, block_size=None):
 
 @partial(jit, static_argnames=["p", "threshold", "block_size"])
 def loss_lorentz_force_coils(coils, p=1, threshold=0.5e6, block_size=None, conductor_radius=None):
-    """Pointwise force penalty, SIMSOPT's ``LpCurveForce`` summed over all coils (units (N/m)^p)::
+    """Pointwise force penalty summed over all coils (units (N/m)^p)::
 
         J = (1/p) sum_i (1/L_i) int max(|dF_i/dl| - F_0, 0)^p dl_i
 
@@ -488,8 +502,8 @@ def loss_lorentz_force_coils(coils, p=1, threshold=0.5e6, block_size=None, condu
 @partial(jit, static_argnames=["block_size"])
 def coil_net_force_torque(coils, block_size=None):
     """Net force (N) and net torque about the coil centroid (N m) on each base coil, each of shape (base coils, 3):
-    the integrals of dF/dl and (x - x_c) x dF/dl along the coil (SIMSOPT's ``SquaredMeanForce``/``Torque`` square
-    and sum them). Only the other coils contribute: a coil's self force integrates to zero."""
+    the integrals of dF/dl and (x - x_c) x dF/dl along the coil. Only the other coils contribute because a coil's
+    self force integrates to zero."""
     f = coil_force_density(coils, block_size=block_size)
     gamma, dl = coils.gamma[:f.shape[0]], jnp.linalg.norm(coils.gamma_dash[:f.shape[0]], axis=-1)[..., None]
     center = jnp.sum(gamma * dl, axis=1, keepdims=True) / jnp.sum(dl, axis=1, keepdims=True)
@@ -498,15 +512,16 @@ def coil_net_force_torque(coils, block_size=None):
 
 @jit
 def loss_arclength_variation(coils):
-    """Sum over coils of the variance of ``|gamma'|`` along the coil (m^2), SIMSOPT's ``ArclengthVariation`` with
-    ``nintervals="full"``: zero for a uniform parametrization, which keeps the quadrature points evenly spread."""
+    """Sum over coils of the variance of ``|gamma'|`` along the coil (m^2).
+
+    Uniform parametrization spaces the quadrature points evenly and gives zero variance."""
     return jnp.sum(jnp.var(jnp.linalg.norm(coils.gamma_dash, axis=-1), axis=1))
 
 
 @partial(jit, static_argnames=["threshold"])
 def loss_mean_squared_curvature(coils, threshold=0.0):
     """Sum over coils of max(<kappa^2> - threshold, 0)^2 / 2, with <kappa^2> = int kappa^2 dl / L (1/m^2) the mean
-    squared curvature, as SIMSOPT's ``QuadraticPenalty(MeanSquaredCurvature, threshold, "max")``."""
+    squared curvature."""
     dl = jnp.linalg.norm(coils.gamma_dash, axis=-1)
     msc = jnp.mean(coils.curvature ** 2 * dl, axis=1) / jnp.mean(dl, axis=1)
     return 0.5 * jnp.sum(jnp.maximum(msc - threshold, 0) ** 2)

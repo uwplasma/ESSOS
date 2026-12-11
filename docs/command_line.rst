@@ -17,51 +17,121 @@ tables and keys below.
 
 traces 500 alphas of 3.52 MeV for 10 ms in the VMEC field; an orbit that crosses the boundary is lost. They are born
 on the surface ``s = 0.25``, at random angles weighted by the volume element ``sqrt(g)`` of the surface, with a random
-pitch. ``s`` is the first key of ``[trace]`` and the one most cases change: it is ``--trace-s`` of ``vmex --trace``,
-with the same meaning and default; a list, ``s = [0.3, 0.6]``, gives particle ``i`` the surface ``s[i mod 2]``, so
+pitch. A list such as ``s = [0.3, 0.6]`` gives particle ``i`` the surface ``s[i mod 2]``, so
 ``particles`` is the total over the surfaces. ``s = 0`` starts on the axis; ``s = 1`` starts on the boundary, where every
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
 
-``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils, and every example states it. The wout is first scaled to ARIES-CS size, as ``vmex --scale`` and
-``vmex --trace`` do by default, so that the loss fraction is that of a reactor: the volume-rms ``|B|`` of the wout
-(its ``volavgB``) becomes 5.8646 T and its minor radius ``Aminor_p`` 1.7044 m. The equilibrium is the similar
+``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
+of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
 the rotational transform and beta do not change. Coils have a size of their own: with ``coils`` the default is false, and an explicit ``true`` is rejected.
 ``scale_to_aries_cs = false`` keeps the wout as it is. With ``[optimize]`` the coils are optimized for the scaled boundary and their
 currents give its on-axis field; an ``electric_field`` file keeps its units, ``Er`` in V/m of the scaled device. The
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
-like the reactor-scale files of the examples, has factors of 1. This is the definition of VMEX, which fixes the minor
-radius and the field rather than the plasma volume of 444 m^3 that Bader et al. and Paul et al. quote for ARIES-CS: the
-ARIES-CS wout scaled this way has volume 444.4 m^3, but the reactor-scale Landreman-Paul QA, which has the same minor
-radius, has 586 m^3.
+like the reactor-scale files of the examples, has factors of 1.
 
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
 3.5e-9 in the relative energy, without and with collisions.
 
 Units are in the key names (``time_s``, ``energy_eV``, ``density_m3``). Relative input paths are read from the folder of
-the case file. An unknown table or key, a value of the wrong type and a failed optimization or orbit end the run with exit code 1
-and a one-line message.
+the case file.
+
+``essos`` takes one argument, the case file. Any other form (no argument, two arguments, or an option other than
+``-h`` and ``--help``) prints a usage line and exits with code 2. An unknown table or key, a value of the wrong type,
+a combination that the rules below reject, a failed optimization and an orbit that fails end the run with exit code 1
+and a one-line message. A successful run exits with 0.
+
+Before anything runs, the case file is checked, and a violation names the table and key. The rules are
+
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]`` or a ``[trace]`` table;
+- ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
+- ``scale_to_aries_cs = true`` and ``electric_field`` need ``wout`` and no ``coils``; ``electric_field`` also does not
+  go with ``[optimize]``;
+- ``[[species]]`` needs a ``[trace]`` table, and every species with an ``s`` grid uses the same grid; a list-valued
+  ``density_m3`` or ``temperature_eV`` needs one value per grid point;
+- with ``model = "field_line"``, the keys ``s``, ``birth``, ``birth_density_exponent``, ``birth_temperature_keV``,
+  ``time_s``, ``energy_eV``, ``mass_amu``, ``charge_e``, ``pitch`` and ``timestep_s`` are rejected, and so are
+  ``[[species]]`` and ``electric_field``; ``toroidal_turns`` is rejected for the other models;
+- ``model = "full_orbit"`` needs coils, either ``[field] coils`` or an ``[optimize]`` table;
+- ``birth = "volume"`` takes no ``s``;
+- ``positions`` sets the starts, so ``particles``, ``s`` and ``birth`` are left out; without ``positions`` the field
+  needs a ``wout`` to give birth surfaces;
+- a list ``pitch`` has one value per particle (or per position).
+
+``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
+not read it.
 
 Outputs
 -------
 
 Outputs go to ``[output] directory``, the current folder by default, and start with ``prefix``, the name of the case
-file by default. Every run writes
+file without its extension by default (``optimize_coils_2_distances.toml`` writes ``optimize_coils_2_distances_*``). A
+run writes the summary, and the other files that its tables ask for:
 
 ``case_summary.json``
-    The inputs with every default resolved, the ESSOS, JAX and Python versions, the device, wall times, the final loss
-    terms, coil lengths, curvatures, currents and smallest coil-coil and coil-boundary distances, the on-axis ``|B|``,
-    the number of particles lost and unresolved, the loss fraction and the largest relative energy change; and the
-    size of every file written.
+    Always. The layout is below.
 ``case_coils.json``
-    Optimized coils, read back with ``Coils.from_json``.
+    Only with ``[optimize]``: the optimized coils, read back with ``Coils.from_json``. The keys are on the
+    :doc:`reference/file-formats` page.
 ``case_trace.npz``
-    Compressed NumPy arrays: ``times``, ``trajectories``, ``start``, ``end_state``, ``end_time``, ``failed``, and for
-    particles ``pitch`` and ``energy_eV``; with a boundary ``loss_fractions`` and ``lost_times`` (-1 confined, NaN for an
-    orbit that failed before it was lost); with collisions ``lost_energies_eV``; for field lines the Poincare points
-    ``poincare_R``, ``poincare_Z``, ``poincare_phi`` and ``poincare_line``.
+    Only with ``[trace]``: compressed NumPy arrays, listed below.
+
+A trace in which some orbits fail still writes the summary, ``trace.npz`` and the figures, and then ends with exit
+code 1 and a message that names the failed particles.
+
+``summary.json`` is nested. Its top-level keys are
+
+``files``
+    Every file written, with its size in bytes.
+``versions``
+    ``essos``, ``jax`` and ``python``.
+``device``
+    The first JAX device and the device count, for example ``cpu x14``.
+``wall_time_s``
+    ``optimize`` and ``trace``, for the tables that ran.
+``aries_cs_scaling``
+    Only when the wout was scaled: ``volavgB_T`` and ``minor_radius_m`` before scaling, and the factors ``b_scale`` and
+    ``r_scale``.
+``optimize``
+    Only with ``[optimize]``: ``inputs`` (every key resolved), ``evaluations``, ``iterations``, ``loss_initial``,
+    ``loss_final``, ``loss_terms_final`` (each weighted term by name), ``mean_abs_B_dot_n_over_B``,
+    ``max_abs_B_dot_n_over_B``, ``on_axis_B_T``, per-coil lists ``lengths_m``, ``max_curvatures_per_m``,
+    ``currents_A``, ``max_forces_per_m``, ``net_forces_N`` and ``net_torques_N_m``, the smallest distances
+    ``min_coil_coil_distance_m`` and ``min_coil_boundary_distance_m``, and ``linking_number``.
+``trace``
+    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
+    ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
+    and ``max_relative_energy_change``.
+
+The arrays of ``trace.npz``, with ``n`` the number of particles or lines and ``m`` the number of saved times:
+
+=================  ==============  =======  ====================================================================
+array              shape           dtype    meaning
+=================  ==============  =======  ====================================================================
+times              (m,)            float64  saved times in s; for field lines the parameter of the line
+trajectories       (n, m, k)       float32  states at the saved times, in the columns below
+start              (n, 3)          float64  start points, as ``(s, theta, phi)`` in a wout field, else x, y, z in m
+end_state          (n, k)          float64  the last finite state of each orbit
+end_time           (n,)            float64  the time of that state
+failed             (n,)            bool     the orbit hit a non-finite state or ``max_steps``
+pitch              (n,)            float64  particles: ``v_parallel / v`` at the start
+energy_eV          (n, m)          float64  particles: kinetic energy at the saved times
+loss_fractions     (m,)            float64  with a boundary: fraction of resolved orbits lost by each saved time
+lost_times         (n,)            float64  with a boundary: loss time in s, -1 confined, NaN failed before a loss
+lost_energies_eV   (n,)            float64  with collisions: energy at the loss, 0 if not lost
+poincare_R         (p,)            float32  field lines: R of each crossing, in m
+poincare_Z         (p,)            float32  field lines: Z of each crossing, in m
+poincare_phi       (p,)            float64  field lines: the section angle, in rad
+poincare_line      (p,)            int64    field lines: the index of the line
+=================  ==============  =======  ====================================================================
+
+The ``k`` columns of ``trajectories`` are, for guiding centres, ``(s, theta, phi, v_parallel)`` in a wout field and
+``(x, y, z, v_parallel)`` in coils, with ``v_parallel`` in m/s, plus the magnetic moment ``mu`` in J/T as a fifth with an
+``electric_field`` file; for ``full_orbit``, ``(x, y, z, vx, vy, vz)``; for field lines, three numbers, ``(s, theta,
+phi)`` in a wout field and ``(x, y, z)`` in coils. Positions in x, y and z are in m. ``p`` is the number of crossings of
+the three sections at 0, a quarter and a half of a field period.
 
 ``trajectories`` and the Poincare points are stored in single precision, a relative resolution of 6e-8: 0.6 um at a
 radius of 10 m, finer than anything a figure or a loss count resolves. End states, times, loss times and energies are
@@ -69,11 +139,12 @@ in double precision, so the energy error, often 1e-8 or less, is not rounded awa
 particles x ``saved_times`` x 4 to 6 numbers: 32 alphas with 100 saved times take 61 kB, of which 25 kB are the double-precision energies; the Poincare
 example, 4 lines of 10000 saved points, takes 0.5 MB.
 
-``figures = true`` (the default) adds PNG figures at 160 dpi: ``coils`` (the coils over the boundary coloured by
-``B.n/|B|``), ``optimization`` (each weighted loss term against the L-BFGS-B iteration), ``orbits`` (saved positions
-in R-Z and from above, lost orbits in red), ``losses`` (lost percentage against log time), ``energy`` (the energy
-against time with collisions, otherwise ``|E/E_0 - 1|``) and ``poincare`` (sections at three toroidal angles in a field
-period, with the wout boundary when there is one).
+``figures = true`` (the default) adds PNG figures at 160 dpi. With ``[optimize]``: ``coils`` (the coils over the
+boundary coloured by ``B.n/|B|``) and ``optimization`` (each weighted loss term against the L-BFGS-B iteration). With
+``[trace]`` for particles: ``orbits`` (radial position against time and a top view, lost orbits in red), ``losses``
+(lost percentage against log time, only with a boundary) and ``energy`` (the energy against time with collisions,
+otherwise ``|E/E_0 - 1|``). With field lines: ``poincare`` (sections at three toroidal angles in a field period, with
+the wout boundary when there is one).
 
 ``vtk = true`` adds files for ParaView, written with ``pyevtk``: ``coils.vtu`` (polylines with ``current_A``),
 ``boundary.vts`` (the wout boundary with ``B_VMEC`` and, for coils, ``B_dot_n_over_B`` and ``B_BiotSavart``) and
@@ -85,7 +156,7 @@ is 0.15 to 0.22 MB.
 Examples
 --------
 
-The case files in ``examples/input_files`` each run in about a minute or less on a laptop CPU.
+The case files are in ``examples/input_files``.
 
 ``trace_alphas_vmec.toml``
     Alphas in a VMEC field, lost at its boundary.
@@ -98,7 +169,7 @@ The case files in ``examples/input_files`` each run in about a minute or less on
 ``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
-    force per unit length; then the net force and torque on each coil. Each takes a few minutes on a laptop CPU.
+    force per unit length; then the net force and torque on each coil.
 ``poincare_coils.toml``
     Field lines of a coil set and their Poincare section.
 ``optimize_coils_and_trace_alphas.toml``
@@ -114,9 +185,8 @@ Defaults
 
 The alpha mass, charge and energy, the tolerance, the first step and the step limit are those of ``Particles`` and
 ``Tracing``; the coil keys are the keywords of ``essos.objective_functions.optimize_coils_for_wout``, which the case
-file calls. 500 particles, 10 ms and the start surface ``s = 0.25`` are the defaults of ``vmex --trace``. The coil defaults scale the thresholds of the
-SIMSOPT stage-two example, which optimizes four coils per half period of order five for the Landreman-Paul QA boundary
-(major radius 1 m), by the major radius ``R`` of the boundary in the wout: coils of minor radius
+file calls. The trace defaults are 500 particles, 10 ms and the start surface ``s = 0.25``. The coil defaults use the
+major radius ``R`` of the boundary in the wout: coils of minor radius
 ``R / 2``, curvature below ``5 / R``, coil-coil distance above ``R / 10`` and coil-boundary distance above
 ``3 R / 10``. Coils are penalized above 1.5 times the length of the initial circles: on the reactor-scale QA case
 the mean ``|B.n|/|B|`` after 200 evaluations is 1.0e-2 with the length of the circles as the limit, 7.5e-4 with 1.5
@@ -137,14 +207,14 @@ Reference
 
 ``[field]``
 
-=================  ======================  ====  =======================================================================================================
+=================  ======================  ====  =====================================================================================================
 key                default                 unit  meaning
-=================  ======================  ====  =======================================================================================================
+=================  ======================  ====  =====================================================================================================
 wout               none                          VMEC wout, DESC output (.h5) or GVEC state (*_State_*.dat) file; orbits leaving its boundary are lost
 coils              none                          coils saved by Coils.to_json, traced in instead of the wout field
 electric_field     none                    V/m   HDF5 file of Er(rho), datasets rho and Er; needs wout, no coils
-scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size, as vmex --scale: <B> 5.8646 T, a 1.7044 m; true with coils is an error
-=================  ======================  ====  =======================================================================================================
+scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size (<B> 5.8646 T, a 1.7044 m); true with coils is an error
+=================  ======================  ====  =====================================================================================================
 
 ``[optimize]``
 
