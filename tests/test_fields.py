@@ -41,6 +41,23 @@ def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
         for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
             assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
 
+@pytest.mark.parametrize("n_coils, reference_chunk", [(12, 8), (16, 8), (17, 4)])
+def test_biot_savart_default_coil_chunk_matches_other_chunks_in_value_jvp_and_vjp(n_coils, reference_chunk):
+    # On CPU 12 and 16 coils are one step by default against two steps of 8; 17 coils are three steps of 8 against five of 4.
+    keys = random.split(random.PRNGKey(1), 3)
+    args = (random.uniform(keys[0], (n_coils, 16, 3), minval=-1.0, maxval=1.0),
+            random.uniform(keys[1], (n_coils, 16, 3)), random.uniform(keys[2], (n_coils,), minval=0.5, maxval=1.5))
+    point = jnp.array([2.1, -0.3, 0.4])
+    field = lambda chunk: lambda *a: _biot_savart(point, *a, chunk)
+    scale = float(jnp.max(jnp.abs(field(None)(*args))))
+    np.testing.assert_allclose(field(None)(*args), field(reference_chunk)(*args), rtol=1e-13, atol=1e-14 * scale)
+    tangents = tuple(jnp.ones_like(a) for a in args)
+    np.testing.assert_allclose(jax.jvp(field(None), args, tangents)[1], jax.jvp(field(reference_chunk), args, tangents)[1],
+                               rtol=1e-12, atol=1e-13 * scale)
+    loss = lambda chunk: lambda *a: jnp.sum(field(chunk)(*a) ** 2)
+    for got, ref in zip(jax.grad(loss(None), argnums=(0, 1, 2))(*args), jax.grad(loss(reference_chunk), argnums=(0, 1, 2))(*args)):
+        np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-13 * float(jnp.max(jnp.abs(ref))))
+
 def test_biot_savart_coil_chunks_run_inside_shard_map():
     # A user's shard_map over points: the chunk sum varies over the mesh axis, so the scan carry must too.
     try:

@@ -26,10 +26,12 @@ Jacobian of $\mathbf B$ per point.
 
 ## Chunking
 
-The sum over coils is a `lax.scan` over chunks of coils: 8 per step on a CPU,
-where small temporaries are faster, and all at once on a GPU. Each step is
-checkpointed, so only chunk x quadrature temporaries are alive, also in reverse
-mode.
+The sum over coils is a `lax.scan` over chunks of coils: all at once on a GPU,
+and on a CPU with up to 16 coils; on a CPU with more coils, 8 per step, where
+smaller temporaries are faster. For 9 to 16 coils one step is faster than two
+steps of 8 under `jax.grad` and `jax.jacfwd`, while a plain forward evaluation
+is up to 28% slower on many cores. Each step is checkpointed, so only chunk x
+quadrature temporaries are alive, also in reverse mode.
 
 `B_on_surface`, and every normal-field loss built on it, splits the surface
 points over the local devices and evaluates them in chunks with SOLVAX's
