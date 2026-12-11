@@ -631,12 +631,12 @@ def test_surface_from_input_file_matches_the_wout_boundary():
                                  "input.LandremanPaul2021_QA_reactorScale_lowres")
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8, close=False)
     wout_surface = vmec.surface
-    # The input contains m=5 boundary coefficients. The solver retained m=0..4.
-    surface = SurfaceRZFourier.from_input_file(
-        input_file, ntheta=8, nphi=8, close=False, mpol=wout_surface.mpol, ntor=wout_surface.ntor,
-    )
+    # The input lists m=5 coefficients that MPOL=5 excludes, as in VMEC.
+    surface = SurfaceRZFourier.from_input_file(input_file, ntheta=8, nphi=8, close=False)
     assert (surface.nfp, surface.mpol, surface.ntor) == (2, 4, 5)
-    assert jnp.abs(surface.gamma - wout_surface.gamma).max() < 2e-3
+    assert jnp.abs(surface.gamma - wout_surface.gamma).max() < 2e-5
+    full = SurfaceRZFourier.from_input_file(input_file, ntheta=8, nphi=8, close=False, mpol=5)
+    assert jnp.abs(full.gamma - wout_surface.gamma).max() > 5e-4
 
 
 def _circular_loop(radius=1.3, current=2.5e5, n_segments=64):
