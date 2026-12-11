@@ -5,7 +5,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 from essos.coils import Coils
-from essos.fields import BiotSavart
+from essos.fields import BiotSavart, BiotSavart_from_gamma
 from essos.rotational_transform import field_period_map, magnetic_axis, rotational_transform
 
 JSON = os.path.join(os.path.dirname(__file__), '..', 'examples', 'input_files', 'ESSOS_biot_savart_LandremanPaulQA.json')
@@ -80,3 +80,9 @@ def test_axis_from_coil_centres_over_a_field_period(c):
     assert converged.all() if c is coils else not converged[0]
     if c is QH:
         assert np.isfinite(rotational_transform(f, axes[None][0, 0] + 0.2, 0.0, nfp, n_periods=8, steps=16))
+
+
+def test_axis_of_a_field_without_coils_starts_from_r_axis():
+    from_gamma = BiotSavart_from_gamma(coils.gamma, coils.gamma_dash, coils.gamma_dashdash, coils.currents)
+    np.testing.assert_allclose(magnetic_axis(from_gamma, None, coils.nfp), magnetic_axis(field, None, coils.nfp),
+                               rtol=1e-10, atol=1e-10)
