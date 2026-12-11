@@ -647,7 +647,8 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
 def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
     """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
     (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
-    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers."""
+    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers. The default timestep, 1e-8 s, is
+    1.8e-3 / nu_D, and at the default rtol every step sits there."""
     from essos.constants import ELECTRON_MASS
     from essos.dynamics import Particles, Tracing, _collision_rates
 

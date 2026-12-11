@@ -260,6 +260,21 @@ Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.
 
+**Adaptive steps.** `GuidingCenterCollisionsMuAdaptative` solves them with
+SPaRK under a step-size controller whose smallest step is `timestep`. At the
+default `rtol = 1e-8` the local error estimate of a stochastic step is far
+above the tolerance, so every step is held at `timestep`: the model then runs
+as a fixed-step SPaRK scheme at that step, and `rtol` has no effect. For the
+step to adapt, `rtol` and `atol` must approach the error of one stochastic step
+in the state $(v_\parallel, \mu)$, scaled by the speed of light, so the value
+depends on the species and energy; `timestep` is then the smallest step. For a
+1 keV electron on cold heavy ions over $\nu_D t = 0.5$, `rtol = atol = 1e-3`
+with `timestep` $= 10^{-4}/\nu_D$ took 78 accepted steps for one marker instead
+of 5000. Over 16000 markers $\langle P_1(\xi)\rangle$ was then
+$0.373 \pm 0.004$ against the Lorentz value 0.364, a bias of 2.4 standard
+errors, while the default tolerances and `timestep` $= 1.8\times10^{-3}/\nu_D$
+gave $0.365 \pm 0.002$ over 64000 markers.
+
 **Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
 
 $$
