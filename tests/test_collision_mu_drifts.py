@@ -627,8 +627,9 @@ def _tracing_pitch(model, xi0, n, nu_D_t, **kwargs):
 def test_adaptive_mu_model_stays_finite_with_mu_nonnegative_at_a_loose_tolerance():
     """A SPaRK step or stage across mu = 0 is a step through v_perp = 0: mu is reflected and the fields are taken at
     |mu|, in the manner of the symmetrized Euler scheme of Berkaoui, Bossy and Diop (2008). From xi = 0.9999 over two deflection times at
-    rtol = 1e-3, 7 of 64 markers turned NaN and mu reached -65 mu0."""
-    _, y = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.9999, 64, 2.0, rtol=1e-3)
+    rtol = 1e-3, 7 of 64 markers turned NaN and mu reached -65 mu0. SPaRK is the solver selected by solver=SPaRK()."""
+    import diffrax
+    _, y = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.9999, 64, 2.0, rtol=1e-3, solver=diffrax.SPaRK())
     assert np.isfinite(y).all() and (y[:, :, 4] >= 0).all()
 
 
@@ -647,8 +648,8 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
 def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
     """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
     (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
-    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers. The default timestep, 1e-8 s, is
-    1.8e-3 / nu_D, and at the default rtol every step sits there."""
+    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers, and the speed is unchanged to 1e-9.
+    The steps are held to nu_D h <= 0.02, about 27 per marker."""
     from essos.constants import ELECTRON_MASS
     from essos.dynamics import Particles, Tracing, _collision_rates
 
@@ -663,6 +664,64 @@ def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
     y = np.asarray(Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles,
                            species=species, maxtime=0.5 / nu_D, times_to_trace=5, progress=False).trajectories)[:, -1]
     vpar, mu = y[:, 3] * SPEED_OF_LIGHT, y[:, 4] * SPEED_OF_LIGHT**2 * ELECTRON_MASS
-    xi = vpar / np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
+    v = np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
+    xi = vpar / v
+    np.testing.assert_allclose(v, float(particles.total_speed), rtol=1e-9)
     for P, l in ((lambda x: x, 1), (lambda x: 1.5 * x**2 - 0.5, 2)):
         assert abs(P(xi).mean() - P(xi0) * np.exp(-l * (l + 1) * 0.25)) < 4 * P(xi).std() / np.sqrt(n)
+
+
+def test_adaptive_mu_model_holds_its_steps_to_the_collision_rate():
+    """One electron on cold heavy ions over nu_D t = 0.5. The steps are held to nu_D h <= 0.02, the limit of
+    trace_boozer, so at least 25 are taken, and the orbit adds few (27 when measured): the default timestep, 1.8e-3 / nu_D,
+    is only the floor. solver=SPaRK() selects the tolerance-only solve, whose steps sit at that floor at the default
+    rtol (about 280)."""
+    import diffrax
+    from essos.boozer import MAX_COLLISIONAL_STEP
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, Tracing, _collision_rates
+
+    class Electron:
+        mass, charge = ELECTRON_MASS, -Q
+
+    species = BackgroundSpecies(1, jnp.array([1e4]), jnp.array([1.0]), jnp.array([1e20]), jnp.array([1.0]))
+    particles = Particles(X0[None], jnp.full(1, 0.6), charge=-Q, mass=ELECTRON_MASS, energy=1e3 * JOULE_PER_EV)
+    nu_D = float(_collision_rates(float(particles.total_speed), X0, Electron, species)[1])
+
+    def accepted(**kwargs):
+        tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles, species=species,
+                     maxtime=0.5 / nu_D, times_to_trace=2, progress=False, **kwargs)
+        terms, solver, controller = tr._terms(jax.random.key(0))
+        sol = diffrax.diffeqsolve(terms, solver, 0.0, tr.maxtime, tr.timestep, tr.initial_conditions[0], tr.args,
+                                  stepsize_controller=controller, max_steps=10**4, saveat=diffrax.SaveAt(t1=True))
+        return int(sol.stats["num_accepted_steps"])
+
+    assert MAX_COLLISIONAL_STEP == 0.02
+    assert 25 <= accepted() <= 40
+    assert accepted(solver=diffrax.SPaRK()) >= 0.9 * 0.5 / nu_D / 1e-8
+
+
+@pytest.mark.slow
+def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
+    """The Maxwellian of test_collision_steps_keep_the_isotropic_maxwellian, traced by Tracing with
+    GuidingCenterCollisionsMuAdaptative, whose steps are held to nu h <= 0.02 for the largest rate nu. Same tolerances:
+    <xi^2> = 1/3 within 0.01, <m v^2/2> / T = 3/2 within 0.03 and the slow fraction within 15%. The relative heating
+    grows as about 0.2 nu h (16000 markers: +0.3% at 0.02, +1.6% at 0.1, +3.9% at 0.2)."""
+    from scipy import stats
+    from essos.dynamics import Particles, Tracing
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    nu = float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    w = np.asarray(jax.random.normal(jax.random.PRNGKey(5), (4000, 3))) * vt / np.sqrt(2)
+    v0 = np.linalg.norm(w, axis=1)
+    particles = Particles(jnp.tile(X0, (4000, 1)), jnp.asarray(w[:, 2] / v0), charge=particle.charge, mass=m,
+                          energy=jnp.asarray(0.5 * m * v0**2))
+    y = np.asarray(Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles,
+                           species=species, maxtime=8 / nu, times_to_trace=9, progress=False).trajectories)[:, 4:]
+    vpar, mu = y[..., 3] * SPEED_OF_LIGHT, y[..., 4] * SPEED_OF_LIGHT**2 * m
+    v = np.sqrt(vpar**2 + 2 * mu * B0 / m)
+    assert np.all(np.isfinite(y)) and np.all(mu >= 0)
+    np.testing.assert_allclose(np.mean((vpar / v)**2), 1 / 3, atol=0.01)
+    np.testing.assert_allclose(np.mean(0.5 * m * v**2) / (1000.0 * JOULE_PER_EV), 1.5, atol=0.03)
+    np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)

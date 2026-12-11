@@ -36,7 +36,7 @@ from essos.plot import fix_matplotlib_3d
 from essos.poincare import _plot_sections
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
-from essos.boozer import _velocity_kick
+from essos.boozer import _collisional_step_limit, _velocity_kick
 
 
 
@@ -920,6 +920,49 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         return terms.terms[0].vf(t0, y0, args)
 
 
+class _AdaptiveCollisionSplitStep(_CollisionSplitStep):
+    """Collisionless guiding-centre step (Dopri5) followed by a collision kick at the new position. The embedded
+    error of the deterministic step controls the step size; ``_CollisionalSteps`` bounds it by the collision rate."""
+
+    def error_order(self, terms):
+        return 5
+
+    def step(self, terms, t0, t1, y0, args, solver_state, made_jump):
+        del solver_state
+        drift, kick = terms.terms
+        ode = diffrax.Dopri5()
+        y_gc, error, _, _, result = ode.step(drift, t0, t1, y0, args, ode.init(drift, t0, t1, y0, args), made_jump)
+        y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
+        return y1, error, dict(y0=y0, y1=y1), None, result
+
+
+class _CollisionalSteps(_EventSteps):
+    """Error-controlled steps of the deterministic part, held to nu h <= MAX_COLLISIONAL_STEP as in ``trace_boozer``
+    (the weak error of the collision kick is of order nu h), with nu the largest collision rate at the state the
+    next step starts from, and never below ``dtmin``, the resolution of the Brownian path."""
+    axis_regular: bool = eqx.field(static=True, default=False)
+    flag: bool = eqx.field(static=True, default=False)
+
+    def _limit(self, y, args):
+        state = y[:-1] if self.flag else y
+        native = _from_axis_regular(state) if self.axis_regular else state
+        field, particles, _, species, _ = args
+        points, m = native[:3], particles.mass
+        vpar, mu = SPEED_OF_LIGHT*native[3], SPEED_OF_LIGHT**2*m*jnp.abs(native[4])
+        v = jnp.sqrt(vpar**2 + 2.*mu*field.AbsB(points)/m)
+        limit = _collisional_step_limit(species, m, particles.charge, v, points)
+        return jnp.where(limit > self.dtmin, limit, self.dtmin)  # also at rest, where nu_D is infinite
+
+    def init(self, terms, t0, t1, y0, dt0, args, func, error_order):
+        t1, state = super().init(terms, t0, t1, y0, dt0, args, func, error_order)
+        return t0 + jnp.minimum(t1 - t0, self._limit(y0, args)), state
+
+    def adapt_step_size(self, t0, t1, y0, y1, args, *rest):
+        keep, next_t0, next_t1, jump, state, result = super().adapt_step_size(t0, t1, y0, y1, args, *rest)
+        next_t1 = next_t0 + jnp.minimum(next_t1 - next_t0, self._limit(jnp.where(keep, y1, y0), args))
+        return keep, next_t0, next_t1, jump, state, result
+
+
 class _SPaRKReflectingMu(diffrax.SPaRK):
     """SPaRK with mu reflected at zero after each step. mu = m v_perp^2/2B is the square of a radius in velocity space,
     so a step across mu = 0 is a step through v_perp = 0 and lands at |mu|: the symmetrized scheme for a square-root
@@ -936,8 +979,7 @@ class _SPaRKReflectingMu(diffrax.SPaRK):
 _SDE_MODELS = {
     'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
-    'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
-                                            GuidingCenterCollisionsDiffusionMu, _SPaRKReflectingMu, 5),
+    'GuidingCenterCollisionsMuAdaptative': (_gc_rates_mu, _kick_mu, _AdaptiveCollisionSplitStep, 5),
     'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
 # Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
@@ -1115,9 +1157,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
-    ``GuidingCenterCollisionsMuAdaptative`` never steps below ``timestep``, and at the default ``rtol`` every step
-    sits there, so it behaves as a fixed-step scheme at ``timestep`` and ``rtol`` has no effect; its step adapts
-    once ``rtol`` and ``atol`` approach the error of one stochastic step (about 1e-3 for a 1 keV electron).
+    ``GuidingCenterCollisionsMuAdaptative`` sets its step from the error of the collisionless part, holds it to
+    nu h <= 0.02 for the largest collision rate nu (as ``trace_boozer`` does), and never steps below ``timestep``;
+    ``solver=diffrax.SPaRK()`` selects instead a tolerance-only SPaRK solve of the Stratonovich equations.
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
@@ -1630,11 +1672,16 @@ class Tracing():
         dt0, model = self.timestep, self.model
         if model in _SDE_MODELS:
             drift, diffusion, solver, dim = _SDE_MODELS[model]
+            # An explicit SDE solver selects the tolerance-controlled solve of the Stratonovich equations instead.
+            tolerance_sde = model == 'GuidingCenterCollisionsMuAdaptative' and self.solver is not None
+            if tolerance_sde:
+                drift, diffusion = GuidingCenterCollisionsDriftMuStratonovich, GuidingCenterCollisionsDiffusionMu
+                solver = _SPaRKReflectingMu if type(self.solver) is diffrax.SPaRK else (lambda: self.solver)
             # A vmapped VMEC segment (the only caller with events) of an orbit that starts at maxtime
             # evaluates the path one step past it.
             bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
-            if solver is _CollisionSplitStep:
+            if not tolerance_sde and issubclass(solver, _CollisionSplitStep):
                 noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag)
             else:
                 noise = ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm)
@@ -1646,10 +1693,12 @@ class Tracing():
         controller = diffrax.ConstantStepSize()
         if model == 'GuidingCenterCollisionsMuAdaptative':
             rtol, atol = self._adaptive_tolerances(flag)
-            controller = ClipStepSizeController(
-                controller=_EventSteps(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol,
-                                       dtmin=dt0, dtmax=1.e-4, force_dtmin=True),
-                step_ts=self.times, store_rejected_steps=self.rejected_steps)
+            steps = (_EventSteps(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol, dtmin=dt0, dtmax=1.e-4,
+                                 force_dtmin=True) if tolerance_sde else
+                     _CollisionalSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol, dtmin=dt0,
+                                       force_dtmin=True, axis_regular=self._axis_regular, flag=flag))
+            controller = ClipStepSizeController(controller=steps, step_ts=self.times,
+                                                store_rejected_steps=self.rejected_steps)
         elif model in _ADAPTIVE_MODELS:
             rtol, atol = self._adaptive_tolerances(flag)
             controller = _EventSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0, rtol=rtol, atol=atol,
