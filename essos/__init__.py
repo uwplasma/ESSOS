@@ -13,15 +13,14 @@ if _per_node > 1:
 _tasks.start()
 if "xla_force_host_platform_device_count" not in _os.environ.get("XLA_FLAGS", ""):
     import jax as _jax
-    from jax._src import xla_bridge as _xla_bridge
     if _jax.config.jax_num_cpu_devices < 0:
         _requested = _os.environ.get("ESSOS_CPU_DEVICES", "")
         _count = len(_os.sched_getaffinity(0)) if hasattr(_os, "sched_getaffinity") else (_os.cpu_count() or 1)
         _slurm = _os.environ.get("SLURM_CPUS_PER_TASK", "")
         _count = max(1, int(_requested) if _requested.strip().isdigit() else min(_count, int(_slurm) if _slurm.isdigit() else _count))
-        if not _xla_bridge.backends_are_initialized():
+        try:
             _jax.config.update("jax_num_cpu_devices", _count)
-        else:  # something already ran JAX: its device count stays, so say so once instead of dropping the request
+        except RuntimeError:  # something already ran JAX: its device count stays, so say so once
             try:
                 _in_use = len(_jax.devices("cpu"))
             except RuntimeError:  # no CPU backend (JAX_PLATFORMS without cpu)
