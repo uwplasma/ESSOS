@@ -149,29 +149,55 @@ $\nu_\parallel(v)\,dt$ is of order one.
 
 **Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
 $\mathbf X$, the speed $v$ and the pitch $\xi = v_\parallel/v$ in the Stratonovich
-form, with the collisionless drifts of the guiding-centre model added to the
-position and pitch equations. The speed equation has collisions only and does
-not include work by an electric field, so this model is valid for zero electric
-work. With $D = v^2\nu_\parallel/2$ and a prime for
+form, with the collisionless rates of the guiding-centre model added to the
+position, speed and pitch equations. With $D = v^2\nu_\parallel/2$ and a prime for
 $d/dv$,
 
 $$
-dv = \left(-\nu_s v + \frac{2D}{v} + \frac{D'}{2}\right)dt + \sqrt{2D}\circ dW_1, \qquad
+dv = \left(\dot v_{\rm gc} - \nu_s v + \frac{2D}{v} + \frac{D'}{2}\right)dt + \sqrt{2D}\circ dW_1, \qquad
 d\xi = \left(\dot\xi_{\rm gc} - \frac{\nu_D}{2}\xi\right)dt + \sqrt{(1 - \xi^2)\nu_D}\circ dW_2,
 $$
 
-where $\dot\xi_{\rm gc}$ is the collisionless pitch rate and the position has no
-noise. In Ito form the drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
+where the position has no noise. The collisionless rates follow from the
+guiding-centre equations at fixed $\mu$. Because $\mathbf b\cdot\boldsymbol\kappa = 0$ and
+$\nabla\times\mathbf b = (\mathbf b\cdot\nabla\times\mathbf b)\,\mathbf b + \mathbf b\times\boldsymbol\kappa$,
+they change the kinetic energy only by the work of the electric field, so
+
+$$
+\dot v_{\rm gc} = \frac{e_a\mathbf E\cdot\dot{\mathbf X}}{m_a v}, \qquad
+\dot\xi_{\rm gc} = \frac{\dot v_{\parallel,\rm gc} - \xi\,\dot v_{\rm gc}}{v},
+$$
+
+with $\dot{\mathbf X}$ and $\dot v_{\parallel,\rm gc}$ the guiding-centre velocity and
+parallel acceleration. In a uniform field with $\mathbf E \parallel \mathbf B$ this
+gives $\dot v_{\rm gc} = e_aE\xi/m_a$ and $\dot\xi_{\rm gc} = e_aE(1 - \xi^2)/(m_a v)$,
+which vanishes at $|\xi| = 1$.
+
+In Ito form the collisional drifts are $-\nu_s v + 2D/v + D' = -\nu_s v + v^{-2}d(v^2D)/dv$
 and $-\nu_D\xi$, the speed and pitch equations of the Boozer tracer above. The
 code writes these in momentum $p = m_a v$ with $D_\parallel = p^2\nu_\parallel/2$ and divides by $m_a$.
 
 **Guiding centres** (`GuidingCenterCollisionsMu*`) carry $(v_\parallel, \mu)$.
-Their diffusion tensor is the velocity-space tensor of the same operator,
-factored with a rotation angle so that it stays finite at $\xi = 0$ and
-$|\xi| = 1$; the Ito drift is its divergence plus slowing down, and the
-Stratonovich form subtracts the noise-induced drift. The tests check each of
-these against the analytic tensor and that a Maxwellian at the background
-temperature has zero flux.
+Their diffusion tensor is the velocity-space tensor of the same operator. Its
+noise amplitude is the speed and pitch noise of the $(v, \xi)$ model mapped to
+$(v_\parallel, \mu)$,
+
+$$
+\sigma = \frac{\partial(v_\parallel, \mu)}{\partial(v, \xi)}
+\begin{pmatrix} v\sqrt{\nu_\parallel} & 0 \\ 0 & \sqrt{(1 - \xi^2)\nu_D}\end{pmatrix},
+\qquad
+\frac{\partial(v_\parallel, \mu)}{\partial(v, \xi)} =
+\begin{pmatrix} \xi & v \\ m_a v(1 - \xi^2)/B & -m_a v^2\xi/B\end{pmatrix},
+$$
+
+which is continuous in the state, as the Stratonovich form and the Milstein
+correction need. The Ito drift is the divergence of the tensor plus slowing
+down. The Stratonovich drift subtracts the noise-induced drift
+$\tfrac12\sum_k \sigma_{jk}\partial_j\sigma_{ik}$, which the code evaluates in
+closed form; with $h = \sqrt{(1 - \xi^2)\nu_D}$ it contains
+$h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
+each of these against the analytic tensor and that a Maxwellian at the
+background temperature has zero flux.
 
 **Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
 
