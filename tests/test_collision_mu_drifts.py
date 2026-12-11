@@ -14,7 +14,7 @@ import pytest
 
 from essos.background_species import JOULE_PER_EV, BackgroundSpecies, nu_D_ab, nu_par_ab, nu_s_ab
 from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS, SPEED_OF_LIGHT
-from essos.dynamics import (LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
+from essos.dynamics import (GuidingCenterCollisionsDiffusion, LorentzCollisionsDiffusion, LorentzCollisionsDrift, GuidingCenterCollisionsDiffusionMu, GuidingCenterCollisionsDriftMuIto,
                             GuidingCenterCollisionsDriftMuStratonovich)
 
 B0 = 2.0
@@ -238,3 +238,116 @@ def test_full_orbit_collisions_at_rest_are_isotropic_velocity_diffusion():
         J = jacobian(drift)(rest)[:, 3:]
         assert jnp.isfinite(J).all()
         np.testing.assert_allclose(J, central, rtol=1e-6, atol=1e-6 * float(jnp.abs(J).max()))
+
+
+@pytest.mark.parametrize("v,T", [(3e5, 1000.0), (6e5, 2000.0)])
+def test_noise_amplitude_is_the_speed_and_pitch_noise_and_continuous_at_zero_pitch(v, T):
+    """sigma = d(vpar, mu)/d(v, xi) diag(v sqrt(nu_par), sqrt((1 - xi^2) nu_D)), the speed and pitch noise of the
+    Boozer and Kuo-Petravic operator mapped to (vpar, mu). It is smooth across xi = 0, where a factor built from
+    the eigenvectors of D changes sign whenever nu_D < 4 nu_par (both cases here). Tolerance 1e-12 relative
+    for the closed form; sigma(+eps) - sigma(-eps) = O(eps), checked to 1e-6 of |sigma| at eps = 1e-8, rows
+    in units of v and m v^2/B."""
+    species = _species(T)
+    for xi in (-0.7, 0.3):
+        z = _z(v, xi)
+        _, nu_D, nu_par = _rates(z, species)
+        jac = jnp.array([[xi, v], [M * v * (1 - xi**2) / B0, -M * v**2 * xi / B0]])
+        expected = jac * jnp.array([v * jnp.sqrt(nu_par), jnp.sqrt((1 - xi**2) * nu_D)])[None, :]
+        np.testing.assert_allclose(_code_sigma(z, species), expected, rtol=1e-12, atol=1e-12 * np.abs(expected).max())
+    units = jnp.array([[v], [M * v**2 / B0]])
+    above, below = (_code_sigma(_z(v, s * 1e-8), species) / units for s in (1.0, -1.0))
+    np.testing.assert_allclose(above, below, rtol=0, atol=1e-6 * float(np.abs(above).max()))
+
+
+@pytest.mark.parametrize("T", [100.0, 2000.0])
+def test_stratonovich_drift_is_continuous_at_full_pitch(T):
+    """The noise-induced drift is finite at |xi| = 1 (h dh/dxi = -xi nu_D), so the Stratonovich drift at xi = 1
+    is the limit of its values at xi < 1: relative difference below 1e-6 at xi = 1 - 1e-9."""
+    species = _species(T)
+    for sign in (1.0, -1.0):
+        at = _code(GuidingCenterCollisionsDriftMuStratonovich, _z(6e5, sign), species)
+        near = _code(GuidingCenterCollisionsDriftMuStratonovich, _z(6e5, sign * (1 - 1e-9)), species)
+        assert np.all(np.isfinite(at))
+        np.testing.assert_allclose(at, near, rtol=1e-6, atol=1e-6 * np.abs(near).max())
+
+
+@pytest.mark.parametrize("xi", [0.3, 1e-8, 1.0])
+def test_noise_and_stratonovich_drift_have_matching_forward_and_reverse_derivatives(xi):
+    """jvp and vjp of the noise and of the Stratonovich drift agree (<u, J t> = <J^T u, t>) to 1e-10 relative,
+    and the jvp of the drift matches a centred difference to 1e-5 away from |xi| = 1."""
+    species, z = _species(1000.0), _z(6e5, xi)
+    tangent, cotangent = jnp.array([0.3 * 6e5, 0.2 * M * 6e5**2 / B0]), jnp.array([1.0, 2.0])
+
+    def drift(z):
+        return _code(GuidingCenterCollisionsDriftMuStratonovich, z, species)
+
+    for fn in (lambda z: _code_sigma(z, species)[:, 0], lambda z: _code_sigma(z, species)[:, 1], drift):
+        out, forward = jax.jvp(fn, (z,), (tangent,))
+        reverse = jax.vjp(fn, z)[1](cotangent)[0]
+        assert np.all(np.isfinite(forward))
+        np.testing.assert_allclose(cotangent @ forward, reverse @ tangent, rtol=1e-10,
+                                   atol=1e-10 * float(np.abs(cotangent).max() * np.abs(forward).max()))
+    if xi < 1.0:
+        eps = 1e-6
+        centred = (drift(z + eps * tangent) - drift(z - eps * tangent)) / (2 * eps)
+        np.testing.assert_allclose(jax.jvp(drift, (z,), (tangent,))[1], centred, rtol=1e-5,
+                                   atol=1e-5 * np.abs(centred).max())
+
+
+@pytest.mark.slow
+def test_fixed_step_mu_paths_converge_on_one_brownian_path():
+    """Stratonovich Milstein on the (vpar, mu) collision SDE, 200 markers, protons at v = 3e5 m/s, xi = 0.3 in a
+    1 keV proton bath at 1e20 m^-3, over 0.1/nu_D: on one Brownian path the end state at dt = T/32 approaches the
+    one at T/512 as dt^(1/2) (strong order 1/2 for noncommuting noise). With a noise factor that flips sign at
+    xi = 0 the paths do not converge (relative error 0.4). Tolerance: relative error below 0.05."""
+    import diffrax
+    species = _species(1000.0)
+    v0, xi0 = 3e5, 0.3
+    T = 0.1 / float(_rates(_z(v0, xi0), species)[1])
+    y0 = jnp.concatenate([X0, _z(v0, xi0) / _SCALE])
+    args = (FIELD, PARTICLE, EFIELD, species, 0.0)
+
+    def end(key, n):
+        bm = diffrax.VirtualBrownianTree(0.0, T, tol=T / 2**10, shape=(5,), key=key)
+        terms = diffrax.MultiTerm(diffrax.ODETerm(GuidingCenterCollisionsDriftMuStratonovich),
+                                  diffrax.ControlTerm(GuidingCenterCollisionsDiffusionMu, bm))
+        y = diffrax.diffeqsolve(terms, diffrax.StratonovichMilstein(), 0.0, T, T / n, y0, args=args,
+                                max_steps=n + 2).ys[-1, 3:]
+        return y * _SCALE / jnp.array([v0, M * v0**2 / (2 * B0)])
+
+    keys = jax.random.split(jax.random.PRNGKey(0), 200)
+    coarse, fine = (jax.jit(jax.vmap(lambda k: end(k, n)))(keys) for n in (32, 512))
+    assert np.all(np.isfinite(fine))
+    assert float(jnp.sqrt(jnp.mean(jnp.sum((coarse - fine)**2, axis=1)))) < 0.05
+
+
+def _diffusion_metric_curvature(v, xi, species):
+    """Gaussian curvature of the metric diag(1/g^2, 1/h^2) on (v, xi) in which the speed and pitch noise columns
+    g d/dv and h d/dxi are orthonormal: K = g h d/dv(g h_v/h^2) for this diagonal metric."""
+    def gh(v, xi):
+        sigma = GuidingCenterCollisionsDiffusion(0.0, jnp.concatenate([X0, jnp.array([v, xi])]),
+                                                 (FIELD, PARTICLE, EFIELD, species, 1.0))
+        return sigma[3, 3], sigma[4, 4]
+
+    g, h = (lambda v, xi: gh(v, xi)[0]), (lambda v, xi: gh(v, xi)[1])
+    inner = lambda v, xi: g(v, xi) * jax.grad(h)(v, xi) / h(v, xi)**2
+    return g(v, xi) * h(v, xi) * jax.grad(inner)(v, xi)
+
+
+@pytest.mark.parametrize("v,T", [(3e5, 1000.0), (2e6, 10.0), (6e6, 1.0)])
+def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
+    """Two commuting noise columns are coordinate vector fields, so the metric (sigma sigma^T)^-1 in which they
+    are orthonormal is flat; this holds for any two-column factor sigma of D (Kloeden and Platen 1992, sec. 10.3,
+    need commuting columns for strong order 1 of Milstein without the Levy area). The metric of the speed and
+    pitch noise has Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed
+    Coulomb logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here,
+    so the noise of the three fixed-step collision models does not commute in any coordinates or two-column
+    factorization. Tolerances: 1e-10 relative for the xi independence, 10% for the fast limit, where the speed
+    dependence of ln Lambda changes K by about 1/ln Lambda."""
+    species = _species(T)
+    K = [float(_diffusion_metric_curvature(v, xi, species)) for xi in (0.3, -0.6)]
+    np.testing.assert_allclose(K[0], K[1], rtol=1e-10)
+    nu_par = _rates(_z(v, 0.3), species)[2]
+    assert abs(K[0]) > 1e-2 * float(nu_par)
+    if v > 10 * float(jnp.sqrt(2 * T * JOULE_PER_EV / M)):
+        np.testing.assert_allclose(K[0], 1.5 * float(nu_par), rtol=0.1)

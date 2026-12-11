@@ -182,33 +182,45 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
 def _mu_collision_noise(vpar, mu, points, field, particles, species):
     """Noise amplitude sigma of (vpar, mu) in SI units, with sigma sigma^T = 2 D.
 
-    D is diagonalised with a rotation angle rather than normalised eigenvectors,
-    which are 0/0 where D is already diagonal (xi = 0 and |xi| = 1)."""
-    m, q, B = particles.mass, particles.charge, field.AbsB(points)
+    The columns are the speed noise v sqrt(nu_par) and the pitch noise
+    sqrt((1 - xi^2) nu_D) of the (v, xi) model, mapped by the Jacobian of
+    (vpar, mu) = (v xi, m v^2 (1 - xi^2) / 2B). This factor is continuous in
+    the state, which the Stratonovich form and the Milstein correction need."""
+    m, B = particles.mass, field.AbsB(points)
     v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
     xi = vpar/v
-    indeces_species = species.species_indeces
-    nu_D = jnp.sum(jax.vmap(nu_D_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v, points, species), axis=0)
-    nu_par = jnp.sum(jax.vmap(nu_par_ab, in_axes=(None, None, 0, None, None, None))(m, q, indeces_species, v, points, species), axis=0)
-    def factor(_):
-        # Velocity-space diffusion of (vpar/v, mu/(m v^2/2B)), divided by v^2
-        Yvv = (nu_par*xi**2+nu_D*(1.-xi**2))/2.
-        Yvmu = xi*(1.-xi**2)*(nu_par-nu_D)
-        Ymumu = 2.*(1.-xi**2)*(nu_par*(1.-xi**2)+nu_D*xi**2)
-        root = jnp.sqrt((Yvv-Ymumu)**2+4.*Yvmu**2)
-        lambda_p = 0.5*(Yvv+Ymumu+root)
-        lambda_m = (1.-xi**2)*nu_par*nu_D/lambda_p  # det(Y)/lambda_p, free of cancellation
-        theta = 0.5*jnp.arctan2(2.*Yvmu, Yvv-Ymumu)
-        rotation = jnp.array([[jnp.cos(theta), -jnp.sin(theta)], [jnp.sin(theta), jnp.cos(theta)]])
-        scale = jnp.array([v, 0.5*m*v**2/B])
-        # sqrt(lambda_m) ~ sqrt(mu) has an infinite slope at |xi| = 1; keep its jvp finite for Milstein
-        root_m = jnp.where(lambda_m > 0, jnp.sqrt(2.*jnp.where(lambda_m > 0, lambda_m, 1.)), 0.)
-        return scale[:, None]*rotation*jnp.array([jnp.sqrt(2.*lambda_p), root_m])[None, :]
+    nu_D, nu_par = _collision_rates(v, points, particles, species)[1:3]
+    sin2 = 1. - xi**2
+    # sqrt has an infinite slope at 0 (|xi| = 1, or no bath); keep the jvp finite there
+    root = lambda x: jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.)), 0.)
+    speed, pitch = v*root(nu_par), root(sin2*nu_D)
+    return jnp.array([[xi*speed, v*pitch],
+                      [m*v*sin2*speed/B, -m*v**2*xi*pitch/B]])
 
-    # An absent bath has identically zero noise and velocity derivatives.
-    # Avoid differentiating a degenerate zero eigensystem in Milstein/Stratonovich.
-    return jax.lax.cond((nu_D == 0) & (nu_par == 0),
-                        lambda _: jnp.zeros((2, 2), dtype=v.dtype), factor, None)
+
+def _collision_rates(v, points, particles, species):
+    """nu_s, nu_D, nu_par and d nu_par/dv of a test particle of speed v, summed over the species."""
+    m, q = particles.mass, particles.charge
+    rates = (nu_s_ab, nu_D_ab, nu_par_ab, d_nu_par_ab)
+    return [jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, species.species_indeces, v, points, species), axis=0)
+            for f in rates]
+
+
+def _mu_noise_induced_drift(vpar, mu, points, field, particles, species):
+    """Noise-induced drift (1/2) sum_k sigma_jk d_j sigma_ik of _mu_collision_noise, in closed form.
+
+    With the speed and pitch columns g d/dv and h d/dxi and the map phi = (v xi, m v^2 (1 - xi^2)/2B),
+    each column contributes X^a X^b d_a d_b phi + d_b phi X^a d_a X^b. With g g' = (v^2 nu_par)'/2 and
+    h dh/dxi = -xi nu_D this is finite at |xi| = 1. The rates depend on v only and B is fixed at the point."""
+    m, B = particles.mass, field.AbsB(points)
+    v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
+    xi = vpar/v
+    _, nu_D, nu_par, dnu_par = _collision_rates(v, points, particles, species)
+    g2, ggp = v**2*nu_par, v*nu_par + 0.5*v**2*dnu_par
+    sin2 = 1. - xi**2
+    speed_term = jnp.array([xi*ggp, m*sin2*(g2 + v*ggp)/B])
+    pitch_term = jnp.array([-v*xi*nu_D, m*v**2*nu_D*(xi**2 - sin2)/B])
+    return 0.5*(speed_term + pitch_term)
 
 @partial(jit, static_argnums=(2))
 def GuidingCenterCollisionsDiffusionMu(t,
@@ -271,13 +283,8 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
                                                                         -2.*(1.-xi**2)*(Diffusion_par-Diffusion_perp)
                                                                         +p*d_Diffusion_perp_dp)
     d_Dvv_dvpar=2.*vpar/p**2*(p/2.*d_Diffusion_par_dp-(1.-xi**2)*p/2.*(d_Diffusion_par_dp-d_Diffusion_perp_dp)+(1.-xi**2)*(Diffusion_par-Diffusion_perp))
-    # Stratonovich correction -1/2 sum_k sigma_jk d_j sigma_ik. At |xi| = 1 the
-    # second column of sigma is a square root of zero; use the limit there.
-    noise = lambda z: _mu_collision_noise(z[0], z[1], points, field, particles, species)
-    sigma = noise(jnp.array([vpar, mu]))
-    correction = -0.5*jnp.einsum('jk,ikj->i', sigma, jax.jacfwd(noise)(jnp.array([vpar, mu])))
-    Avpar_corr = jnp.where(jnp.abs(xi) < 1, correction[0], -0.5*vpar/p**2*(p*d_Diffusion_par_dp))
-    Amu_corr = jnp.where(jnp.abs(xi) < 1, correction[1], -0.5*(d_Dmumu_dmu+d_Dmuv_dvpar))
+    # Stratonovich drift: the Ito drift minus the noise-induced drift.
+    Avpar_corr, Amu_corr = -_mu_noise_induced_drift(vpar, mu, points, field, particles, species)
 
     Avpar=-nu_s*vpar+d_Dvv_dvpar+d_Dmuv_dmu+Avpar_corr
     Amu=-nu_s*2.*mu+d_Dmumu_dmu+d_Dmuv_dvpar+Amu_corr
@@ -390,8 +397,12 @@ def GuidingCenterCollisionsDrift(t,
     d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
     dxdt =  tag_gc*(Ustar + jnp.cross(field.B_covariant(points), F_gc)/jnp.dot(field.B_covariant(points),Bstar)/q/field.sqrtg(points))
 
-    dvdt=(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
-    dxidt = -jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m/v*tag_gc-xi*2.*Diffusion_perp/p**2*0.5
+    # Collisionless rates at fixed mu: d(m v^2/2)/dt = q E . dX/dt, and xi = v_par/v gives
+    # dxi/dt = (dv_par/dt - xi dv/dt)/v; both are singular at v = 0.
+    dvdt_gc = q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v)
+    dvpardt_gc = -jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m*tag_gc
+    dvdt=dvdt_gc+(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
+    dxidt = (dvpardt_gc-xi*dvdt_gc)/v-xi*2.*Diffusion_perp/p**2*0.5
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
