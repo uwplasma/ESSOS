@@ -224,3 +224,18 @@ def test_like_ion_logarithm_without_electrons_has_finite_derivatives_at_rest():
     f = lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species)
     assert float(f(0.0)) == pytest.approx(23 - np.log(2 / 1e3 * np.sqrt(2e14 / 1e3)), rel=1e-12)
     assert float(jax.grad(f)(0.0)) == 0.0 and float(jax.jvp(f, (0.0,), (1.0,))[1]) == 0.0
+
+
+@pytest.mark.parametrize("mass, z, b, masses, charges, n, T", [
+    (PROTON_MASS, 1, 0, [1.0, ELECTRON_MASS / PROTON_MASS], [1.0, -1.0], [1e20, 1e20], [1e3, 1e3]),
+    (4.0015 * 1.66053906892e-27, 2, 0, [2.014, 3.016, ELECTRON_MASS / PROTON_MASS], [1.0, 1.0, -1.0],
+     [5e19, 5e19, 1e20], [1e4, 1e4, 1e4])])
+def test_ion_ion_logarithm_is_continuous_from_the_thermal_to_the_beam_form(mass, z, b, masses, charges, n, T):
+    """NRL (2019) eqs. (c) and (d) meet near the rms speed of b; the larger of the two is continuous. Over 4000 log-spaced
+    speeds from 1e-3 to 300 rms speeds the largest step between neighbours is 0.0063, the slope of 2 ln v over the
+    grid; switching at the rms speed made it 0.098 (protons on protons) and 0.60 (alphas on deuterons)."""
+    species = BackgroundSpecies(len(masses), jnp.array(masses), jnp.array(charges), jnp.array(n), jnp.array(T))
+    v_rms = np.sqrt(3 * T[b] * ELEMENTARY_CHARGE / (masses[b] * PROTON_MASS))
+    v = jnp.asarray(np.geomspace(1e-3, 300, 4000) * v_rms)
+    ln = jax.vmap(lambda u: coulomb_logarithm(mass, z * ELEMENTARY_CHARGE, b, u, jnp.zeros(3), species))
+    assert np.abs(np.diff(np.asarray(ln(v)))).max() < 0.0065
