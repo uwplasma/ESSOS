@@ -180,11 +180,12 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
     mu = md/PROTON_MASS
     assert ln(md, 1, 1, vd) == pytest.approx(
         23 - np.log((mu + 1)/(mu*1e3 + 500)*np.sqrt(5e13/2e3 + 1e14/1e3)), rel=1e-9)
-    # (d) 3.5 MeV alpha beam on deuterons, screened by electrons
+    # (d) 3.5 MeV alpha beam on deuterons, screened by electrons, at 24 rms speeds of the deuterons: the continuity
+    # term is (v_rms/v)^2 = 1.7e-3 of the mismatch of eqs. (c) and (d) at v_rms
     va = np.sqrt(2*3.5e6*ELEMENTARY_CHARGE/ALPHA_PARTICLE_MASS)
     mua = ALPHA_PARTICLE_MASS/PROTON_MASS
     assert ln(ALPHA_PARTICLE_MASS, 2, 2, va) == pytest.approx(
-        43 - np.log(2*(mua + mu)/(mua*mu*(va/SPEED_OF_LIGHT)**2)*np.sqrt(1.5e14/1e4)), rel=1e-9)
+        43 - np.log(2*(mua + mu)/(mua*mu*(va/SPEED_OF_LIGHT)**2)*np.sqrt(1.5e14/1e4)), abs=2e-3)
     # (b) cold electrons, T_e < 10 Z^2 eV
     cold = BackgroundSpecies(2, jnp.array([ELECTRON_MASS/PROTON_MASS, 1.]), jnp.array([-1., 1.]),
                              jnp.array([1e20, 1e20]), jnp.array([5., 5.]))
@@ -228,14 +229,18 @@ def test_like_ion_logarithm_without_electrons_has_finite_derivatives_at_rest():
 
 @pytest.mark.parametrize("mass, z, b, masses, charges, n, T", [
     (PROTON_MASS, 1, 0, [1.0, ELECTRON_MASS / PROTON_MASS], [1.0, -1.0], [1e20, 1e20], [1e3, 1e3]),
+    (PROTON_MASS, 1, 0, [1.0, ELECTRON_MASS / PROTON_MASS], [1.0, -1.0], [1e20, 1e20], [1e3, 1e4]),
+    (PROTON_MASS, 1, 0, [1.0, ELECTRON_MASS / PROTON_MASS], [1.0, -1.0], [1e20, 1e20], [1e4, 1e3]),
     (4.0015 * 1.66053906892e-27, 2, 0, [2.014, 3.016, ELECTRON_MASS / PROTON_MASS], [1.0, 1.0, -1.0],
      [5e19, 5e19, 1e20], [1e4, 1e4, 1e4])])
 def test_ion_ion_logarithm_is_continuous_from_the_thermal_to_the_beam_form(mass, z, b, masses, charges, n, T):
-    """NRL (2019) eqs. (c) and (d) meet near the rms speed of b; the larger of the two is continuous. Over 4000 log-spaced
-    speeds from 1e-3 to 300 rms speeds the largest step between neighbours is 0.0063, the slope of 2 ln v over the
-    grid; switching at the rms speed made it 0.098 (protons on protons) and 0.60 (alphas on deuterons)."""
+    """NRL (2019) eq. (c) below the rms speed of b, eq. (d) above it less the mismatch of the two at the rms speed
+    times (v_rms/v)^2, at T_i = T_e, T_e = 10 T_i and T_i = 10 T_e. Across v_rms (1 +- 1e-9) the logarithm changes by
+    less than 1e-6; switching without the mismatch it jumped by 0.09 for protons on protons and 0.60 for alphas on
+    deuterons."""
     species = BackgroundSpecies(len(masses), jnp.array(masses), jnp.array(charges), jnp.array(n), jnp.array(T))
     v_rms = np.sqrt(3 * T[b] * ELEMENTARY_CHARGE / (masses[b] * PROTON_MASS))
-    v = jnp.asarray(np.geomspace(1e-3, 300, 4000) * v_rms)
-    ln = jax.vmap(lambda u: coulomb_logarithm(mass, z * ELEMENTARY_CHARGE, b, u, jnp.zeros(3), species))
-    assert np.abs(np.diff(np.asarray(ln(v)))).max() < 0.0065
+    ln = lambda u: float(coulomb_logarithm(mass, z * ELEMENTARY_CHARGE, b, u, jnp.zeros(3), species))
+    assert abs(ln(v_rms * (1 + 1e-9)) - ln(v_rms * (1 - 1e-9))) < 1e-6
+    grad = jax.grad(lambda u: coulomb_logarithm(mass, z * ELEMENTARY_CHARGE, b, u, jnp.zeros(3), species))
+    assert all(np.isfinite(float(grad(x * v_rms))) for x in (0.0, 0.5, 1.0, 2.0, 100.0))

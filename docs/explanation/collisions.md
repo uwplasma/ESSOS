@@ -53,9 +53,10 @@ operator written in another convention.
 
 $\ln\Lambda_{ab}$ follows the NRL Plasma Formulary (2019, ed. A. S. Richardson,
 p. 34) with these choices. Electron-electron uses the electron bath. Electron-ion
-uses the two cases below and above $T_e = 10 Z^2$ eV. Ion-ion uses the larger of
-the thermal form, eq. (c), and the fast-ion form, eq. (d): eq. (c) at low speed and
-eq. (d) once it exceeds eq. (c), near the rms speed of $b$, $\sqrt{3T_b/m_b}$.
+uses the two cases below and above $T_e = 10 Z^2$ eV. Ion-ion uses the thermal
+form, eq. (c), below the rms speed of $b$, $v_{rms} = \sqrt{3T_b/m_b}$, and above it the
+fast-ion form, eq. (d), less the mismatch $\Delta$ of the two forms at $v_{rms}$ times
+$(v_{rms}/v)^2$, so that the logarithm is continuous and tends to eq. (d).
 In the thermal form the test speed enters the relative energy through the test
 temperature $T_a = m_a v^2/(3e)$ in eV, and the screening is by the bath
 populations of $b$ and of the test species, each at its bath temperature, so the
@@ -64,8 +65,8 @@ other species screens, and a like pair counts its population twice. The other or
 Formulary are not tested. Without an electron bath the electron density follows
 from quasineutrality and the electron temperature is the test temperature. The
 logarithm depends on the speed, and its derivative enters the derivatives of the
-rates, taken in each branch. The ion-ion logarithm is continuous where the two
-forms meet, with a kink there. $G$ uses its series below $x = 0.25$, where the direct
+rates, taken in each branch. The ion-ion logarithm is continuous at $v_{rms}$, with
+a kink there. $G$ uses its series below $x = 0.25$, where the direct
 form cancels.
 
 ## Monte Carlo steps

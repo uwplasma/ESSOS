@@ -125,8 +125,9 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     eq. (c), with the test-particle temperature m_a v^2/3 in the relative energy
     and the bath populations of both species, at their bath temperatures, in the
     screening (a like pair counts its population twice, as the pair formula
-    does). It takes the fast-ion (beam) eq. (d) where that is larger, which is
-    from near the rms speed of b on, so the logarithm is continuous in v.
+    does). Above the rms speed of b it uses the fast-ion (beam) eq. (d), less
+    the mismatch of the two forms at that speed times (v_rms/v)^2, so the
+    logarithm is continuous in v and tends to eq. (d).
     Without background electrons a quasineutral electron density at the
     test-particle temperature is assumed. Densities in cm^-3, temperatures in eV.
     """
@@ -151,11 +152,16 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     # relative energy: as a screening temperature it would vanish at rest.
     own = jnp.isclose(species.mass, ma, atol=0) & jnp.isclose(species.charge, ea, atol=0)
     screening = safe(nb*Zb**2/Tb + jnp.sum(jnp.where(own & (n > 0), n*Za**2/jnp.where(own, T, 1.), 0.)))
-    ii_thermal = 23 - jnp.log(Za*Zb*(mua + mub)/(mua*Tb + mub*Ta)*screening**0.5)
-    v_beam = jnp.where(v > 0, v, 1.)  # at rest the beam form is -inf: keep its value and derivative finite
-    ii_beam = 43 - jnp.log(Za*Zb*(mua + mub)/(mua*mub*(v_beam/SPEED_OF_LIGHT)**2)*(safe(ne)/Te)**0.5)
-    # The larger of the two: eq. (c) at low speed, eq. (d) once the beam form exceeds it, continuous in v.
-    ii = jnp.maximum(ii_thermal, ii_beam)
+    thermal = lambda T_test: 23 - jnp.log(Za*Zb*(mua + mub)/(mua*Tb + mub*T_test)*screening**0.5)
+    beam = lambda u2, T_e: 43 - jnp.log(Za*Zb*(mua + mub)/(mua*mub*u2/SPEED_OF_LIGHT**2)*(safe(ne)/T_e)**0.5)
+    # Eq. (c) below the rms speed of b and eq. (d) above it, less the mismatch of the two forms at that speed, which
+    # decays as (v_rms/v)^2: continuous in v, and eq. (d) itself well above the rms speed.
+    v2_rms, Ta_rms = 3*Tb*e/mb, ma*Tb/mb
+    Te_rms = jnp.where(jnp.any(is_e), Te, jnp.where(Ta_rms > 0, Ta_rms, 1.))
+    fast = v**2 > v2_rms
+    v2 = jnp.where(fast, v**2, v2_rms)
+    mismatch = beam(v2_rms, Te_rms) - thermal(Ta_rms)
+    ii = jnp.where(fast, beam(v2, Te) - mismatch*v2_rms/v2, thermal(Ta))
     return jnp.where(a_e & b_e, ee, jnp.where(a_e | b_e, jnp.where(Te_or_test > 0, ei, -jnp.inf), ii))
 
 
