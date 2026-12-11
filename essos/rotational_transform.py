@@ -111,7 +111,9 @@ def rotational_transform(field, R0, Z0, nfp, axis=None, n_periods=64, steps=32,
             returned average when the same lines are traced for ``2 n_periods``
             in the same scan. It falls with ``n_periods`` on a flux surface,
             slowly next to a low-order rational one, and stays large on a
-            chaotic line.
+            chaotic line. A small error does not prove that a line lies on a
+            flux surface, because the average also converges inside an
+            island chain; a large error marks a chaotic line.
 
     Returns:
         iota with the shape of ``broadcast(R0, Z0)``, and the error with that
