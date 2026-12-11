@@ -459,6 +459,11 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     """
     if jnp.shape(noise) != (5,):
         raise ValueError(f"collision_kick needs 5 standard normals, got shape {jnp.shape(noise)}")
+    return _velocity_kick(species, mass, charge, v, pitch, point, dt, noise)[:2]
+
+
+def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
+    """:func:`collision_kick`, also returning ``1 - pitch^2`` of the new direction without cancellation."""
     D, dD, nu_s, v2_nu_D = _kick_coefficients(species, mass, charge, v, point)
     w = v + (-nu_s * v + dD) * dt + _root(2 * D * dt) * noise[0]
     v_new = _root(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
@@ -472,8 +477,12 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     cos_theta = jnp.where(flat, 1 - 2 * upper, 1 + jnp.log1p(jnp.expm1(-2 * k) * upper) / k)
     cos_theta = jnp.where(scattering, jnp.clip(cos_theta, -1.0, 1.0), 1.0)
     phi = 2 * jnp.pi * jax.scipy.special.ndtr(noise[4])
-    lam = pitch * cos_theta + _root((1 - pitch**2) * (1 - cos_theta**2)) * jnp.cos(phi)
-    return v_new, jnp.clip(lam, -1.0, 1.0)
+    # The direction (sin, 0, pitch) turned by theta towards (-pitch cos(phi), sin(phi), sin cos(phi)) in (e_1, e_2, b)
+    sin, turn = _root(1 - pitch**2), _root((1 - cos_theta) * (1 + cos_theta))
+    n = jnp.array([sin * cos_theta - pitch * turn * jnp.cos(phi), turn * jnp.sin(phi),
+                   pitch * cos_theta + sin * turn * jnp.cos(phi)])
+    norm2 = jnp.sum(n**2)
+    return v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
 
 
 @dataclasses.dataclass(frozen=True)

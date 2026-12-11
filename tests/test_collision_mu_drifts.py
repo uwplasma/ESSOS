@@ -413,10 +413,9 @@ def test_collision_kick_from_rest_is_isotropic_velocity_diffusion(model, v_over_
 @pytest.mark.parametrize("xi", [0.3, -0.8, 1.0])
 def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
     """With the speed noise off, the direction step gives E[dxi] = -nu_D xi dt and Var[dxi] = (1 - xi^2) nu_D dt to
-    first order (Helander and Sigmar 2002, ch. 3; Boozer and Kuo-Petravic 1981). Seven-point Gauss-Hermite rule in
+    first order (Helander and Sigmar 2002, ch. 3; Boozer and Kuo-Petravic 1981). 64-point Gauss-Hermite rule in
     the two direction normals, at nu_D dt = 1e-4 for 1.5 v_t electrons: relative error below 2e-3, the O(nu_D dt)
     remainder and the quadrature. At xi = 1 the mean is -nu_D dt and the variance vanishes to first order."""
-    import itertools
     from essos.dynamics import _kick_speed_pitch
     particle, species = _electron_in_electron_bath()
     m = particle.mass
@@ -424,14 +423,14 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
     v = 1.5 * vt
     nu_D = float(nu_D_ab(m, particle.charge, 0, v, X0, species))
     dt = 1e-4 / nu_D
-    nodes, weights = np.polynomial.hermite_e.hermegauss(7)
-    weights = weights / weights.sum()
+    nodes, weights = np.polynomial.hermite_e.hermegauss(64)
+    normals = np.stack(np.meshgrid(nodes, nodes, indexing="ij"), axis=-1).reshape(-1, 2)
+    weights = np.outer(weights, weights).ravel() / np.sum(weights) ** 2
     y0 = jnp.concatenate([X0, jnp.array([v, xi])])
-    mean = second = 0.0
-    for (a, wa), (b, wb) in itertools.product(zip(nodes, weights), repeat=2):
-        dW = jnp.array([0.0, 0.0, 0.0, a, b]) * np.sqrt(dt)
-        dxi = float(_kick_speed_pitch(0.0, y0, (FIELD, particle, EFIELD, species, 0.0), dt, dW)[1]) - xi
-        mean, second = mean + wa * wb * dxi, second + wa * wb * dxi**2
+    args = (FIELD, particle, EFIELD, species, 0.0)
+    increments = jnp.pad(jnp.asarray(normals), ((0, 0), (3, 0))) * np.sqrt(dt)
+    dxi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments)) - xi
+    mean, second = weights @ dxi, weights @ dxi**2
     np.testing.assert_allclose(mean / dt, -nu_D * xi, rtol=2e-3)
     if xi < 1.0:
         np.testing.assert_allclose((second - mean**2) / dt, (1 - xi**2) * nu_D, rtol=2e-3)
@@ -439,9 +438,13 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
         assert (second - mean**2) / dt < 1e-3 * nu_D
 
 
-@pytest.mark.parametrize("c,rtol", [(0.01, 3e-4), (0.1, 1.5e-2)])
-def test_collision_kick_legendre_decay_rates(c, rtol):
-    """Integrate the kick from full pitch and compare its l=1 and l=2 rates with the Lorentz operator."""
+@pytest.mark.parametrize("c", [0.01, 0.1, 0.5, 0.73, 1.0, 5.0])
+def test_collision_kick_legendre_factors(c):
+    """One kick from full pitch at c = nu_D dt. Lorentz scattering multiplies <P_l(xi)> by exp(-l(l+1) c/2)
+    (Helander and Sigmar 2002, ch. 3). The von Mises-Fisher turn has <cos theta> = L(kappa) = exp(-c), so l = 1 is
+    exact at any c, and <P_2> = 1 - 3 L(kappa)/kappa, within 0.041 of exp(-3c) (the largest gap is 0.040, near c = 0.73).
+    24 x 24 Gauss-Hermite nodes in the two direction normals."""
+    from essos.boozer import _langevin, _pitch_concentration
     from essos.dynamics import _kick_speed_pitch
 
     particle, species = _electron_in_electron_bath()
@@ -457,8 +460,11 @@ def test_collision_kick_legendre_decay_rates(c, rtol):
     y0 = _launch("GuidingCenterCollisions", v, 1.0, particle.mass)
     args = (FIELD, particle, EFIELD, species, 0.0)
     xi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments))
-    moments = np.array([weights @ xi, weights @ ((3 * xi**2 - 1) / 2)])
-    np.testing.assert_allclose(-np.log(moments) / c, [1., 3.], rtol=rtol)
+    kappa = float(_pitch_concentration(c))
+    np.testing.assert_allclose(weights @ xi, np.exp(-c), rtol=1e-6)
+    np.testing.assert_allclose(weights @ ((3 * xi**2 - 1) / 2), 1 - 3 * float(_langevin(kappa)[0]) / kappa,
+                               rtol=1e-5, atol=1e-6)
+    assert abs(weights @ ((3 * xi**2 - 1) / 2) - np.exp(-3 * c)) < 0.041
 
 
 @pytest.mark.slow
