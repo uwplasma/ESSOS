@@ -445,7 +445,9 @@ def collision_kick(species, mass, charge, v, pitch, point, dt, noise):
     by ``(-nu_s v + dD/dv) dt`` along itself plus an isotropic Gaussian of variance ``2 D dt`` per direction:
     ``u = (v + (-nu_s v + dD/dv) dt + sqrt(2 D dt) xi_0)^2 + 2 D dt (xi_2^2 + xi_3^2)``. Its mean and variance
     are those of the ``u`` equation to first order in ``dt``, ``u`` is never negative, and near rest, where
-    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact.
+    ``nu_D -> nu_par`` and collisions are isotropic diffusion, the step is exact as ``dt -> 0``. At a finite step
+    it is first order: the process from rest has variance ``(T_b/m_a)(1 - exp(-2 nu_s(0) dt))`` per direction
+    against the kick's ``2 D0 dt``, a relative error ``nu_s(0) dt``.
 
     The pitch follows the Lorentz operator ``(nu_D / 2) d/dlambda (1 - lambda^2) d/dlambda``, diffusion of the
     velocity direction on the sphere. The step turns the direction by an angle ``theta`` about a uniformly random

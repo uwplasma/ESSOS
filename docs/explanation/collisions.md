@@ -137,14 +137,18 @@ cases.
 Near rest $D$ tends to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$, with
 $G'(0) = 2/(3\sqrt\pi)$ and $\gamma_{ab}$ at the rest value of the Coulomb
 logarithm, and $\nu_D \to \nu_\parallel$: collisions are isotropic diffusion in
-velocity, the speed step above is exact in that limit, and the mean of $v^2$
-grows by $6D_0\,dt$. The exception is an electron test particle without an
+velocity, the speed step above becomes exact as $dt \to 0$, and the mean of $v^2$
+grows by $6D_0\,dt$. At a finite step it is first order in $dt$: the friction
+$-\nu_s v$ is linear with a finite rate $\nu_s(0) = m_aD_0/T_b$, so the process
+from rest is Ornstein-Uhlenbeck, with variance $(T_b/m_a)(1 - e^{-2\nu_s(0)dt})
+= 2D_0\,dt\,(1 - \nu_s(0)\,dt + \dots)$ per direction against the kick's
+$2D_0\,dt$. The relative variance error is $\nu_s(0)\,dt$. The exception is an electron test particle without an
 electron bath, whose electron-ion logarithm uses the test temperature as $T_e$
 and tends to $-\infty$ at rest. With
 `thermal_cutoff` lowered or set to zero, the kicks keep the Maxwell speed
 distribution of the bath stationary to an error of order $\nu_s\,dt$, down to
 the lowest speeds. The step is accurate where $\nu_\parallel(v)\,dt \ll 1$ and
-exact near rest; its error is largest at the intermediate speeds where
+near rest, where its relative variance error is $\nu_s(0)\,dt$; its error is largest at the intermediate speeds where
 $\nu_\parallel(v)\,dt$ is of order one.
 
 **Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
