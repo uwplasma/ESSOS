@@ -144,9 +144,9 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     # the bath ions, m_a (v^2 + 3 T_b/m_b)/3: at rest m_a T_b/m_b, the lower limit of eq. (b), so the log stays finite.
     Ta_relative = jnp.where(a_e, Ta + ma/mb*Tb, Ta)
     Te_or_test = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, T, 0.))/jnp.maximum(jnp.sum(is_e), 1), Ta_relative)
-    # Te = Ta = 0 only for a test particle at rest without an electron bath: ion pairs do not use Te there, and
-    # an electron test particle's electron-ion logarithm is -inf. Te = 1 keeps the unused branches and their
-    # derivatives finite.
+    # Without an electron bath Te = 0 only at rest for an ion test particle, whose pairs do not use Te there, or for
+    # an electron on a bath at T_b = 0, whose electron-ion logarithm is -inf. Te = 1 keeps the unused branches and
+    # their derivatives finite.
     Te = jnp.where(Te_or_test > 0, Te_or_test, 1.)
     ee = 23.5 - jnp.log(safe(ne)**0.5*Te**-1.25) - jnp.sqrt(1e-5 + (jnp.log(Te) - 2)**2/16)
     Zi = jnp.where(a_e, Zb, Za)
