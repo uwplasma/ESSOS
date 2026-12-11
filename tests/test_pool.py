@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import diffrax
 import jax
@@ -124,6 +125,73 @@ def test_reverse_mode_with_only_solve_configuration_traced(parameter, expected):
         return _field_line(**({"timestep": 0.05} | options))._end_states[0, 0]
 
     assert jax.grad(end)(0.2) == pytest.approx(expected, abs=1e-10)
+
+
+def test_reverse_mode_with_a_traced_surface_boundary():
+    class UniformCoils(BiotSavart):
+        def B_contravariant(self, point):
+            return jnp.array([1.0, 0.0, 0.0])
+
+        def to_xyz(self, point):
+            return point
+
+    field = UniformCoils(_small_coils())
+    initial = jnp.array([[1.0, 0.0, 0.0]])
+    rc, zs = jnp.array([1.0, 0.12]), jnp.array([0.0, 0.12])
+
+    def end(scale):
+        surface = SurfaceRZFourier(scale * rc, scale * zs, 2, 1, 0, ntheta=24, nphi=24)
+        result = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=initial,
+                         boundary=SurfaceClassifier(surface, h=0.047), times_to_trace=5, maxtime=1.0,
+                         timestep=0.02, progress=False, devices=jax.devices()[:1])
+        return result._end_states[0, 0]
+
+    # The outgoing ray crosses at the outer cylindrical radius, scale * (1 + 0.12).
+    value, slope = jax.value_and_grad(end)(1.0)
+    np.testing.assert_allclose([value, slope], [1.12, 1.12], atol=1e-10)
+
+
+def test_competing_real_events_keep_the_first_listed_priority():
+    farther = lambda t, y, args, **kwargs: y[0] - 0.70
+    nearer = lambda t, y, args, **kwargs: y[0] - 0.37
+    for criteria, expected in [((farther, nearer), 0.70), ((nearer, farther), 0.37)]:
+        result = _field_line(stopping_criteria=criteria)
+        assert [flag.tolist() for flag in result.event_mask] == [[True], [False]]
+        assert result._end_times[0] == pytest.approx(expected, abs=1e-10)
+
+
+def test_cuda_memory_query_does_not_assume_numeric_device_order(monkeypatch):
+    stdout = "00000000:81:00.0, GPU-large, 12000\n00000000:01:00.0, GPU-small, 6000\n"
+    monkeypatch.setattr(pool.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout))
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert pool._cuda_free_bytes() == 6000 * 2**20
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    assert pool._cuda_free_bytes() == 12000 * 2**20
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-large")
+    assert pool._cuda_free_bytes() == 12000 * 2**20
+
+
+def test_suggested_gpu_batch_leaves_room_when_a_card_is_shared(monkeypatch):
+    gpu = SimpleNamespace(platform="gpu", memory_stats=lambda: {"bytes_limit": 12 * 2**30})
+    y0 = jnp.zeros((100_000, 4))
+    monkeypatch.setattr(pool, "_cuda_free_bytes", lambda: 15 * 2**30)
+    empty = pool.suggested_batch_size(y0, 100, [gpu], coil_nodes=1200)
+    monkeypatch.setattr(pool, "_cuda_free_bytes", lambda: 7 * 2**30)
+    shared = pool.suggested_batch_size(y0, 100, [gpu], coil_nodes=1200)
+    assert 0 < shared < empty < len(y0)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_selected_backend_is_reported_once_on_stderr(monkeypatch, capsys, explicit):
+    monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
+    if not explicit and not pool._AVAILABLE:
+        pytest.skip("SOLVAX has no dense and rolled RK API")
+    _field_line(progress=True, solver=diffrax.Dopri8() if explicit else None)
+    streams = capsys.readouterr()
+    name = "Diffrax, explicit solver" if explicit else "slot pool"
+    assert streams.err.count(f"({name})") == 1
+    assert f"({name})" not in streams.out
 
 
 def test_competing_user_stop_preserves_the_wall_loss():

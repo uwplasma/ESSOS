@@ -14,6 +14,8 @@ ends the orbit there. A step over which a criterion keeps its sign but changes b
 is rejected, so that a shallow excursion through zero is not skipped.
 """
 import inspect
+import os
+import subprocess
 
 import jax
 import jax.numpy as jnp
@@ -30,6 +32,48 @@ _AVAILABLE = hasattr(ode, "erk_dense") and {"stages", "unroll"} <= inspect.signa
 # it: the largest error of a trace is then Diffrax's (measured 1.6e-8 against 1.5e-8 m at rtol 1e-8) in 17% fewer steps.
 _CONTROL = PIController(k_i=1.0, k_p=0.0, fac_max=10.0)
 _TOLERANCE = 0.3
+
+
+def _cuda_free_bytes():
+    """Physical free CUDA memory, including memory used by unrelated processes."""
+    try:
+        query = subprocess.run(["nvidia-smi", "--query-gpu=pci.bus_id,uuid,memory.free", "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, check=True, timeout=2)
+        rows = sorted(tuple(field.strip() for field in line.split(",")) for line in query.stdout.splitlines())
+        visible = [entry.strip() for entry in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")]
+        # Without an explicit mapping, CUDA's fastest-first ordering may differ from nvidia-smi's PCI order.
+        # The minimum across all devices is conservative when a GPU cannot be mapped unambiguously.
+        selected = rows
+        if all(entry.startswith("GPU-") for entry in visible):
+            selected = [row for row in rows if any(row[1].startswith(entry) for entry in visible)] or rows
+        elif os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID" and all(entry.isdigit() for entry in visible):
+            selected = [row for i, row in enumerate(rows) if str(i) in visible] or rows
+        return min((int(row[2]) * 2**20 for row in selected), default=None)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def suggested_batch_size(y0, saves, devices, coil_nodes=0):
+    """Estimate a GPU batch from the currently available memory; keep room for allocator and postprocessing overhead."""
+    if not all(d.platform == "gpu" for d in devices):
+        return None
+    stats = [d.memory_stats() or {} for d in devices]
+    allocator = [s["bytes_limit"] - s.get("bytes_in_use", 0) for s in stats if s.get("bytes_limit")]
+    physical = _cuda_free_bytes()
+    if physical is not None:
+        # CUDA's free memory excludes blocks already reserved by this allocator, including its unused blocks.
+        reusable = min(max(0, max(s.get("bytes_reserved", 0), s.get("pool_bytes", 0)) - s.get("bytes_in_use", 0))
+                       for s in stats)
+        allocator.append(physical + reusable)
+    if not allocator:
+        return None
+    state = y0.shape[1]
+    # Dense saves, RK stages and event records. For coil fields allow multiple temporary vectors per quadrature
+    # point for the initial batched field evaluation and its Jacobian, before the pool advances in blocks.
+    per_orbit = y0.dtype.itemsize * (4 * saves * (state + 4) + 128 * state + 16 * coil_nodes)
+    per_device = max(1, min(allocator) // (2 * per_orbit))
+    limit = per_device * len(devices)
+    return limit if limit < len(y0) else None
 
 
 def _dense(y, h, ks, s):

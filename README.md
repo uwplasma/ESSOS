@@ -189,12 +189,14 @@ perturbations, and multi-objective (Pareto) search; see
 
 `Tracing` integrates guiding centres (`GuidingCenterAdaptative`), full orbits
 (`FullOrbit`, `FullOrbit_Boris`) and field lines (`FieldLineAdaptative`,
-`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field. A SOLVAX build with dense output and rolled
-Runge–Kutta stages enables a slot pool for adaptive deterministic tracing, where each orbit takes its own
-DOPRI8(7) steps. Differentiated traces, collisions, custom stopping criteria and a chosen `solver` use Diffrax.
+`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field, with Diffrax.
 Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
+
+Compatible SOLVAX builds also enable a DOPRI8(7) slot pool for adaptive
+collisionless tracing. Each orbit takes independent steps. See
+[solver selection and GPU batch sizing](docs/howto/run-on-gpu-and-hpc.md#adaptive-tracing).
 
 ![Poincare sections at the start and the middle of a field period of the QA coils](docs/gallery/poincare.webp)
 

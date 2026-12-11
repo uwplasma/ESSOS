@@ -1,4 +1,5 @@
 import os
+import sys
 import types
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -989,8 +990,9 @@ class Tracing():
     lines) are traced by a pool of slots (``essos.pool``): every orbit takes its own steps, so a slow orbit does not hold
     the batch, with one pool per device. Under a JAX transformation, with a ``solver`` or for the other models the
     orbits use Diffrax. Callers supplying a custom stopping criterion also use Diffrax to preserve its event semantics.
-    Pooling requires a SOLVAX build with dense output and rolled stages. ``particle_batch_size`` bounds the solve size
-    for either backend.
+    Fixed-step and collision models and VMEC exterior or wall continuation use their existing solvers. Pooling requires
+    a SOLVAX build with dense output and rolled stages. On GPUs the pool sizes batches from available device memory.
+    An explicit ``particle_batch_size`` overrides that estimate and bounds the eager solve size for either backend.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
@@ -1306,8 +1308,12 @@ class Tracing():
     def _trace(self):
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None
         n = len(y0)
+        boundary = getattr(self, "_stop_boundary", None)
+        # The classifier is captured by the event closure and isn't itself a pytree.
+        boundary_data = vars(boundary) if boundary is not None else None
         traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves(
-            (y0, keys, self.args, self.exterior_field, self.times, self.maxtime, self.timestep, self.rtol, self.atol)))
+            (y0, keys, self.args, self.exterior_field, self.times, self.maxtime, self.timestep, self.rtol, self.atol,
+             boundary_data)))
         if not traced and tasks.meet(self._digest):
             # The tasks of a launch made this call alike: each traces its slice, and every task gets all results.
             per = -(-n // tasks.layout()[1])
@@ -1322,11 +1328,31 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _trace_backend(self, traced):
+        if self.model == "FullOrbit_Boris":
+            return "Boris", None
+        if self.model not in _POOL_MODELS:
+            return "Diffrax", "fixed-step or collision model"
+        if self.solver is not None:
+            return "Diffrax", "explicit solver"
+        if traced:
+            return "Diffrax", "traced inputs"
+        if self._has_custom_condition:
+            return "Diffrax", "custom criterion"
+        if self.exterior_field is not None or self.wall is not None:
+            return "Diffrax", "VMEC exterior field or wall"
+        if not pool._AVAILABLE:
+            return "Diffrax", "SOLVAX lacks the pool API"
+        return "slot pool", None
+
     def _trace_on(self, y0, keys, traced):
         n = len(y0)
-        pooled = (pool._AVAILABLE and self.model in _POOL_MODELS and self.solver is None and not traced
-                  and not self._has_custom_condition and self.exterior_field is None)
+        backend, fallback = self._trace_backend(traced)
+        pooled = backend == "slot pool"
         limit = None if traced else self.particle_batch_size
+        if pooled and limit is None and self.devices[0].platform == "gpu":
+            coil_nodes = (int(np.prod(self.field.coils.gamma.shape[:-1])) if isinstance(self.field, BiotSavart) else 0)
+            limit = pool.suggested_batch_size(y0, len(self.times), self.devices, coil_nodes)
         batch = n if limit is None else min(limit, n)
         # A differentiated trace stays on one device: XLA 0.6 aborts compiling a gradient through a sharded CPU loop.
         count = 1 if traced else min(len(self.devices), batch)
@@ -1342,9 +1368,10 @@ class Tracing():
         report = self.progress and not traced
         if report:
             device = self.devices[0]
-            print(f"Tracing {n} particles with {self.model} on {count} {device.device_kind} device(s), "
+            backend_label = f"{backend}, {fallback}" if fallback else backend
+            print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
-                  flush=True)
+                  file=sys.stderr, flush=True)
         solve = _batch_solver(self, place, pooled)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)

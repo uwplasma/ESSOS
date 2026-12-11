@@ -17,7 +17,7 @@ def test_doctor_reports_the_machine_and_passes_its_self_test_without_leaking_nam
     out = subprocess.run([sys.executable, "-m", "essos.doctor"], env=env, capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr[-2000:]
     text = out.stdout
-    for heading in ("essos doctor", "Python:", "CPU:", "Memory:", "Packages:", "JAX backend: cpu", "JAX devices:",
+    for heading in ("essos doctor", "Python:", "CPU:", "Memory:", "Packages:", "JAX backend: cpu", "JAX devices:", "Slot pool:",
                     "Environment:", "Compile cache:", "ESSOS will use:", "CPU devices:   2 (ESSOS_CPU_DEVICES",
                     "Self-test", "passed on cpu:0", "Warnings:", "OMP_NUM_THREADS=1000"):
         assert heading in text, heading
