@@ -1071,12 +1071,15 @@ class _Static:
 @lru_cache(maxsize=16)
 def _compiled_solver(static, place, pooled):
     """``jit(vmap(trajectory))`` (``pooled``: the slot pool) of every Tracing with the static part ``static`` and these devices."""
-    def solve(y0, keys, arrays):
+    def build(arrays):
         tracing = object.__new__(Tracing)
         tracing.__dict__.update(_unwrap(eqx.combine(arrays, static.tree)))
+        return tracing
+
+    def solve(y0, keys, arrays):
         if pooled:
-            return tracing._pool_solve(y0, place.mesh if isinstance(place, NamedSharding) else None)
-        return vmap(tracing._trajectory_function())(y0, keys)
+            return build(arrays)._pool_solve(y0, place.mesh if isinstance(place, NamedSharding) else None, build, arrays)
+        return vmap(build(arrays)._trajectory_function())(y0, keys)
     if isinstance(place, NamedSharding):
         every = NamedSharding(place.mesh, PartitionSpec())
         inputs = every if pooled else place
@@ -1553,24 +1556,31 @@ class Tracing():
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
-    def _pool_solve(self, y0, mesh):
-        """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool."""
-        rhs = lambda t, y: self.ODE_term.vector_field(t, y, self.args)
+    def _pool_solve(self, y0, mesh, build, arrays):
+        """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool.
+
+        The field and criteria come from ``build(arrays)`` on each device, as ``arrays`` are passed to the pool."""
+        def rhs(t, y, arrays):
+            tracing = build(arrays)
+            return tracing.ODE_term.vector_field(t, y, tracing.args)
         rtol, atol = self._adaptive_tolerances()
         if self._vmec_default:
-            return self._pool_vmec(rhs, y0, rtol, atol, mesh)
-        values = lambda t, y: _margin(self.condition, t, y, self.args)[None]
+            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays)
+
+        def values(t, y, arrays):
+            tracing = build(arrays)
+            return _margin(tracing.condition, t, y, tracing.args)[None]
         ys, t_end, y_end, hit, failed = pool.trace(
-            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime)
+            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,))
         return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
-    def _pool_vmec(self, rhs, y0, rtol, atol, mesh):
+    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
         start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
         chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
         ys, t_end, end, hit, failed = pool.trace(
-            rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
-            self.max_steps, mesh, tmax=self.maxtime)
+            rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
+            self.max_steps, mesh, tmax=self.maxtime, args=(arrays,))
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
         failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
         crossed = (hit[:, 0] & ~failed) | start

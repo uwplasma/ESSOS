@@ -195,20 +195,25 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     return ys, te, ye, hit, code >= 3
 
 
-def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax):
+def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax,
+          args=()):
     """Trajectories at ``times``, end times and states, criterion hits and failures of every row of ``y0``.
 
-    ``rhs(t, y)`` is the vector field of one orbit, ``values(t, y)`` the real criteria whose sign change ends
+    ``rhs(t, y, *args)`` is the vector field of one orbit, ``values(t, y, *args)`` the real criteria whose sign change ends
     an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``tmax``, at the first
     time a criterion changes sign (``hit``), or when its step can no longer advance time or it takes ``max_steps``
     trials (``failed``). Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
-    orbits dealt round-robin so that all get the same mix.
+    orbits dealt round-robin so that all get the same mix; ``args`` reach every device whole.
     """
-    N, run = len(y0), lambda y, times: _pool(rhs, y, times, tmax, dt0, rtol, atol, values, max_steps, slots, block)
+    def run(y, times, args):
+        f, g = (lambda t, x: rhs(t, x, *args)), (lambda t, x: values(t, x, *args))
+        return _pool(f, y, times, tmax, dt0, rtol, atol, g, max_steps, slots, block)
+    N = len(y0)
     if mesh is None or mesh.size == 1:
-        return run(y0, times)
+        return run(y0, times, args)
     deal = np.arange(-(-N // mesh.size) * mesh.size).reshape(-1, mesh.size).T.reshape(-1)  # device d: d, d + size, ...
     spec = P(mesh.axis_names[0])
-    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P()), out_specs=(spec,) * 5, check_vma=False)(
-        y0[np.minimum(deal, N - 1)], times)  # times is an argument: a closed-over array carries its own mesh
+    # times and args are arguments: inside shard_map a gather from a closed-over array fails on its outer mesh
+    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P(), P()), out_specs=(spec,) * 5, check_vma=False)(
+        y0[np.minimum(deal, N - 1)], times, args)
     return jax.tree.map(lambda a: a[np.argsort(deal)[:N]], out)
