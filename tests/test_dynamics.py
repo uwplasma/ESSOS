@@ -128,14 +128,15 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
 
 
 def test_arclength_in_flux_coordinates_follows_the_metric_norm():
-    """In a VMEC field the angle advances by dphi/dl = B^phi / |B| per metre, |B| the metric norm. The 1 m trace
-    of the QA reactor field at (s, theta, phi) = (0.5, 1, 0.3) gives Delta phi = B^phi / |B| to 1e-6 relative; the
-    coordinate norm of B^i gave 0.9165 against 0.0823."""
+    """dx^i/dl = B^i/|B| is a unit step in space: mapped to Cartesian by the Jacobian of to_xyz it has length 1. In the
+    QA reactor field at (s, theta, phi) = (0.5, 1, 0.3) a 10 um trace advances phi by B^phi/|B| = 0.0823 per metre
+    (the coordinate norm of B^i gave 0.915)."""
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     point = jnp.array([0.5, 1.0, 0.3])
-    expected = vmec.B_contravariant(point)[2] / vmec.AbsB(point)
+    step = FieldLineArclength(0.0, point, vmec)
+    assert float(jnp.linalg.norm(jax.jacfwd(vmec.to_xyz)(point) @ step)) == pytest.approx(1.0, rel=1e-10)
     line = trace_field_lines(vmec, point[None], length=1e-5, samples=2, tolerance=1e-10, progress=False, label=None)
-    assert float(line.trajectories[0, -1, 2] - point[2]) / 1e-5 == pytest.approx(float(expected), rel=1e-4)
+    assert float(line.trajectories[0, -1, 2] - point[2]) / 1e-5 == pytest.approx(float(step[2]), rel=1e-4)
     gradient = jax.grad(lambda p: FieldLineArclength(0.0, p, vmec)[2])(point)
     assert bool(jnp.all(jnp.isfinite(gradient)))
 
