@@ -776,6 +776,19 @@ def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature()
     assert np.all(np.abs(energy.mean(axis=0) - 1) < 4 * error)
 
 
+@pytest.mark.parametrize("coordinates, model", [("cartesian", "GuidingCenterCollisions"), ("near-axis", "GuidingCenterCollisions"),
+                                               ("vmec", "FullOrbitCollisions")])
+def test_species_profiles_on_s_are_rejected_where_the_first_coordinate_is_not_s(coordinates, model):
+    """With a radial_grid the profile is read at points[0], which is s only for a guiding centre in a VMEC or MRX field;
+    elsewhere it is x or r in metres (density 0 at 1 m for profiles on s in [0, 1]), so Tracing refuses it."""
+    field = _UniformField((0., 0., 1.), magnitude=1e-3)
+    field.coordinates = coordinates
+    profile = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([[1e18, 0.]]), jnp.array([[1e3, 1e3]]),
+                                radial_grid=jnp.array([0., 1.]))
+    with pytest.raises(ValueError, match="first coordinate is s"):
+        Tracing(field=field, model=model, species=profile, initial_conditions=jnp.zeros((1, 5)), maxtime=1e-7)
+
+
 def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
     """The orbit born at s = 1e-7 used to stop at once, at s <= axis_threshold = 1e-6. Over 4e-5 s every orbit ends at
     least 8 times above its closest pass (measured 12.6 to 739); energy 4.9e-9 with |B|^2 = B_cov.B^contra."""

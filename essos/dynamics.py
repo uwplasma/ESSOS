@@ -1164,6 +1164,10 @@ class Tracing():
         self.atol = rtol if atol is None else atol  # an atol above rtol would floor the error of O(1) states
         self._trajectories = trajectories_input
         self.particles = particles
+        if getattr(species, "radial_grid", None) is not None and (
+                str(model).startswith("FullOrbit") or getattr(self.field, "coordinates", None) not in ("vmec", "mrx")):
+            raise ValueError("species with a radial_grid need a guiding-centre model in a VMEC or MRX field, "
+                             "whose first coordinate is s")
         self.species=species
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the
