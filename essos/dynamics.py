@@ -34,6 +34,7 @@ from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_A
 from essos.plot import fix_matplotlib_3d
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
+from essos.boozer import _velocity_kick
 
 
 
@@ -804,34 +805,11 @@ def _safe_sqrt(x):
 
 
 def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
-    """One collision kick of the speed v and the pitch xi, from five Brownian increments dW.
-
-    The speed obeys du = (-2 nu_s v^2 + 6 D + 2 v D') dt + 2 v sqrt(2 D) dW for u = v^2, D = v^2 nu_par / 2,
-    and takes the step of the Boozer tracer,
-    u -> (v + (-nu_s v + D') dt + sqrt(2 D) dW_0)^2 + 2 D (dW_1^2 + dW_2^2),
-    a sum of squares with the moments of that equation to first order; at rest it is exact isotropic diffusion.
-    The direction n takes a tangent Gaussian step with variance c (1 + 2.5 c) per direction, where c = nu_D dt.
-    The correction matches Lorentz scattering's Legendre decay through second order in c at fixed speed.
-    The kernel depends only on n . n', so an isotropic pitch distribution is stationary. Both
-    steps stay in v >= 0, |xi| <= 1, whatever nu dt and whatever xi on entry. Returns v, xi and (1 - xi^2)
-    without cancellation."""
-    # The rates grow as 1/v^2 at rest, where D tends to a constant and -nu_s v + D' to zero linearly, as sums
-    # of terms of order 1/v that cancel. Below 1e-6 of the slowest bath thermal speed the rates are taken at
-    # that speed and the speed drift is scaled linearly to zero; D changes there by about 1e-12.
-    v_thermal = jnp.min(jax.vmap(species.get_v_thermal, in_axes=(0, None))(species.species_indeces, points))
-    v_floor = 1e-6*v_thermal
-    v_rates = jnp.maximum(v, v_floor)
-    nu_s, nu_D, nu_par, dnu_par = _collision_rates(v_rates, points, particles, species)
-    D = 0.5*v_rates**2*nu_par
-    speed_drift = (-nu_s*v_rates + v_rates*nu_par + 0.5*v_rates**2*dnu_par)*jnp.minimum(v/v_floor, 1.)
-    s = v + speed_drift*dt + _safe_sqrt(2.*D)*dW[0]
-    v_new = _safe_sqrt(s**2 + 2.*D*(dW[1]**2 + dW[2]**2))
-    sin = _safe_sqrt(1. - xi**2)
-    kick = _safe_sqrt(nu_D * (1. + 2.5 * nu_D * dt))
-    # n = (sin, 0, xi) in (e_1, e_2, b); t_1 = (xi, 0, -sin) and t_2 = (0, 1, 0) are tangent to the unit sphere
-    n = jnp.array([sin + kick*dW[3]*xi, kick*dW[4], xi - kick*dW[3]*sin])
-    norm2 = jnp.sum(n**2)
-    return v_new, n[2]/jnp.sqrt(norm2), (n[0]**2 + n[1]**2)/norm2
+    """One collision kick of the speed v and the pitch xi from five Brownian increments dW: the kick of
+    :func:`essos.boozer.collision_kick`, a speed step in v^2 and a von Mises-Fisher turn of the direction. Returns v,
+    xi and 1 - xi^2 without cancellation."""
+    noise = dW[jnp.array([0, 3, 1, 2, 4])] / jnp.sqrt(jnp.where(dt > 0, dt, 1.))  # speed: 0, 1, 2; direction: 3, 4
+    return _velocity_kick(species, particles.mass, particles.charge, v, xi, points, dt, noise)
 
 
 def _gc_rates_mu(t, initial_condition, args):
