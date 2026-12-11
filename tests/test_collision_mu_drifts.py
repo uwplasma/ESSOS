@@ -601,10 +601,9 @@ def test_speed_pitch_model_starts_at_rest_with_finite_values_and_gradients():
     np.testing.assert_allclose(grad * h, float(mean_v2(h) - mean_v2(0.0)), atol=1e-2 * abs(float(mean_v2(h) - mean_v2(0.0))) + 1e-12)
 
 
-
 def _tracing_pitch(model, xi0, n, nu_D_t, **kwargs):
     """Protons in a 1 keV proton and electron bath at 1e20 on the uniform field, traced by Tracing to nu_D t = nu_D_t:
-    final xi and mu (scaled as in the state)."""
+    final xi and the states at five saved times."""
     from essos.constants import ELECTRON_MASS
     from essos.dynamics import Particles, Tracing, _collision_rates
     species = BackgroundSpecies(2, jnp.array([1.0, ELECTRON_MASS / PROTON_MASS]), jnp.array([1., -1.]),
@@ -614,17 +613,17 @@ def _tracing_pitch(model, xi0, n, nu_D_t, **kwargs):
     if "Fixed" in model:
         kwargs["timestep"] = 0.003 / nu_D
     y = np.asarray(Tracing(field=FIELD, model=model, particles=particles, species=species, maxtime=nu_D_t / nu_D,
-                           times_to_trace=2, progress=False, **kwargs).trajectories)[:, -1]
-    v = np.sqrt((y[:, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, 4] * SPEED_OF_LIGHT**2 * B0)
-    return y[:, 3] * SPEED_OF_LIGHT / v, y
+                           times_to_trace=5, progress=False, **kwargs).trajectories)
+    v = np.sqrt((y[:, -1, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, -1, 4] * SPEED_OF_LIGHT**2 * B0)
+    return y[:, -1, 3] * SPEED_OF_LIGHT / v, y
 
 
 def test_adaptive_mu_model_stays_finite_with_mu_nonnegative_at_a_loose_tolerance():
     """A SPaRK step or stage across mu = 0 is a step through v_perp = 0: mu is reflected and the fields are taken at
-    |mu|, the symmetrized scheme of Berkaoui, Bossy and Diop (2008). From xi = 0.9999 over two deflection times at
+    |mu|, in the manner of the symmetrized Euler scheme of Berkaoui, Bossy and Diop (2008). From xi = 0.9999 over two deflection times at
     rtol = 1e-3, 7 of 64 markers turned NaN and mu reached -65 mu0."""
     _, y = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.9999, 64, 2.0, rtol=1e-3)
-    assert np.isfinite(y).all() and (y[:, 4] >= 0).all()
+    assert np.isfinite(y).all() and (y[:, :, 4] >= 0).all()
 
 
 @pytest.mark.slow
