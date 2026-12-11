@@ -39,6 +39,11 @@ class _UniformField:
     def sqrtg(self, x):
         return 1.0
 
+    B = B_contravariant
+
+    def to_xyz(self, x):
+        return x
+
 
 class _NoE:
     def E_covariant(self, x):
@@ -413,10 +418,9 @@ def test_collision_kick_from_rest_is_isotropic_velocity_diffusion(model, v_over_
 @pytest.mark.parametrize("xi", [0.3, -0.8, 1.0])
 def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
     """With the speed noise off, the direction step gives E[dxi] = -nu_D xi dt and Var[dxi] = (1 - xi^2) nu_D dt to
-    first order (Helander and Sigmar 2002, ch. 3; Boozer and Kuo-Petravic 1981). Seven-point Gauss-Hermite rule in
+    first order (Helander and Sigmar 2002, ch. 3; Boozer and Kuo-Petravic 1981). 64-point Gauss-Hermite rule in
     the two direction normals, at nu_D dt = 1e-4 for 1.5 v_t electrons: relative error below 2e-3, the O(nu_D dt)
     remainder and the quadrature. At xi = 1 the mean is -nu_D dt and the variance vanishes to first order."""
-    import itertools
     from essos.dynamics import _kick_speed_pitch
     particle, species = _electron_in_electron_bath()
     m = particle.mass
@@ -424,14 +428,14 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
     v = 1.5 * vt
     nu_D = float(nu_D_ab(m, particle.charge, 0, v, X0, species))
     dt = 1e-4 / nu_D
-    nodes, weights = np.polynomial.hermite_e.hermegauss(7)
-    weights = weights / weights.sum()
+    nodes, weights = np.polynomial.hermite_e.hermegauss(64)
+    normals = np.stack(np.meshgrid(nodes, nodes, indexing="ij"), axis=-1).reshape(-1, 2)
+    weights = np.outer(weights, weights).ravel() / np.sum(weights) ** 2
     y0 = jnp.concatenate([X0, jnp.array([v, xi])])
-    mean = second = 0.0
-    for (a, wa), (b, wb) in itertools.product(zip(nodes, weights), repeat=2):
-        dW = jnp.array([0.0, 0.0, 0.0, a, b]) * np.sqrt(dt)
-        dxi = float(_kick_speed_pitch(0.0, y0, (FIELD, particle, EFIELD, species, 0.0), dt, dW)[1]) - xi
-        mean, second = mean + wa * wb * dxi, second + wa * wb * dxi**2
+    args = (FIELD, particle, EFIELD, species, 0.0)
+    increments = jnp.pad(jnp.asarray(normals), ((0, 0), (3, 0))) * np.sqrt(dt)
+    dxi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments)) - xi
+    mean, second = weights @ dxi, weights @ dxi**2
     np.testing.assert_allclose(mean / dt, -nu_D * xi, rtol=2e-3)
     if xi < 1.0:
         np.testing.assert_allclose((second - mean**2) / dt, (1 - xi**2) * nu_D, rtol=2e-3)
@@ -439,9 +443,13 @@ def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
         assert (second - mean**2) / dt < 1e-3 * nu_D
 
 
-@pytest.mark.parametrize("c,rtol", [(0.01, 3e-4), (0.1, 1.5e-2)])
-def test_collision_kick_legendre_decay_rates(c, rtol):
-    """Integrate the kick from full pitch and compare its l=1 and l=2 rates with the Lorentz operator."""
+@pytest.mark.parametrize("c", [0.01, 0.1, 0.5, 0.73, 1.0, 5.0])
+def test_collision_kick_legendre_factors(c):
+    """One kick from full pitch at c = nu_D dt. Lorentz scattering multiplies <P_l(xi)> by exp(-l(l+1) c/2)
+    (Helander and Sigmar 2002, ch. 3). The von Mises-Fisher turn has <cos theta> = L(kappa) = exp(-c), so l = 1 is
+    exact at any c, and <P_2> = 1 - 3 L(kappa)/kappa, within 0.041 of exp(-3c) (the largest gap is 0.040, near c = 0.73).
+    24 x 24 Gauss-Hermite nodes in the two direction normals."""
+    from essos.boozer import _langevin, _pitch_concentration
     from essos.dynamics import _kick_speed_pitch
 
     particle, species = _electron_in_electron_bath()
@@ -457,8 +465,11 @@ def test_collision_kick_legendre_decay_rates(c, rtol):
     y0 = _launch("GuidingCenterCollisions", v, 1.0, particle.mass)
     args = (FIELD, particle, EFIELD, species, 0.0)
     xi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments))
-    moments = np.array([weights @ xi, weights @ ((3 * xi**2 - 1) / 2)])
-    np.testing.assert_allclose(-np.log(moments) / c, [1., 3.], rtol=rtol)
+    kappa = float(_pitch_concentration(c))
+    np.testing.assert_allclose(weights @ xi, np.exp(-c), rtol=1e-6)
+    np.testing.assert_allclose(weights @ ((3 * xi**2 - 1) / 2), 1 - 3 * float(_langevin(kappa)[0]) / kappa,
+                               rtol=1e-5, atol=1e-6)
+    assert abs(weights @ ((3 * xi**2 - 1) / 2) - np.exp(-3 * c)) < 0.041
 
 
 @pytest.mark.slow
@@ -594,3 +605,40 @@ def test_speed_pitch_model_starts_at_rest_with_finite_values_and_gradients():
     assert np.isfinite(grad)
     h = 1e-4 * vt
     np.testing.assert_allclose(grad * h, float(mean_v2(h) - mean_v2(0.0)), atol=1e-2 * abs(float(mean_v2(h) - mean_v2(0.0))) + 1e-12)
+
+
+def _tracing_pitch(model, xi0, n, nu_D_t, **kwargs):
+    """Protons in a 1 keV proton and electron bath at 1e20 on the uniform field, traced by Tracing to nu_D t = nu_D_t:
+    final xi and the states at five saved times."""
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, Tracing, _collision_rates
+    species = BackgroundSpecies(2, jnp.array([1.0, ELECTRON_MASS / PROTON_MASS]), jnp.array([1., -1.]),
+                                jnp.array([1e20, 1e20]), jnp.array([1e3, 1e3]))
+    particles = Particles(jnp.tile(X0, (n, 1)), jnp.full(n, xi0), charge=Q, mass=M, energy=1e3 * JOULE_PER_EV)
+    nu_D = float(_collision_rates(float(particles.total_speed), X0, PARTICLE, species)[1])
+    if "Fixed" in model:
+        kwargs["timestep"] = 0.003 / nu_D
+    y = np.asarray(Tracing(field=FIELD, model=model, particles=particles, species=species, maxtime=nu_D_t / nu_D,
+                           times_to_trace=5, progress=False, **kwargs).trajectories)
+    v = np.sqrt((y[:, -1, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, -1, 4] * SPEED_OF_LIGHT**2 * B0)
+    return y[:, -1, 3] * SPEED_OF_LIGHT / v, y
+
+
+def test_adaptive_mu_model_stays_finite_with_mu_nonnegative_at_a_loose_tolerance():
+    """A SPaRK step or stage across mu = 0 is a step through v_perp = 0: mu is reflected and the fields are taken at
+    |mu|, in the manner of the symmetrized Euler scheme of Berkaoui, Bossy and Diop (2008). From xi = 0.9999 over two deflection times at
+    rtol = 1e-3, 7 of 64 markers turned NaN and mu reached -65 mu0."""
+    _, y = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.9999, 64, 2.0, rtol=1e-3)
+    assert np.isfinite(y).all() and (y[:, :, 4] >= 0).all()
+
+
+@pytest.mark.slow
+def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole():
+    """Markers launched at xi = 0.999 reach mu = 0, where the adaptive steps differ from the unreflected scheme. At
+    the default rtol their pitch after 0.3 / nu_D has the Legendre moments <P_1> and <P_2> of the fixed-step model at
+    nu_D dt = 0.003, within four standard errors of the difference, 128 markers each."""
+    xi_a, _ = _tracing_pitch("GuidingCenterCollisionsMuAdaptative", 0.999, 128, 0.3)
+    xi_f, _ = _tracing_pitch("GuidingCenterCollisionsMuFixed", 0.999, 128, 0.3)
+    for P in (lambda x: x, lambda x: 1.5 * x**2 - 0.5):
+        a, f = P(xi_a), P(xi_f)
+        assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / a.size + f.var() / f.size)

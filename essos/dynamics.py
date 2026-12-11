@@ -34,6 +34,7 @@ from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_A
 from essos.plot import fix_matplotlib_3d
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
+from essos.boozer import _velocity_kick
 
 
 
@@ -231,7 +232,7 @@ def GuidingCenterCollisionsDiffusionMu(t,
     x, y, z, vpar,mu = initial_condition
     field, particles,_,species,_ = args
     vpar=SPEED_OF_LIGHT*vpar
-    mu=SPEED_OF_LIGHT**2*particles.mass*mu    
+    mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)  # a stage of the adaptive solver can step past mu = 0
     points = jnp.array([x, y, z])
     I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(field.B_contravariant(points),jnp.reshape(field.B_contravariant(points),(3,1))))/field.AbsB(points)**2
     sigma=_mu_collision_noise(vpar, mu, points, field, particles, species)
@@ -253,7 +254,7 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
     x, y, z,vpar,mu = initial_condition
     field, particles,electric_field,species,tag_gc = args
     vpar=SPEED_OF_LIGHT*vpar
-    mu=SPEED_OF_LIGHT**2*particles.mass*mu
+    mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)
     m = particles.mass
     q=particles.charge
     points = jnp.array([x, y, z]) 
@@ -572,10 +573,10 @@ def FieldLine(t,
 
 @partial(jit, static_argnums=(2))
 def FieldLineArclength(t, initial_condition, field) -> jnp.ndarray:
-    """Trace the same field line with physical arclength as the parameter."""
+    """Trace the same field line with physical arclength as the parameter: ``dx^i/dl = B^i / |B|``, with ``|B|`` the field's own norm (the metric norm in flux coordinates)."""
     del t
     B = field.B_contravariant(initial_condition)
-    return B / jnp.maximum(jnp.linalg.norm(B), jnp.finfo(B.dtype).tiny)
+    return B / jnp.maximum(field.AbsB(initial_condition), jnp.finfo(B.dtype).tiny)
 
 
 @partial(jit, static_argnums=(2))
@@ -620,7 +621,6 @@ _VMEC_GUIDING_CENTER_MODELS = frozenset(
         "GuidingCenter",
         "GuidingCenterAdaptative",
         "GuidingCenterCollisions",
-        "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
         "GuidingCenterCollisionsMuAdaptative",
     }
@@ -629,7 +629,6 @@ _VMEC_GUIDING_CENTER_MODELS = frozenset(
 _GUIDING_CENTER_COLLISION_MODELS = frozenset(
     {
         "GuidingCenterCollisions",
-        "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
         "GuidingCenterCollisionsMuAdaptative",
     }
@@ -804,34 +803,11 @@ def _safe_sqrt(x):
 
 
 def _collision_velocity_kick(v, xi, points, particles, species, dt, dW):
-    """One collision kick of the speed v and the pitch xi, from five Brownian increments dW.
-
-    The speed obeys du = (-2 nu_s v^2 + 6 D + 2 v D') dt + 2 v sqrt(2 D) dW for u = v^2, D = v^2 nu_par / 2,
-    and takes the step of the Boozer tracer,
-    u -> (v + (-nu_s v + D') dt + sqrt(2 D) dW_0)^2 + 2 D (dW_1^2 + dW_2^2),
-    a sum of squares with the moments of that equation to first order; at rest it is exact isotropic diffusion.
-    The direction n takes a tangent Gaussian step with variance c (1 + 2.5 c) per direction, where c = nu_D dt.
-    The correction matches Lorentz scattering's Legendre decay through second order in c at fixed speed.
-    The kernel depends only on n . n', so an isotropic pitch distribution is stationary. Both
-    steps stay in v >= 0, |xi| <= 1, whatever nu dt and whatever xi on entry. Returns v, xi and (1 - xi^2)
-    without cancellation."""
-    # The rates grow as 1/v^2 at rest, where D tends to a constant and -nu_s v + D' to zero linearly, as sums
-    # of terms of order 1/v that cancel. Below 1e-6 of the slowest bath thermal speed the rates are taken at
-    # that speed and the speed drift is scaled linearly to zero; D changes there by about 1e-12.
-    v_thermal = jnp.min(jax.vmap(species.get_v_thermal, in_axes=(0, None))(species.species_indeces, points))
-    v_floor = 1e-6*v_thermal
-    v_rates = jnp.maximum(v, v_floor)
-    nu_s, nu_D, nu_par, dnu_par = _collision_rates(v_rates, points, particles, species)
-    D = 0.5*v_rates**2*nu_par
-    speed_drift = (-nu_s*v_rates + v_rates*nu_par + 0.5*v_rates**2*dnu_par)*jnp.minimum(v/v_floor, 1.)
-    s = v + speed_drift*dt + _safe_sqrt(2.*D)*dW[0]
-    v_new = _safe_sqrt(s**2 + 2.*D*(dW[1]**2 + dW[2]**2))
-    sin = _safe_sqrt(1. - xi**2)
-    kick = _safe_sqrt(nu_D * (1. + 2.5 * nu_D * dt))
-    # n = (sin, 0, xi) in (e_1, e_2, b); t_1 = (xi, 0, -sin) and t_2 = (0, 1, 0) are tangent to the unit sphere
-    n = jnp.array([sin + kick*dW[3]*xi, kick*dW[4], xi - kick*dW[3]*sin])
-    norm2 = jnp.sum(n**2)
-    return v_new, n[2]/jnp.sqrt(norm2), (n[0]**2 + n[1]**2)/norm2
+    """One collision kick of the speed v and the pitch xi from five Brownian increments dW: the kick of
+    :func:`essos.boozer.collision_kick`, a speed step in v^2 and a von Mises-Fisher turn of the direction. Returns v,
+    xi and 1 - xi^2 without cancellation."""
+    noise = dW[jnp.array([0, 3, 1, 2, 4])] / jnp.sqrt(jnp.where(dt > 0, dt, 1.))  # dW 0, 1, 2 drive the speed, dW 3, 4 the direction
+    return _velocity_kick(species, particles.mass, particles.charge, v, xi, points, dt, noise)
 
 
 def _gc_rates_mu(t, initial_condition, args):
@@ -942,13 +918,24 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         return terms.terms[0].vf(t0, y0, args)
 
 
+class _SPaRKReflectingMu(diffrax.SPaRK):
+    """SPaRK with mu reflected at zero after each step. mu = m v_perp^2/2B is the square of a radius in velocity space,
+    so a step across mu = 0 is a step through v_perp = 0 and lands at |mu|: the symmetrized scheme for a square-root
+    diffusion in the manner of the symmetrized Euler scheme (Berkaoui, Bossy and Diop 2008). Steps that keep mu >= 0
+    are unchanged."""
+
+    def step(self, terms, t0, t1, y0, args, solver_state, made_jump):
+        y1, error, dense, state, result = super().step(terms, t0, t1, y0, args, solver_state, made_jump)
+        y1 = y1.at[4].set(jnp.abs(y1[4]))
+        return y1, error, dict(dense, y1=y1), state, result
+
+
 # Drift, diffusion (or collision kick), solver and noise dimension of the stochastic models.
 _SDE_MODELS = {
     'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
-    'GuidingCenterCollisionsMuIto': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
-                                            GuidingCenterCollisionsDiffusionMu, diffrax.SPaRK, 5),
+                                            GuidingCenterCollisionsDiffusionMu, _SPaRKReflectingMu, 5),
     'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
 _ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FullOrbitCollisions',
@@ -1122,6 +1109,8 @@ class Tracing():
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
                  particle_batch_size=None, adjoint=None):
 
+        # The Ito and fixed-step (v_par, mu) models take the same collision split step.
+        model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
         if condition is not None and stopping_criteria is not None:
             raise ValueError("Pass condition or stopping_criteria, not both")
         if stopping_criteria is not None:
@@ -1164,6 +1153,10 @@ class Tracing():
         self.atol = rtol if atol is None else atol  # an atol above rtol would floor the error of O(1) states
         self._trajectories = trajectories_input
         self.particles = particles
+        if getattr(species, "radial_grid", None) is not None and (
+                str(model).startswith("FullOrbit") or getattr(self.field, "coordinates", None) not in ("vmec", "mrx")):
+            raise ValueError("species with a radial_grid need a guiding-centre model in a VMEC or MRX field, "
+                             "whose first coordinate is s")
         self.species=species
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the
@@ -1257,7 +1250,7 @@ class Tracing():
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
             total_speed_temp=self.particles.total_speed*jnp.ones(self.particles.nparticles)
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz,total_speed_temp[:, None], self.particles.initial_vparallel_over_v[:, None]], axis=1)
-        elif model == 'GuidingCenterCollisionsMuIto' or model == 'GuidingCenterCollisionsMuFixed' or model == 'GuidingCenterCollisionsMuAdaptative':
+        elif model == 'GuidingCenterCollisionsMuFixed' or model == 'GuidingCenterCollisionsMuAdaptative':
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
             B_particle=jax.vmap(self.field.AbsB,in_axes=0)(self.particles.initial_xyz)
             mu=self.particles.initial_vperpendicular**2*self.particles.mass*0.5/B_particle/(SPEED_OF_LIGHT**2*self.particles.mass)          
@@ -1766,7 +1759,7 @@ class Tracing():
                 AbsB = vmap(self.field.AbsB)(xyz)                
                 return 0.5 * mass * jnp.square(vpar) + mu * AbsB
             energy = vmap(compute_energy)(states, mu_array)
-        elif self.model == 'GuidingCenterCollisionsMuIto' or self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
+        elif self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
             def compute_energy(trajectory):
                 xyz = trajectory[:, :3]                
                 vpar = trajectory[:, 3]*SPEED_OF_LIGHT
@@ -1805,7 +1798,7 @@ class Tracing():
                 return jnp.sqrt(mu * AbsB/mass*2.)
             v_perp = vmap(compute_vperp)(self.trajectories, mu_array)
 
-        elif  self.model == 'GuidingCenterCollisionsMuIto' or self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
+        elif  self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
             def compute_vperp(trajectory):
                 xyz = trajectory[:, :3]
                 mu = trajectory[:, 4]*self.particles.mass*SPEED_OF_LIGHT**2
@@ -2046,7 +2039,7 @@ def trace_field_lines(
         field: ESSOS-compatible magnetic field.
         initial_conditions: One seed per row, in the field's coordinates.
         toroidal_turns: Number of full toroidal turns to follow.
-        length: Physical arclength to follow for a Cartesian field.
+        length: Physical arclength to follow.
         samples: Number of saved points along each line.
         tolerance: Relative and absolute adaptive-integration tolerance. Flux-coordinate
             angles use a fixed one-radian reference scale, independent of winding.

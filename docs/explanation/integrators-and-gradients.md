@@ -150,16 +150,15 @@ over the crossing step.
 |---|---|---|---|
 | `GuidingCenterCollisions` | collision split step | constant | 5 |
 | `GuidingCenterCollisionsMuFixed` | collision split step | constant | 5 |
-| `GuidingCenterCollisionsMuIto` | collision split step | constant | 5 |
 | `GuidingCenterCollisionsMuAdaptative` | `SPaRK` | adaptive, see above | 5 |
 | `FullOrbitCollisions` | `SPaRK` | adaptive, see above | 6 |
 
-The collision split step of the three constant-step models is a Heun step of
+The collision split step of the constant-step models is a Heun step of
 the collisionless guiding-centre equations followed by a collision kick of the
 speed and of the direction of the velocity (see [](collisions.md)). It keeps
 $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ and stays finite near rest, and it has weak
-order 1 and strong order 1/2. `GuidingCenterCollisionsMuFixed` and
-`GuidingCenterCollisionsMuIto` take the same step. The kick uses all five
+order 1 and strong order 1/2. `GuidingCenterCollisionsMuIto` is another name for
+`GuidingCenterCollisionsMuFixed`. The kick uses all five
 components of the Brownian path. The position carries no noise of its own.
 The adaptive guiding-centre model integrates the Stratonovich equations, with
 the noise-induced drift in the drift term.
