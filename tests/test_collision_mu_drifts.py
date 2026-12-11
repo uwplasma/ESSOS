@@ -642,3 +642,26 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
     for P in (lambda x: x, lambda x: 1.5 * x**2 - 0.5):
         a, f = P(xi_a), P(xi_f)
         assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / a.size + f.var() / f.size)
+
+
+def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
+    """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
+    (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
+    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers."""
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, Tracing, _collision_rates
+
+    class Electron:
+        mass, charge = ELECTRON_MASS, -Q
+
+    species = BackgroundSpecies(1, jnp.array([1e4]), jnp.array([1.0]), jnp.array([1e20]), jnp.array([1.0]))
+    n, xi0 = 4000, 0.6
+    particles = Particles(jnp.tile(X0, (n, 1)), jnp.full(n, xi0), charge=-Q, mass=ELECTRON_MASS,
+                          energy=1e3 * JOULE_PER_EV)
+    nu_D = float(_collision_rates(float(particles.total_speed), X0, Electron, species)[1])
+    y = np.asarray(Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles,
+                           species=species, maxtime=0.5 / nu_D, times_to_trace=5, progress=False).trajectories)[:, -1]
+    vpar, mu = y[:, 3] * SPEED_OF_LIGHT, y[:, 4] * SPEED_OF_LIGHT**2 * ELECTRON_MASS
+    xi = vpar / np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
+    for P, l in ((lambda x: x, 1), (lambda x: 1.5 * x**2 - 0.5, 2)):
+        assert abs(P(xi).mean() - P(xi0) * np.exp(-l * (l + 1) * 0.25)) < 4 * P(xi).std() / np.sqrt(n)
