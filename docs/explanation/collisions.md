@@ -54,8 +54,12 @@ operator written in another convention.
 $\ln\Lambda_{ab}$ follows the NRL Plasma Formulary (2019, ed. A. S. Richardson,
 p. 34) with these choices. Electron-electron uses the electron bath. Electron-ion
 uses the two cases below and above $T_e = 10 Z^2$ eV. Ion-ion uses the thermal
-form with the test temperature $m_a v^2/(3e)$ in eV, or the fast-ion form when
-$v^2 > 3T_b/m_b$, the rms speed of $b$; the other ordering conditions of the
+form, eq. (c), or the fast-ion form when $v^2 > 3T_b/m_b$, the rms speed of $b$.
+In the thermal form the test speed enters the relative energy through the test
+temperature $T_a = m_a v^2/(3e)$ in eV, and the screening is by the bath
+populations of $b$ and of the test species, each at its bath temperature, so the
+logarithm stays finite and positive down to rest. As in the pair formula, no
+other species screens, and a like pair counts its population twice. The other ordering conditions of the
 Formulary are not tested. Without an electron bath the electron density follows
 from quasineutrality and the electron temperature is the test temperature. The
 logarithm depends on the speed, and its derivative enters the derivatives of the
@@ -91,32 +95,60 @@ $$
 u_{\rm new} = \left(v + (-\nu_s v + D')\,dt + \sqrt{2D\,dt}\,\xi_0\right)^2 + 2D\,dt\,(\xi_2^2 + \xi_3^2).
 $$
 
-The deflection rate $\nu_D$ does not enter this step. In velocity space the
-perpendicular diffusion $D_\perp = v^2\nu_D/2$ adds $4D_\perp$ to $d\langle v^2\rangle/dt$,
+Its mean and variance are those of the $u$ equation to first order in $dt$,
+and $u_{\rm new}$ is never negative. The deflection rate $\nu_D$ does not enter
+this step. In velocity space the perpendicular diffusion $D_\perp = v^2\nu_D/2$ adds $4D_\perp$ to $d\langle v^2\rangle/dt$,
 and the divergence of the diffusion tensor removes the same $4D_\perp$ from the
 drift, so the speed obeys the equation above alone and the pitch step below
 carries the deflection.
 
-Its mean and variance are those of the $u$ equation to first order in $dt$,
-and $u_{\rm new}$ is never negative. The pitch step is
+The pitch follows the Lorentz operator
+$(\nu_D/2)\,\partial_\lambda(1 - \lambda^2)\partial_\lambda$, diffusion of the
+velocity direction on the unit sphere, whose eigenfunctions are the Legendre
+polynomials with eigenvalues $-l(l+1)\nu_D/2$ (Helander and Sigmar 2002, ch. 3).
+The kick turns the direction by an angle $\theta$ about a uniformly random
+azimuth $\phi$:
 
 $$
-\lambda_{\rm new} = \lambda - \lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D\,dt}\,\xi_1,
+\lambda_{\rm new} = \lambda\cos\theta + \sqrt{(1 - \lambda^2)\sin^2\theta}\,\cos\phi,
 $$
 
-reflected back into $[-1, 1]$, with $\xi_{0,1,2,3}$ independent standard
-normals. When the Coulomb logarithm does not depend on the speed (electron
-baths), $D$ tends near rest to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$ with
-$G'(0) = 2/(3\sqrt\pi)$ and $\nu_D \to \nu_\parallel$: collisions are isotropic
-diffusion in velocity, the speed step above is exact in that limit, and the mean of $v^2$
-grows by $6D_0\,dt$. The ion-ion logarithm of a test species that is also in
-the bath uses the test temperature $m_a v^2/3$ and falls toward rest (below
-zero below about $10^{-7}\,v_{tb}$ for protons in a 1 keV proton bath at
-$10^{20}$ m$^{-3}$), so there $D$ is not constant and eventually negative. With
+with $w = \cos\theta$ drawn from the von Mises-Fisher law $p(w) \propto e^{\kappa w}$
+on $[-1, 1]$ by inverting its distribution, and $\kappa$ solved by Newton's
+method so that $\langle w\rangle = \coth\kappa - 1/\kappa = e^{-\nu_D\,dt}$. The
+mean pitch then decays as $e^{-\nu_D\,dt}$ for any step, the exact rate of the
+$l = 1$ mode, and a uniform pitch stays uniform. For $\nu_D\,dt \ll 1$ the change
+has mean $-\lambda\nu_D\,dt$ and variance $(1 - \lambda^2)\nu_D\,dt$, the moments of
+$d\lambda = -\lambda\nu_D\,dt + \sqrt{(1 - \lambda^2)\nu_D}\,dW$; for
+$\nu_D\,dt \gg 1$, as near rest, the new pitch is uniform. The kick uses five
+independent standard normals: three for the speed, and two mapped to the
+uniform variates of $w$ and $\phi$ by the normal distribution function.
+
+The coefficients of the kick are written with the shapes $c = G(x)/x$ and
+$e = \operatorname{erf}(x)/x$ of the Cartesian coefficients below:
+$D = \sum_b\gamma_{ab}n_b\,c/v_{tb}$, $\nu_s = \sum_b\gamma_{ab}n_b m_a c/(T_b v_{tb})$
+and $v^2\nu_D = \sum_b\gamma_{ab}n_b(e - c)/v_{tb}$, all finite at $v = 0$. A kick
+from rest is therefore the isotropic Gaussian step with a uniform new direction;
+without collisions (zero density) it keeps $v$ and $\lambda$; and where
+$u_{\rm new} = 0$ the derivative of $v_{\rm new} = \sqrt{u_{\rm new}}$ is taken as
+zero, as for $|x|$ at 0, so values and derivatives are finite in all three
+cases.
+
+Near rest $D$ tends to $D_0 = \sum_b\gamma_{ab}n_b\,G'(0)/v_{tb}$, with
+$G'(0) = 2/(3\sqrt\pi)$ and $\gamma_{ab}$ at the rest value of the Coulomb
+logarithm, and $\nu_D \to \nu_\parallel$: collisions are isotropic diffusion in
+velocity, the speed step above becomes exact as $dt \to 0$, and the mean of $v^2$
+grows by $6D_0\,dt$. At a finite step it is first order in $dt$: the friction
+$-\nu_s v$ is linear with a finite rate $\nu_s(0) = m_aD_0/T_b$, so the process
+from rest is Ornstein-Uhlenbeck, with variance $(T_b/m_a)(1 - e^{-2\nu_s(0)dt})
+= 2D_0\,dt\,(1 - \nu_s(0)\,dt + \dots)$ per direction against the kick's
+$2D_0\,dt$. The relative variance error is $\nu_s(0)\,dt$. The exception is an electron test particle without an
+electron bath, whose electron-ion logarithm uses the test temperature as $T_e$
+and tends to $-\infty$ at rest. With
 `thermal_cutoff` lowered or set to zero, the kicks keep the Maxwell speed
 distribution of the bath stationary to an error of order $\nu_s\,dt$, down to
 the lowest speeds. The step is accurate where $\nu_\parallel(v)\,dt \ll 1$ and
-exact near rest; its error is largest at the intermediate speeds where
+near rest, where its relative variance error is $\nu_s(0)\,dt$; its error is largest at the intermediate speeds where
 $\nu_\parallel(v)\,dt$ is of order one.
 
 **Guiding centres in $(v, \xi)$** (`GuidingCenterCollisions`) carry the position
@@ -162,14 +194,84 @@ $$
 \begin{pmatrix} \xi & v \\ m_a v(1 - \xi^2)/B & -m_a v^2\xi/B\end{pmatrix},
 $$
 
-which is continuous in the state, as the Stratonovich form and the Milstein
-correction need. The Ito drift is the divergence of the tensor plus slowing
+which is continuous in the state, as the Stratonovich form of the adaptive model
+needs. The Ito drift is the divergence of the tensor plus slowing
 down. The Stratonovich drift subtracts the noise-induced drift
 $\tfrac12\sum_k \sigma_{jk}\partial_j\sigma_{ik}$, which the code evaluates in
 closed form; with $h = \sqrt{(1 - \xi^2)\nu_D}$ it contains
 $h\,\partial_\xi h = -\xi\nu_D$ and stays finite at $|\xi| = 1$. The tests check
 each of these against the analytic tensor and that a Maxwellian at the
 background temperature has zero flux.
+
+**Constant-step solution.** `GuidingCenterCollisions`,
+`GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto` take each step
+as a collisionless guiding-centre step (Heun) followed by a collision kick at
+the new position. $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ are boundaries of these
+coordinates, not of velocity space: $(v, \xi)$ and $(v_\parallel, \mu)$ are polar
+coordinates of the gyro-averaged velocity. A step of the SDE in these coordinates
+overshoots them, and near rest its rates grow as $1/v^2$. The kick steps the
+speed and the direction of the velocity separately, from five Brownian
+increments; the position has no noise.
+
+The speed takes the step of the Boozer tracer above, in $u = v^2$,
+
+$$
+u \to \left(v + (-\nu_s v + D')\,\Delta t + \sqrt{2D}\,\Delta W_0\right)^2 + 2D\left(\Delta W_1^2 + \Delta W_2^2\right),
+\qquad D = \frac{v^2\nu_\parallel}{2},
+$$
+
+a sum of squares that reproduces the first two moments of the speed equation
+and is exact for the isotropic diffusion at rest. The rates grow as $1/v^2$ at
+rest while $D$ tends to a constant and $-\nu_s v + D'$ to zero linearly; below
+$10^{-6}$ of the slowest bath thermal speed the rates are taken at that speed and
+the speed drift is scaled linearly to zero. The unit vector $\mathbf n$ of
+the velocity takes a tangent Gaussian step on the unit sphere. With
+$c = \nu_D \Delta t$, let $\mathbf n_* = \mathbf n + \sqrt{\nu_D(1 + 5c/2)}
+(\Delta W_3\,\mathbf t_1 + \Delta W_4\,\mathbf t_2)$ and set
+$\mathbf n' = \mathbf n_*/|\mathbf n_*|$. Here $\mathbf t_1$ is in the plane of
+$\mathbf n$ and $\mathbf b$, and $\mathbf t_2$ is normal to it.
+
+The step multiplies the Legendre moment $\langle P_\ell(\xi)\rangle$ by a factor
+$\lambda_\ell(c)$, because its transition probability depends only on
+$\mathbf n\cdot\mathbf n'$; for a tangent variance $\tilde c$ per direction,
+$\lambda_1 = \sqrt{\pi/2\tilde c}\,\mathrm{erfcx}(1/\sqrt{2\tilde c})
+= 1 - \tilde c + 3\tilde c^2 + \dots$ and $\lambda_2 = 1 - 3\tilde c + 12\tilde c^2 + \dots$.
+With $\tilde c = c(1 + 5c/2)$ both agree with the Lorentz factors $e^{-c}$ and
+$e^{-3c}$ through order $c^2$, and in general $\lambda_\ell$ agrees with
+$\exp[-\ell(\ell+1)c/2]$ to that order; the relaxation rate of mode $\ell$ is then
+second order in $\Delta t$. Without the correction it would be
+$\nu_D(1 - 5c/2)$ for $\ell = 1$. At $c = 0.1$ the per-step factors of $\ell = 1$ and
+$\ell = 2$ differ from the Lorentz ones by $6\times10^{-4}$ and $4\times10^{-3}$ relative;
+at $c = 1$ the $\ell = 2$ factor is already negative ($-0.13$, against $0.05$), and for
+$c \gg 1$ the new direction lies near the great circle normal to $\mathbf n$ and
+$\lambda_2 \to -1/2$. Where pitch relaxation matters, keep $\nu_D\Delta t \le 0.1$ for
+the modes $\ell \le 2$, or $\ell(\ell+1)\nu_D\Delta t/2 \le 0.1$ for a higher mode.
+$\nu_D$ grows as $v^{-3}$ below thermal speed, so slow markers violate this at any
+practical step; their direction is then close to random after one step, which
+keeps the isotropic distribution. The transition probability depends only on
+$\mathbf n\cdot\mathbf n'$, so an isotropic pitch distribution is stationary at
+any step. The map back to $v = \sqrt u$, $\xi = \mathbf n'\cdot\mathbf b$,
+$v_\parallel = v\xi$ and $\mu = m_a v^2(1 - \xi^2)/(2B)$ preserves their ranges.
+At $|\xi| = 1$, and at $\mu = 0$ in $(v_\parallel, \mu)$, the true derivative of the kick
+with respect to the pitch or $\mu$ is infinite, because the transverse speed is
+$v\sqrt{1-\xi^2}$; the code returns a finite derivative there, without the
+singular term. This set has measure zero, so gradients of means are not
+affected. In $(v, \xi)$ the collisionless rates are $0/0$ at $v = 0$ even without an
+electric field. As $v \to 0$ at fixed pitch, $dv/dt$ tends to $e_aE_\parallel\xi/m_a$,
+while the pitch rate $e_aE_\parallel(1 - \xi^2)/(m_a v)$ diverges when $E_\parallel \ne 0$.
+At $v = 0$ the code takes that limit for $dv/dt$ and a zero pitch rate, so a launch
+at rest and its derivatives are finite. The $(v_\parallel, \mu)$ models have no
+such term. The mean and covariance of the kick divided by
+$\Delta t$ tend to the Ito drift and diffusion of the equations above, so the step
+has weak order 1, and strong order 1/2. A Maxwellian at the bath temperature is
+stationary up to the first-order bias of the step, of order $\nu_s\Delta t$; the
+stationary-distribution test in `tests/test_collision_mu_drifts.py` checks
+$\langle\xi^2\rangle = 1/3$, $\langle m_a v^2/2\rangle = 3T/2$ and the fraction of slow
+markers. `GuidingCenterCollisionsMuFixed` and `GuidingCenterCollisionsMuIto`
+are the same model under two names and give identical results. The
+Stratonovich and Ito drifts above remain the equations of
+`GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
+functions.
 
 **Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
 
@@ -196,10 +298,8 @@ below, so $(r_\parallel - r_\perp)/v^2$ and the bracket stay finite at $v = 0$. 
 zero density the drift is the Lorentz force and $\sigma = 0$. At rest the
 drift is zero and $\sigma = \sqrt{2D_0}\,I$ with $D_0$ the limit of
 $D = v^2\nu_\parallel/2$, since $\nu_D \to \nu_\parallel$ there. This needs a Coulomb
-logarithm that is positive at the speed in question. The ion-ion logarithm of a
-species that is also in the bath uses the test temperature $m_a v^2/3$: for
-protons in a 1 keV proton bath at $10^{20}$ m$^{-3}$ it is negative below
-0.035 m/s and $-\infty$ at rest, and the coefficients are undefined there. The
+logarithm that is positive at the speed in question, which holds down to rest
+except for an electron test particle without an electron bath. The
 case-file command line needs diffrax 0.7.1 or later for collisions, so Python
 3.11 or later.
 

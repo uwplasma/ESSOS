@@ -321,6 +321,226 @@ def test_fixed_step_mu_paths_converge_on_one_brownian_path():
     assert float(jnp.sqrt(jnp.mean(jnp.sum((coarse - fine)**2, axis=1)))) < 0.05
 
 
+def _electron_in_electron_bath(density=1e20, T=1000.0):
+    """Electrons on a 1 keV electron bath: the electron-electron Coulomb logarithm does not depend on the speed."""
+    from essos.constants import ELECTRON_MASS
+    particle = type("Electron", (), {"mass": ELECTRON_MASS, "charge": -Q})()
+    species = BackgroundSpecies(1, jnp.array([ELECTRON_MASS / PROTON_MASS]), jnp.array([-1.0]),
+                                jnp.array([density]), jnp.array([T]))
+    return particle, species
+
+
+def _fixed_step_run(model, y0, species, particle, dt, n, keys, saveat=None):
+    """The fixed-step collision model of Tracing, without guiding-centre motion, on a uniform field.
+    y0 is one launch state or one per key."""
+    import diffrax
+    from essos import dynamics
+    drift, kick, solver, dim = dynamics._SDE_MODELS[model]
+    args = (FIELD, particle, EFIELD, species, 0.0)
+
+    def run(key, y0):
+        bm = diffrax.VirtualBrownianTree(0.0, n * dt, tol=dt / 4, shape=(dim,), key=key)
+        split = solver is getattr(dynamics, "_CollisionSplitStep", None)
+        noise = dynamics._CollisionKick(kick, bm) if split else diffrax.ControlTerm(kick, bm)
+        terms = diffrax.MultiTerm(diffrax.ODETerm(drift), noise)
+        return diffrax.diffeqsolve(terms, solver(), 0.0, n * dt, dt, y0, args=args, max_steps=n + 2,
+                                   saveat=saveat or diffrax.SaveAt(t1=True)).ys
+    return jax.vmap(run, in_axes=(0, 0 if jnp.ndim(y0) == 2 else None))(keys, y0)
+
+
+def _speed_pitch(model, y, mass):
+    if "Mu" in model:
+        vpar, mu = y[..., 3] * SPEED_OF_LIGHT, y[..., 4] * SPEED_OF_LIGHT**2 * mass
+        v = jnp.sqrt(vpar**2 + 2 * mu * B0 / mass)
+        return v, vpar / v, mu
+    return y[..., 3], y[..., 4], mass * y[..., 3]**2 * (1 - y[..., 4]**2) / (2 * B0)
+
+
+def _launch(model, v, xi, mass):
+    if "Mu" in model:
+        return jnp.concatenate([X0, jnp.array([xi * v / SPEED_OF_LIGHT,
+                                               mass * v**2 * (1 - xi**2) / (2 * B0) / (SPEED_OF_LIGHT**2 * mass)])])
+    return jnp.concatenate([X0, jnp.array([v, xi])])
+
+
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collision_steps_stay_in_velocity_space_near_rest_and_at_full_pitch(model):
+    """mu >= 0, |xi| <= 1 and v >= 0 are coordinate boundaries of the gyro-averaged velocity, not physical ones,
+    and the collision rates grow as 1/v^2 at rest. 200 electrons launched at 1e-3 v_t with xi = 1 take 50 steps
+    of nu_s(v_t) dt = 0.05 (nu dt of order 1e5 at the launch speed). Every state stays finite and inside
+    v >= 0, mu >= 0, |xi| <= 1, and the mean energy is of the order of the bath temperature."""
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 0.05 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    import diffrax
+    ys = _fixed_step_run(model, _launch(model, 1e-3 * vt, 1.0, m), species, particle, dt, 50,
+                         jax.random.split(jax.random.PRNGKey(7), 200), saveat=diffrax.SaveAt(ts=jnp.arange(51) * dt))
+    v, xi, mu = _speed_pitch(model, ys, m)
+    assert np.all(np.isfinite(ys))
+    assert np.all(v >= 0) and np.all(mu >= 0) and np.all(np.abs(xi) <= 1)
+    energy = float(jnp.mean(0.5 * m * v[:, -1]**2)) / (1000.0 * JOULE_PER_EV)
+    assert 0.5 < energy < 3.0
+
+
+@pytest.mark.parametrize("v_over_vt", [1e-6, 0.0])
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collision_kick_from_rest_is_isotropic_velocity_diffusion(model, v_over_vt):
+    """At rest nu_D = nu_par and D_par = D_perp = D0 = gamma n G'(0) / v_t with G'(0) = 2 / (3 sqrt(pi))
+    (Helander and Sigmar 2002, ch. 3), so collisions are isotropic diffusion in velocity and one kick of length dt
+    raises the mean of v^2 by 6 D0 dt. v^2 after the kick is quadratic in the three speed normals, so the
+    two-point Gauss-Hermite rule (normals +-1) gives its mean exactly. Electrons from 1e-6 v_t and from rest
+    (v_par = mu = 0); tolerance 1e-6 relative."""
+    import itertools
+    from essos.background_species import gamma_ab
+    from essos.dynamics import _SDE_MODELS
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 1e-3 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    D0 = float(gamma_ab(m, particle.charge, 0, vt, X0, species)) * 1e20 * 2 / (3 * np.sqrt(np.pi)) / vt
+    kick = _SDE_MODELS[model][1]
+    y0 = _launch(model, v_over_vt * vt, 0.3, m)
+    v2 = []
+    for signs in itertools.product((-1.0, 1.0), repeat=3):
+        dW = jnp.array(signs + (0.4, -0.9)) * np.sqrt(dt)
+        new = kick(0.0, y0, (FIELD, particle, EFIELD, species, 0.0), dt, dW)
+        v, _, _ = _speed_pitch(model, jnp.concatenate([y0[:3], new]), m)
+        v2.append(float(v**2))
+    np.testing.assert_allclose(np.mean(v2) - (v_over_vt * vt)**2, 6 * D0 * dt, rtol=1e-6)
+
+
+@pytest.mark.parametrize("xi", [0.3, -0.8, 1.0])
+def test_collision_kick_direction_has_the_pitch_scattering_moments(xi):
+    """With the speed noise off, the direction step gives E[dxi] = -nu_D xi dt and Var[dxi] = (1 - xi^2) nu_D dt to
+    first order (Helander and Sigmar 2002, ch. 3; Boozer and Kuo-Petravic 1981). Seven-point Gauss-Hermite rule in
+    the two direction normals, at nu_D dt = 1e-4 for 1.5 v_t electrons: relative error below 2e-3, the O(nu_D dt)
+    remainder and the quadrature. At xi = 1 the mean is -nu_D dt and the variance vanishes to first order."""
+    import itertools
+    from essos.dynamics import _kick_speed_pitch
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    v = 1.5 * vt
+    nu_D = float(nu_D_ab(m, particle.charge, 0, v, X0, species))
+    dt = 1e-4 / nu_D
+    nodes, weights = np.polynomial.hermite_e.hermegauss(7)
+    weights = weights / weights.sum()
+    y0 = jnp.concatenate([X0, jnp.array([v, xi])])
+    mean = second = 0.0
+    for (a, wa), (b, wb) in itertools.product(zip(nodes, weights), repeat=2):
+        dW = jnp.array([0.0, 0.0, 0.0, a, b]) * np.sqrt(dt)
+        dxi = float(_kick_speed_pitch(0.0, y0, (FIELD, particle, EFIELD, species, 0.0), dt, dW)[1]) - xi
+        mean, second = mean + wa * wb * dxi, second + wa * wb * dxi**2
+    np.testing.assert_allclose(mean / dt, -nu_D * xi, rtol=2e-3)
+    if xi < 1.0:
+        np.testing.assert_allclose((second - mean**2) / dt, (1 - xi**2) * nu_D, rtol=2e-3)
+    else:
+        assert (second - mean**2) / dt < 1e-3 * nu_D
+
+
+@pytest.mark.parametrize("c,rtol", [(0.01, 3e-4), (0.1, 1.5e-2)])
+def test_collision_kick_legendre_decay_rates(c, rtol):
+    """Integrate the kick from full pitch and compare its l=1 and l=2 rates with the Lorentz operator."""
+    from essos.dynamics import _kick_speed_pitch
+
+    particle, species = _electron_in_electron_bath()
+    vt = np.sqrt(2 * 1000.0 * JOULE_PER_EV / particle.mass)
+    v = 1.5 * vt
+    nu_d = float(nu_D_ab(particle.mass, particle.charge, 0, v, X0, species))
+    dt = c / nu_d
+    nodes, weights = np.polynomial.hermite_e.hermegauss(24)
+    normals = np.stack(np.meshgrid(nodes, nodes, indexing="ij"), axis=-1).reshape(-1, 2)
+    increments = jnp.pad(jnp.asarray(normals), ((0, 0), (3, 0))) * np.sqrt(dt)
+    weights = np.outer(weights, weights)
+    weights = weights.ravel() / weights.sum()
+    y0 = _launch("GuidingCenterCollisions", v, 1.0, particle.mass)
+    args = (FIELD, particle, EFIELD, species, 0.0)
+    xi = np.asarray(jax.vmap(lambda dw: _kick_speed_pitch(0.0, y0, args, dt, dw)[1])(increments))
+    moments = np.array([weights @ xi, weights @ ((3 * xi**2 - 1) / 2)])
+    np.testing.assert_allclose(-np.log(moments) / c, [1., 3.], rtol=rtol)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collision_steps_keep_the_isotropic_maxwellian(model):
+    """4000 electrons drawn from the 1 keV bath Maxwellian, with isotropic pitch, kicked for 8 / nu_s(v_t) at
+    nu_s(v_t) dt = 0.02, so that nu dt exceeds 1 below about 0.2 v_t. Averaged over the last 4 / nu_s,
+    <xi^2> = 1/3 within 0.01 and <m v^2/2> / T = 3/2 within 0.03, and the fraction of markers below 0.25 v_t is
+    that of the Maxwellian within 15%: four standard errors of the time average plus the first-order bias of the
+    step, about nu_s dt. No marker leaves velocity space."""
+    import diffrax
+    from scipy import stats
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    nu = float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    dt, n = 0.02 / nu, 400
+    w = jax.random.normal(jax.random.PRNGKey(5), (4000, 3)) * vt / np.sqrt(2)
+    v0 = jnp.linalg.norm(w, axis=1)
+    y0 = jax.vmap(lambda v, xi: _launch(model, v, xi, m))(v0, w[:, 2] / v0)
+    ts = jnp.linspace(4 / nu, 8 / nu, 9)
+    keys = jax.random.split(jax.random.PRNGKey(3), 4000)
+    ys = jax.jit(lambda k, y: _fixed_step_run(model, y, species, particle, dt, n, k, saveat=diffrax.SaveAt(ts=ts)))(keys, y0)
+    v, xi, mu = _speed_pitch(model, ys, m)
+    assert np.all(np.isfinite(ys)) and np.all(mu >= 0) and np.all(np.abs(xi) <= 1)
+    np.testing.assert_allclose(float(jnp.mean(xi**2)), 1 / 3, atol=0.01)
+    np.testing.assert_allclose(float(jnp.mean(0.5 * m * v**2)) / (1000.0 * JOULE_PER_EV), 1.5, atol=0.03)
+    slow = float(jnp.mean(v < 0.25 * vt))
+    np.testing.assert_allclose(slow, stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
+
+
+@pytest.mark.slow
+def test_collision_steps_have_finite_difference_derivatives():
+    """jax.grad of the mean final v_par^2 after 10 steps, with respect to the bath temperature, agrees with a
+    centred difference on the same Brownian paths to 1e-6, and forward and reverse mode agree to 1e-9."""
+    particle, species0 = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 0.02 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species0))
+    keys = jax.random.split(jax.random.PRNGKey(11), 8)
+    model = "GuidingCenterCollisionsMuFixed"
+    y0 = _launch(model, 1.5 * vt, 0.4, m)
+
+    def mean_vpar2(T):
+        _, species = _electron_in_electron_bath(T=T)
+        ys = _fixed_step_run(model, y0, species, particle, dt, 10, keys)[:, -1]
+        return jnp.mean((ys[:, 3] * SPEED_OF_LIGHT / vt)**2)
+
+    grad = float(jax.grad(mean_vpar2)(1000.0))
+    h = 1e-3
+    centred = float((mean_vpar2(1000.0 + h) - mean_vpar2(1000.0 - h)) / (2 * h))
+    np.testing.assert_allclose(grad, centred, rtol=1e-6)
+
+
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+@pytest.mark.parametrize("v_over_vt,xi", [(1.5, 0.4), (1e-3, 1.0)])
+def test_collision_kick_has_matching_forward_reverse_and_finite_difference_derivatives(model, v_over_vt, xi):
+    """For one kick, <u, J t> = <J^T u, t> to 1e-9 and J t matches a centred difference to 1e-5, at a thermal
+    state and near rest at full pitch. Near rest the rates are sums of terms of order 1/v^2 that cancel, with a
+    rounding of about 1e-10 relative at 1e-3 v_t, which sets the difference step and the tolerance."""
+    from essos.dynamics import _SDE_MODELS
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 0.02 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    y0 = _launch(model, v_over_vt * vt, xi, m)
+    kick = _SDE_MODELS[model][1]
+    dW = jnp.array([0.3, -1.1, 0.7, 0.5, -0.2]) * np.sqrt(dt)
+    f = lambda y: kick(0.0, y, (FIELD, particle, EFIELD, species, 0.0), dt, dW)
+    tangent = jnp.zeros(5).at[3].set(1e-2 * y0[3])
+    tangent = tangent.at[4].set(-1e-2 * y0[4] if "Mu" in model else 0.0)
+    cotangent = jnp.array([1.0, -3.0])
+    forward = jax.jvp(f, (y0,), (tangent,))[1]
+    reverse = jax.vjp(f, y0)[1](cotangent)[0]
+    assert np.all(np.isfinite(forward)) and np.all(np.isfinite(reverse))
+    np.testing.assert_allclose(cotangent @ forward, reverse @ tangent, rtol=1e-9,
+                               atol=1e-12 * float(np.abs(cotangent @ forward) + 1e-300))
+    h = 1e-4
+    centred = (f(y0 + h * tangent) - f(y0 - h * tangent)) / (2 * h)
+    np.testing.assert_allclose(forward, centred, rtol=1e-5, atol=1e-9 * float(np.abs(centred).max()))
+
+
 def _diffusion_metric_curvature(v, xi, species):
     """Gaussian curvature of the metric diag(1/g^2, 1/h^2) on (v, xi) in which the speed and pitch noise columns
     g d/dv and h d/dxi are orthonormal: K = g h d/dv(g h_v/h^2) for this diagonal metric."""
@@ -341,7 +561,7 @@ def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
     need commuting columns for strong order 1 of Milstein without the Levy area). The metric of the speed and
     pitch noise has Gaussian curvature K that does not depend on xi and tends to 3 nu_par/2 for v >> v_t at fixed
     Coulomb logarithm (nu_D ~ v^-3, nu_par ~ v^-5); it changes sign well below thermal speed. K is nonzero here,
-    so the noise of the three fixed-step collision models does not commute in any coordinates or two-column
+    so the noise of the guiding-centre collision equations does not commute in any coordinates or two-column
     factorization. Tolerances: 1e-10 relative for the xi independence, 10% for the fast limit, where the speed
     dependence of ln Lambda changes K by about 1/ln Lambda."""
     species = _species(T)
@@ -351,3 +571,26 @@ def test_collision_noise_does_not_commute_in_any_two_column_factorization(v, T):
     assert abs(K[0]) > 1e-2 * float(nu_par)
     if v > 10 * float(jnp.sqrt(2 * T * JOULE_PER_EV / M)):
         np.testing.assert_allclose(K[0], 1.5 * float(nu_par), rtol=0.1)
+
+
+def test_speed_pitch_model_starts_at_rest_with_finite_values_and_gradients():
+    """A launch at v = 0 in (v, xi): the collisionless rates are 0/0 there, with limit dv/dt = q E_par xi/m and no
+    finite pitch rate, so the code takes that limit and a zero pitch rate. Ten steps from rest stay finite, and
+    jax.grad of the mean final v^2 with respect to the launch speed at v0 = 0 is finite and equals the forward
+    difference from 0 to 1e-4 v_t within 1e-2, the curvature of a one-sided difference."""
+    particle, species = _electron_in_electron_bath()
+    m = particle.mass
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    dt = 0.02 / float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    keys = jax.random.split(jax.random.PRNGKey(13), 64)
+    model = "GuidingCenterCollisions"
+
+    def mean_v2(v0):
+        ys = _fixed_step_run(model, jnp.concatenate([X0, jnp.array([v0, 0.3])]), species, particle, dt, 10, keys)
+        return jnp.mean(ys[:, -1, 3]**2) / vt**2
+
+    assert np.isfinite(float(mean_v2(0.0)))
+    grad = float(jax.grad(mean_v2)(0.0))
+    assert np.isfinite(grad)
+    h = 1e-4 * vt
+    np.testing.assert_allclose(grad * h, float(mean_v2(h) - mean_v2(0.0)), atol=1e-2 * abs(float(mean_v2(h) - mean_v2(0.0))) + 1e-12)

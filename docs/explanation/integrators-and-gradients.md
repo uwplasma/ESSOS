@@ -148,16 +148,21 @@ over the crossing step.
 
 | Model | Solver | Step | Noise dimension |
 |---|---|---|---|
-| `GuidingCenterCollisions` | `StratonovichMilstein` | constant | 5 |
-| `GuidingCenterCollisionsMuFixed` | `StratonovichMilstein` | constant | 5 |
-| `GuidingCenterCollisionsMuIto` | `ItoMilstein` | constant | 5 |
+| `GuidingCenterCollisions` | collision split step | constant | 5 |
+| `GuidingCenterCollisionsMuFixed` | collision split step | constant | 5 |
+| `GuidingCenterCollisionsMuIto` | collision split step | constant | 5 |
 | `GuidingCenterCollisionsMuAdaptative` | `SPaRK` | adaptive, see above | 5 |
 | `FullOrbitCollisions` | `SPaRK` | adaptive, see above | 6 |
 
-The noise of the three constant-step models does not commute, so their
-Milstein solvers have strong order 1/2 and, for coefficients that are smooth
-along the path (away from $|\xi| = 1$), weak order 1. Strong order 1/2 is the
-asymptotic rate; at coarse steps the measured slope can be larger.
+The collision split step of the three constant-step models is a Heun step of
+the collisionless guiding-centre equations followed by a collision kick of the
+speed and of the direction of the velocity (see [](collisions.md)). It keeps
+$\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ and stays finite near rest, and it has weak
+order 1 and strong order 1/2. `GuidingCenterCollisionsMuFixed` and
+`GuidingCenterCollisionsMuIto` take the same step. The kick uses all five
+components of the Brownian path. The position carries no noise of its own.
+The adaptive guiding-centre model integrates the Stratonovich equations, with
+the noise-induced drift in the drift term.
 
 With the speed and pitch noise $X_1 = g\,\partial_v$ and $X_2 = h\,\partial_\xi$, where
 $g = v\sqrt{\nu_\parallel}$ and $h = \sqrt{(1 - \xi^2)\nu_D}$, the Lie bracket is
@@ -170,20 +175,21 @@ $v \gg v_t$ and changes sign well below thermal speed
 (`test_collision_noise_does_not_commute_in_any_two_column_factorization`). The curvature is
 a property of the tensor, so the same holds for the $(v_\parallel, \mu)$ models.
 
-For strong order 1 the Milstein step needs the extra term $[X_1, X_2]\,A_{12}$, with
+For strong order 1 a Milstein step would need the extra term $[X_1, X_2]\,A_{12}$, with
 $A_{12}$ the Levy area of the two Brownian motions over the step (Kloeden and
-Platen 1992, sec. 10.3). Diffrax's Milstein solvers leave it out. The Brownian
+Platen 1992, sec. 10.3). None of the solvers here simulates it: the split step of
+the constant-step models uses only the increments, and Diffrax's solvers leave it
+out. The Brownian
 tree below carries space-time and space-time-time Levy areas, which are
 integrals of each component against time, not $A_{12}$. Schemes that use only the
 Brownian increments are in general limited to strong order 1/2 for such noise
-(Clark and Cameron 1980). `SPaRK` lacks $A_{12}$ as well, so switching solver
-does not help. Ensemble quantities (distributions, loss fractions and
+(Clark and Cameron 1980). This is why the split step and `SPaRK` both have
+strong order 1/2, and switching solver does not help. Ensemble quantities (distributions, loss fractions and
 gradients of means) need only the weak order. Pathwise quantities (one
 marker's orbit for a fixed seed, or the gradient of a single orbit) converge
 as $\Delta t^{1/2}$; check them by halving `timestep`.
 
-The Stratonovich models carry the noise-induced drift in the drift term, the
-Ito model does not (see [](collisions.md)). The solver of these models is set
+The solver of each stochastic model is set
 by the model; `solver=` does not apply to them. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle

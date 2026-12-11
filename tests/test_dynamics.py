@@ -791,13 +791,20 @@ def test_vmec_collisional_guiding_centers_cross_the_magnetic_axis(model):
     species = BackgroundSpecies(number_species=2, mass_array=jnp.array([ELECTRON_MASS / PROTON_MASS, 2.0]),
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e20, 1e20]),
                                 T_array=jnp.array([1e4, 1e4]))
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=_near_axis_particles(),
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=100, species=species)
+    field = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    kwargs = dict(field=field, particles=_near_axis_particles(), maxtime=2e-5, timestep=1e-8, times_to_trace=100)
+    tracing = Tracing(model=model, species=species, **kwargs)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any()
     assert jnp.isfinite(tracing.trajectories).all()
     assert (s.min(axis=1) < 2e-3).all()
-    assert (s[:, -1] > 1.5 * s.min(axis=1)).all()
+    # Collisions slow 3.5 MeV alphas over about 0.1 s, so over 2e-5 s the orbit is the collisionless one: in the
+    # axis-regular coordinates sqrt(s) (cos theta, sin theta) it stays within 1e-3 of GuidingCenter.
+    reference = Tracing(model="GuidingCenter", **kwargs).trajectories
+
+    def chart(y):
+        return jnp.sqrt(y[..., 0]) * jnp.stack([jnp.cos(y[..., 1]), jnp.sin(y[..., 1])])
+    assert jnp.abs(chart(tracing.trajectories) - chart(reference)).max() < 1e-3
 
 
 def test_tracing_initialization(field, particles,electric_field):
@@ -1134,6 +1141,21 @@ def _circular_tokamak(xyz):
     B_R, B_z = -poloidal * z, poloidal * (R - 1.2)
     return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
 
+
+
+def test_speed_pitch_rates_take_their_limit_at_rest():
+    """At v = 0 the (v, xi) rates are 0/0. With E parallel to a uniform B, dv/dt -> q E xi/m as v -> 0, the rate at
+    1e-6 m/s; the code returns that limit at v = 0 (1e-12 relative), a zero pitch rate, and finite derivatives."""
+    from essos.dynamics import _gc_rates_speed_pitch
+    q, m, E0, xi = 1.602176634e-19, PROTON_MASS, 1e3, 0.6
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        args = (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0)
+        rates = lambda v: _gc_rates_speed_pitch(0., jnp.array([1., 0., 0., v, xi]), args)
+        np.testing.assert_allclose(rates(0.)[3], q * E0 * xi / m, rtol=1e-12)
+        np.testing.assert_allclose(rates(0.)[3], rates(1e-6)[3], rtol=1e-12)
+        assert rates(0.)[4] == 0.0
+        assert np.all(np.isfinite(jax.jacfwd(rates)(0.))) and np.all(np.isfinite(jax.jacrev(rates)(0.)))
 
 @pytest.mark.slow
 def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
