@@ -51,7 +51,7 @@ dependencies = [
     "optimistix>=0.0.11",
     "lineax>=0.1.0",  # 0.0.8 raises TracerBoolConversionError in the Kvaerno5 Newton solve under jax 0.10
     "scipy",
-    "solvax>=0.42.0",  # DOPRI8_7 and the summed Runge-Kutta update
+    "solvax>=0.42.0",  # DOPRI8_7, the summed Runge-Kutta update, and dense output and rolled stages for the slot pool
     "jaxkd",
     "netcdf4",
     # SurfaceRZFourier.from_input_file parses VMEC input namelists.
