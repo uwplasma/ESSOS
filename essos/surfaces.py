@@ -324,7 +324,8 @@ class SurfaceRZFourier:
         that range, with asymmetric partners when LASYM is true. Explicit
         ``mpol`` and ``ntor`` are maximum surface mode numbers that replace
         these limits: smaller values truncate the boundary, larger values pad it
-        with zeros or read coefficients VMEC would ignore. ``max_mode`` sets both.
+        with zeros or read coefficients VMEC would ignore. An index without an
+        explicit limit keeps VMEC's limit. ``max_mode`` sets both.
         """
         from f90nml import Parser
         nml = Parser().read(file)['indata']
