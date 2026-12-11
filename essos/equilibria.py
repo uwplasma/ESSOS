@@ -1,6 +1,6 @@
 """DESC and GVEC equilibria as :class:`essos.fields.Vmec` tables, read without either code.
 
-Each reader returns ``sample(s, u, v)``: R, Z, sqrt(g), B^u, B^v and |B| on a tensor grid
+Each reader returns ``sample(s, u, v)``: R, Z, sqrt(g), B^u, B^v and ``|B|`` on a tensor grid
 of VMEC's coordinates (s the normalized toroidal flux, u the poloidal angle with
 sqrt(g) < 0 as in VMEC, v = phi the cylindrical angle). :func:`wout_arrays` Fourier
 analyses the samples on VMEC's full (R, Z) and half (the rest) radial grids, so the
@@ -21,9 +21,9 @@ MU0 = 4e-7 * np.pi
 
 
 def wout_arrays(sample, nfp, mpol, ntor, aminor, ns):
-    """The arguments of :meth:`Vmec.from_arrays` from ``sample`` with modes m < mpol, |n| <= ntor
+    """The arguments of :meth:`Vmec.from_arrays` from ``sample`` with modes m < mpol, ``|n| <= ntor``
     (three times that for the Nyquist tables: 1/sqrt(g) is not band-limited, and at twice the
-    resolution the edge error of grad |B| was 6e-3 against 2e-5)."""
+    resolution the edge error of grad ``|B|`` was 6e-3 against 2e-5)."""
     def modes(mpol, ntor):
         mn = np.array([(m, n) for m in range(mpol) for n in range(-ntor * (m > 0), ntor + 1)], float)
         return mn[:, 0], mn[:, 1] * nfp

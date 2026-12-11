@@ -115,7 +115,7 @@ def _B_on_surface(surface, field, chunk_size):
     if chunk >= len(points) and mesh is None:
         B = vmap(field.B)(points)
     else:
-        B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
+        B = chunk_map(jax.checkpoint(lambda x: field.B(x)), points, chunk_size=min(chunk, len(points)), mesh=mesh)
     return B.reshape(surface.nphi, surface.ntheta, 3)
 
 
@@ -213,6 +213,7 @@ def surfacerzfourier_from_boundary(rbc, zbs, nfp, ntheta=30, nphi=30,
     
 
 class SurfaceRZFourier:
+    """Toroidal surface ``R(theta, phi)``, ``Z(theta, phi)`` from Fourier coefficients ``rc`` and ``zs`` (and ``rs``, ``zc`` when asymmetric), sampled on an ``ntheta`` by ``nphi`` grid, with its normals and areas."""
     def __init__(self, rc, zs, nfp, mpol, ntor, ntheta=30, nphi=30, close=True, range_torus='full torus',
                  scaling_type=2, scaling_factor=0, *, rs=None, zc=None):
         """Initialize a Fourier surface.
@@ -315,12 +316,16 @@ class SurfaceRZFourier:
     @classmethod
     def from_input_file(cls, file, ntheta=30, nphi=30, close=True, range_torus='full torus',
                         *, mpol=None, ntor=None, max_mode=None):
-        """Read a boundary independently of the VMEC solver's MPOL and NTOR.
+        """Read the boundary of a VMEC input namelist.
 
-        By default the surface contains the nonzero boundary modes (including
-        asymmetric partners when LASYM is true). Explicit ``mpol`` and ``ntor``
-        are maximum surface mode numbers: smaller limits truncate the boundary,
-        while larger limits pad it with zeros. ``max_mode`` sets both limits.
+        By default the surface is the boundary VMEC solves for: MPOL is a count,
+        so VMEC keeps ``0 <= m <= MPOL-1`` and ``|n| <= NTOR`` (defaults 6 and 0)
+        and ignores other coefficients. The surface holds the nonzero modes in
+        that range, with asymmetric partners when LASYM is true. Explicit
+        ``mpol`` and ``ntor`` are maximum surface mode numbers that replace
+        these limits: smaller values truncate the boundary, larger values pad it
+        with zeros or read coefficients VMEC would ignore. An index without an
+        explicit limit keeps VMEC's limit. ``max_mode`` sets both.
         """
         from f90nml import Parser
         nml = Parser().read(file)['indata']
@@ -358,7 +363,14 @@ class SurfaceRZFourier:
                         n = abs(n) if m == 0 else n
                         table[m, n] = table.get((m, n), 0.0) + sign * value
             tables[name] = table
-        support = [(m, n) for table in tables.values() for (m, n), value in table.items() if value != 0]
+        vmec_mpol, vmec_ntor = int(nml.get('mpol', 6)) - 1, int(nml.get('ntor', 0))
+        if (mpol is None and vmec_mpol < 0) or (ntor is None and vmec_ntor < 0):
+            raise ValueError('Require MPOL >= 1 and NTOR >= 0')
+        # An explicit limit replaces VMEC's limit on its own index.
+        m_max = vmec_mpol if mpol is None else np.inf
+        n_max = vmec_ntor if ntor is None else np.inf
+        support = [(m, n) for table in tables.values() for (m, n), value in table.items()
+                   if value != 0 and m <= m_max and abs(n) <= n_max]
         if mpol is None:
             mpol = max((m for m, n in support), default=0)
         if ntor is None:

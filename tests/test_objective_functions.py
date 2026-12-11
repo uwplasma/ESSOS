@@ -438,6 +438,58 @@ def test_particle_iota_uses_the_poloidal_angle_gradient(monkeypatch):
     np.testing.assert_allclose(loss, jnp.sum(10. - iota), rtol=1e-9)
 
 
+def _spiral(turns, gain, r0=0.1, scale=1.0, n=41):
+    """Offsets (R, Z) of a guiding centre circling the axis by ``turns`` (negative: clockwise) while its minor radius
+    grows linearly from ``r0`` by ``gain``."""
+    u = jnp.linspace(0.0, 1.0, n)
+    alpha, r = 2 * jnp.pi * turns * u, (r0 + gain * u) * scale
+    return (r * jnp.cos(alpha))[None], (r * jnp.sin(alpha))[None]
+
+
+@pytest.mark.parametrize("turns", [0.25, -0.25, 0.9, -0.9, 1.0, -2.5])
+@pytest.mark.parametrize("gain", [0.0, 1e-3, 2e-2])
+def test_drift_angle_is_the_angle_between_the_drift_and_the_poloidal_arc(monkeypatch, turns, gain):
+    """For r = r0 + g u and alpha = 2 pi T u the mean radial step is g / N and the mean arc r dalpha is
+    2 pi |T| (r0 + g / 2) / N (the midpoint rule is exact for linear r), so the value is
+    (2 / pi) atan(g / (2 pi |T| (r0 + g / 2))) in either direction, across the atan2 cut and in any length unit."""
+    import essos.objective_functions as of
+    expected = 2 / np.pi * np.arctan(gain / (2 * np.pi * abs(turns) * (0.1 + gain / 2)))
+    for scale in (1.0, 1e3):
+        monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *_spiral(turns, gain, scale=scale)))
+        assert float(of.loss_particle_drift_angle(None, None)) == pytest.approx(expected, rel=1e-10, abs=1e-14)
+
+
+def test_drift_angle_is_one_for_a_radial_drift_and_has_the_analytic_gradient(monkeypatch):
+    import essos.objective_functions as of
+    radial = (jnp.linspace(0.1, 0.2, 41)[None] * np.cos(0.3), jnp.linspace(0.1, 0.2, 41)[None] * np.sin(0.3))
+    monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *radial))
+    assert float(of.loss_particle_drift_angle(None, None)) == pytest.approx(1.0, rel=1e-14)
+    # the gain as the traced parameter: d/dg (2 / pi) atan(g / (2 pi T (r0 + g / 2))) for T = -0.6, r0 = 0.1
+    monkeypatch.setattr(of, "_orbit", lambda gain, particles, **kw: (None, None, *_spiral(-0.6, gain)))
+    loss = lambda g: of.loss_particle_drift_angle(g, None)
+    exact = lambda g: 2 / jnp.pi * jnp.arctan(g / (2 * jnp.pi * 0.6 * (0.1 + g / 2)))
+    g = 4e-3
+    expected = float(jax.grad(exact)(g))
+    assert float(jax.grad(loss)(g)) == pytest.approx(expected, rel=1e-9)
+    assert float(jax.jvp(loss, (g,), (1.0,))[1]) == pytest.approx(expected, rel=1e-9)
+    assert float(jax.vjp(loss, g)[1](1.0)[0]) == pytest.approx(expected, rel=1e-9)
+
+
+def test_drift_angle_of_a_stationary_orbit_is_zero_with_a_zero_gradient(monkeypatch):
+    import essos.objective_functions as of
+    monkeypatch.setattr(of, "_orbit", lambda scale, particles, **kw: (None, None, scale * jnp.full((1, 41), 0.1),
+                                                                       scale * jnp.full((1, 41), 0.05)))
+    assert float(of.loss_particle_drift_angle(1.0, None)) == 0.0
+    assert float(jax.grad(of.loss_particle_drift_angle)(1.0, None)) == 0.0
+
+
+def test_alpha_drift_steps_do_not_jump_at_the_atan2_cut(monkeypatch):
+    """A uniform circle through alpha = pi has mean step 2 pi T / (N - 1), with no 2 pi jump."""
+    import essos.objective_functions as of
+    monkeypatch.setattr(of, "_orbit", lambda field, particles, **kw: (None, None, *_spiral(0.9, 0.0)))
+    assert float(of.loss_particle_alpha_drift(None, None)) == pytest.approx((2 * np.pi * 0.9 / 40) ** 2, rel=1e-12)
+
+
 def test_bdotn_constraint_gradient_is_zero_not_nan_when_satisfied(monkeypatch):
     import essos.objective_functions as of
     monkeypatch.setattr(of, "BdotN_over_B", lambda surface, field: field)

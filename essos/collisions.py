@@ -13,6 +13,7 @@ from essos.constants import ELEMENTARY_CHARGE, EPSILON_0
 
 
 class CartesianCoefficients(NamedTuple):
+    """Ito drift, diffusion tensor and noise matrix of the test-particle Landau operator in Cartesian velocity coordinates."""
     ito_drift: jax.Array
     diffusion: jax.Array
     noise: jax.Array

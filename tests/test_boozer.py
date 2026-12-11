@@ -444,13 +444,227 @@ def test_zero_density_kick_and_lcfs_crossing_are_finite():
         jnp.array([[1e19, 0.], [1e19, 0.]]), jnp.array([[1e3, 10.], [1e3, 10.]]),
         radial_grid=jnp.array([0., 1.]))
     velocity, pitch = collision_kick(species, M, Q, V0, .4, jnp.array([1., 0., 0.]),
-                                     1e-7, jnp.array([1., -1.]))
+                                     1e-7, jnp.array([1., -1., 0.5, -0.3, 0.2]))
     assert velocity == V0 and pitch == .4
     field = eqx.tree_at(lambda f: f.psi0, tokamak(), -PSI0)
     out = trace_boozer(field, [.999], [np.pi / 2], [0.], [0.], speed=V0,
                        mass=M, charge=Q, tmax=1e-7, timestep=1e-7, n_save=2, species=species)
     assert out.lost[0] and not out.failed[0]
     assert out.loss_fractions()[-1] == 1
+
+
+@pytest.mark.parametrize("x", [1e-3, 1e-5, 1e-7])
+def test_speed_kick_from_near_rest_matches_isotropic_velocity_diffusion(x):
+    """As v -> 0, nu_D -> nu_par and D = v^2 nu_par / 2 -> D0 = gamma n G'(0) / v_tb with G'(0) = 2 / (3 sqrt(pi))
+    (Helander and Sigmar 2002, ch. 3), so collisions are isotropic diffusion in velocity and the mean of v^2 grows
+    by 6 D0 dt, the 3D Brownian rate, while friction contributes O(x^2). One kick from v = x v_tb reproduces it. The
+    mean over the speed normals is taken with the two-point Gauss-Hermite rule (xi = +-1 in each), exact for v^2,
+    which is quadratic in them."""
+    from essos.background_species import gamma_ab, nu_D_ab, nu_par_ab, nu_s_ab
+
+    species, point = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0])
+    v_tb = float(species.get_v_thermal(0, point))
+    D0 = float(gamma_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 1e-7 * v_tb, point, species)) * 1e20 \
+        * 2 / (3 * np.sqrt(np.pi)) / v_tb
+    dt = 0.005 / float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v_tb, point, species))
+    v = x * v_tb
+    rates = [float(nu(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v, point, species)) for nu in (nu_D_ab, nu_par_ab)]
+    assert rates[0] == pytest.approx(rates[1], rel=2 * x * x)
+    signs = jnp.array([[a, 0.0, b, c, 0.0] for a in (-1.0, 1.0) for b in (-1.0, 1.0) for c in (-1.0, 1.0)])
+    kick = jax.vmap(lambda n: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, 0.3, point, dt, n)[0])
+    v_new = kick(signs)
+    assert float(jnp.mean(v_new**2)) == pytest.approx(v * v + 6 * D0 * dt, rel=1e-5)
+    assert float(jnp.max(v_new)) < 0.2 * v_tb  # sqrt(6 D0 dt) = 0.16 v_tb; the speed step gave 1 / x times this
+
+
+def test_kicks_without_a_thermal_cutoff_relax_slow_electrons_to_the_bath_maxwellian():
+    """Electrons in a 1 keV electron bath, started at 0.01 v_tb and kicked for 10 / nu_s(v_tb) with no thermal stop,
+    reach the bath Maxwellian, <v^2> = 3 T / m = 1.5 v_tb^2 (the Einstein relation of the operator). The tolerance is
+    four standard errors of the mean of 2000 samples, sqrt(1.5 / 2000) v_tb^2 each."""
+    from essos.background_species import nu_s_ab
+
+    species, point, n = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 2000
+    v_tb = float(species.get_v_thermal(0, point))
+    dt = 0.005 / float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v_tb, point, species))
+
+    def step(carry, k):
+        noise = jax.random.normal(jax.random.fold_in(jax.random.key(1), k), (n, 5))
+        return jax.vmap(lambda v, l, x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, l, point, dt, x))(
+            *carry, noise), None
+
+    v = jax.lax.scan(step, (jnp.full(n, 0.01 * v_tb), jnp.linspace(-0.9, 0.9, n)), jnp.arange(2000))[0][0]
+    assert float(jnp.mean(v**2)) / v_tb**2 == pytest.approx(1.5, abs=4 * np.sqrt(1.5 / n))
+
+
+def test_kicks_keep_the_maxwellian_speed_distribution_down_to_the_lowest_speeds():
+    """The bath Maxwellian is stationary: 200000 electrons drawn from it and kicked for 2 / nu_s(v_tb) at
+    nu_s dt = 0.01 keep the Maxwell speed distribution, P(v < x v_tb) = erf(x) - 2 x exp(-x^2) / sqrt(pi), in 31
+    bins of 0.1 v_tb up to 3 v_tb. Pearson's chi^2 stays below its 1e-6 tail point for 30 degrees of freedom (82): the
+    first-order bias of the step adds to its expected 30, and over 20 seeds it ranged from 28 to 61, while the abs(u)
+    reflection gave 111 to 238. The count in [0, 0.1 v_tb), 150 expected, is within three Poisson standard deviations
+    (0.81 to 1.18 of it over those seeds; 1.7 to 2.1 with the reflection)."""
+    from scipy.special import erf
+    from scipy.stats import chi2
+    from essos.background_species import nu_s_ab
+
+    species, point, n = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 200000
+    v_tb = float(species.get_v_thermal(0, point))
+    dt = 0.01 / float(nu_s_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, v_tb, point, species))
+
+    def step(carry, k):
+        noise = jax.random.normal(jax.random.fold_in(jax.random.key(5), k), (n, 5))
+        return jax.vmap(lambda v, l, x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, l, point, dt, x))(
+            *carry, noise), None
+
+    v0 = jnp.linalg.norm(jax.random.normal(jax.random.key(3), (n, 3)), axis=1) * v_tb / np.sqrt(2)
+    v = jax.jit(lambda c: jax.lax.scan(step, c, jnp.arange(200))[0])((v0, jnp.zeros(n)))[0]
+    edges = np.r_[np.arange(0, 3.01, 0.1), np.inf]
+    cdf = erf(np.minimum(edges, 50)) - 2 * np.minimum(edges, 50) / np.sqrt(np.pi) * np.exp(-np.minimum(edges, 50) ** 2)
+    expected = n * np.diff(cdf)
+    observed = np.histogram(np.asarray(v) / v_tb, edges)[0]
+    assert np.sum((observed - expected) ** 2 / expected) < chi2.isf(1e-6, len(expected) - 1)
+    assert abs(observed[0] - expected[0]) < 3 * np.sqrt(expected[0])
+
+
+@pytest.mark.parametrize("shape", [(4,), (3, 5)])
+def test_collision_kick_rejects_noise_that_is_not_five_normals(shape):
+    """One kick needs exactly five normals; a batch or the four-normal layout raises instead of reading row 0."""
+    species = electron_background(T=1e3)
+    with pytest.raises(ValueError, match="5 standard normals"):
+        collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, 1e6, 0.3, jnp.array([0.5, 0.0, 0.0]), 1e-8,
+                       jnp.zeros(shape))
+
+
+def test_speed_kick_near_rest_has_finite_difference_derivatives():
+    """d v_new / d v of one kick from 1e-4 v_tb by jax.grad, jvp and vjp agrees with a central difference."""
+    species, point = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0])
+    v_tb = float(species.get_v_thermal(0, point))
+    dt, noise = 1e-8, jnp.array([0.7, -0.4, 1.1, -0.2, 0.3])
+
+    def speed(v):
+        return collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, 0.3, point, dt, noise)[0]
+
+    v, h = 1e-4 * v_tb, 1e-7 * v_tb
+    grad = float(jax.grad(speed)(v))
+    assert np.isfinite(grad)
+    assert grad == pytest.approx(float((speed(v + h) - speed(v - h)) / (2 * h)), rel=1e-6)
+    # forward and reverse mode round differently in D = v^2 nu_par / 2, a product of v^2 and a rate of order 1 / v^2
+    assert float(jax.jvp(speed, (v,), (1.0,))[1]) == pytest.approx(grad, rel=1e-8)
+    assert float(jax.vjp(speed, v)[1](1.0)[0]) == pytest.approx(grad, rel=1e-8)
+
+
+def _pitch_kicks(s, pitch, n=400000, seed=0):
+    """Pitches after one kick with nu_D dt = s, for an electron at 2e7 m/s in a 1 keV electron bath."""
+    from essos.boozer import _collision_rates
+    species, point, v = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 2e7
+    dt = s / float(_collision_rates(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, point)[0])
+    noise = jax.random.normal(jax.random.key(seed), (n, 5))
+    return jax.vmap(lambda l, x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, l, point, dt, x)[1])(
+        jnp.broadcast_to(pitch, (n,)), noise)
+
+
+@pytest.mark.parametrize("s", [1e-3, 0.1, 1.0, 10.0, 1e3])
+def test_pitch_kick_decays_the_mean_pitch_at_the_lorentz_rate_for_any_step(s):
+    """The Lorentz operator (nu_D/2) d/dlambda (1 - lambda^2) d/dlambda has the Legendre polynomials as eigenfunctions,
+    with eigenvalues -l(l+1) nu_D/2 (Helander and Sigmar 2002, ch. 3), so <lambda(t)> = lambda_0 exp(-nu_D t) exactly.
+    One kick of any nu_D dt reproduces it within four standard errors of 400000 samples."""
+    lam = _pitch_kicks(s, 0.6)
+    assert jnp.all(jnp.abs(lam) <= 1)
+    assert float(jnp.mean(lam)) == pytest.approx(0.6 * np.exp(-s), abs=4 * float(jnp.std(lam)) / np.sqrt(lam.size))
+
+
+def test_pitch_kick_matches_the_ito_moments_for_small_steps():
+    """For nu_D dt = 1e-3 the change has mean -lambda nu_D dt and variance (1 - lambda^2) nu_D dt to O(dt^2)."""
+    lam = _pitch_kicks(1e-3, 0.6) - 0.6
+    assert float(jnp.mean(lam)) == pytest.approx(-0.6e-3, abs=4 * float(jnp.std(lam)) / np.sqrt(lam.size))
+    assert float(jnp.mean(lam**2)) == pytest.approx(0.64e-3, rel=0.01)
+
+
+def test_pitch_kick_with_strong_scattering_gives_a_uniform_pitch():
+    """For nu_D dt >> 1 every Legendre mode above l = 0 has decayed, so lambda is uniform in [-1, 1] whatever its start:
+    Pearson chi^2 of 400000 kicks with nu_D dt = 20 in 40 equal bins stays below its 1e-3 tail point, and so does a
+    uniform start kicked with nu_D dt = 0.3, which must stay uniform."""
+    from scipy.stats import chi2
+    edges = np.linspace(-1, 1, 41)
+    uniform = jax.random.uniform(jax.random.key(1), (400000,), minval=-1.0, maxval=1.0)
+    for lam in (_pitch_kicks(20.0, 0.9), _pitch_kicks(0.3, uniform)):
+        observed = np.histogram(np.asarray(lam), edges)[0]
+        expected = lam.size / 40
+        assert np.sum((observed - expected) ** 2 / expected) < chi2.isf(1e-3, 39)
+
+
+@pytest.mark.parametrize("s", [1e-3, 1.0, 5.0])
+def test_pitch_kick_has_finite_difference_derivatives(s):
+    """d lambda_new / d(lambda, v, dt) by jax.grad, jvp and vjp agree with central differences, through the Newton
+    solve for kappa, at weak, moderate and strong scattering."""
+    from essos.boozer import _collision_rates
+    species, point, v0 = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 2e7
+    dt0 = s / float(_collision_rates(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v0, point)[0])
+    noise = jnp.array([0.3, -0.8, 0.1, 0.5, 0.4])
+
+    def pitch(p):
+        return collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, p[1] * v0, p[0], point, p[2] * dt0, noise)[1]
+
+    p = jnp.array([0.35, 1.0, 1.0])
+    grad = jax.grad(pitch)(p)
+    central = np.array([(pitch(p.at[i].add(1e-6)) - pitch(p.at[i].add(-1e-6))) / 2e-6 for i in range(3)])
+    np.testing.assert_allclose(grad, central, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(jax.jacfwd(pitch)(p), grad, rtol=1e-10, atol=1e-14)
+    np.testing.assert_allclose(jax.vjp(pitch, p)[1](1.0)[0], grad, rtol=1e-10, atol=1e-14)
+
+
+def _kick_and_jacobian(species, v, pitch, dt, noise):
+    def f(p):
+        return jnp.stack(collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, p[0], p[1], jnp.array([0.5, 0.0, 0.0]),
+                                        p[2], p[3:]))
+    p = jnp.concatenate([jnp.array([v, pitch, dt]), noise])
+    return f(p), jax.jacfwd(f)(p), jax.jacrev(f)(p)
+
+
+def test_kick_from_rest_is_the_isotropic_gaussian_step():
+    """At v = 0 the step is a 3D Gaussian of variance 2 D0 dt per direction, D0 = gamma n G'(0)/v_tb with
+    G'(0) = 2/(3 sqrt(pi)): v_new^2 = 2 D0 dt (xi_0^2 + xi_2^2 + xi_3^2), and the new direction is uniform, so
+    lambda_new is uniform in [-1, 1] for any starting pitch (chi^2 of 40000 kicks in 20 bins below its 1e-3 tail
+    point). Value and both Jacobians are finite."""
+    from essos.background_species import gamma_ab
+    from scipy.stats import chi2
+    species, dt = electron_background(T=1e3), 1e-7
+    point = jnp.array([0.5, 0.0, 0.0])
+    D0 = float(gamma_ab(ELECTRON_MASS, -ELEMENTARY_CHARGE, 0, 0.0, point, species)) * 1e20 * 2 / (3 * np.sqrt(np.pi)) \
+        / float(species.get_v_thermal(0, point))
+    noise = jnp.array([0.7, -0.4, 1.1, -0.2, 0.3])
+    value, forward, reverse = _kick_and_jacobian(species, 0.0, 0.3, dt, noise)
+    assert float(value[0]) == pytest.approx(np.sqrt(2 * D0 * dt * (0.49 + 1.21 + 0.04)), rel=1e-12)
+    lam = jax.vmap(lambda x: collision_kick(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, 0.0, 0.9, point, dt, x)[1])(
+        jax.random.normal(jax.random.key(2), (40000, 5)))
+    observed = np.histogram(np.asarray(lam), np.linspace(-1, 1, 21))[0]
+    assert np.sum((observed - 2000) ** 2 / 2000) < chi2.isf(1e-3, 19)
+    assert jnp.isfinite(forward).all() and jnp.isfinite(reverse).all()
+    np.testing.assert_allclose(forward, reverse, rtol=1e-10, atol=1e-12 * float(jnp.abs(forward).max()))
+
+
+def test_kick_without_collisions_keeps_the_state_with_unit_jacobian():
+    """Zero density: no drift, no diffusion and no deflection, so (v, lambda) is unchanged and its Jacobian with respect
+    to (v, lambda) is the identity, with zero sensitivity to dt and the noise."""
+    vacuum = electron_background(n=0.0, T=1e3)
+    value, forward, reverse = _kick_and_jacobian(vacuum, 1e6, 0.3, 1e-7, jnp.array([0.7, -0.4, 1.1, -0.2, 0.3]))
+    np.testing.assert_array_equal(value, jnp.array([1e6, 0.3]))
+    expected = np.zeros((2, 8))
+    expected[0, 0] = expected[1, 1] = 1.0
+    np.testing.assert_array_equal(forward, expected)
+    np.testing.assert_array_equal(reverse, expected)
+
+
+def test_kick_that_lands_at_rest_has_a_finite_jacobian():
+    """u_new = 0 when the parallel Gaussian cancels v + (-nu_s v + D') dt and xi_2 = xi_3 = 0: v_new = 0, and the
+    derivative of v_new = |w| there is taken as zero, as for jnp.abs, instead of an infinite one."""
+    from essos.boozer import _kick_coefficients
+    species, point, v, dt = electron_background(T=1e3), jnp.array([0.5, 0.0, 0.0]), 1e5, 1e-7
+    D, dD, nu_s, _ = _kick_coefficients(species, ELECTRON_MASS, -ELEMENTARY_CHARGE, v, point)
+    xi0 = -(v + (-nu_s * v + dD) * dt) / jnp.sqrt(2 * D * dt)
+    value, forward, reverse = _kick_and_jacobian(species, v, 0.3, dt, jnp.array([xi0, -0.4, 0.0, 0.0, 0.3]))
+    assert float(value[0]) == pytest.approx(0.0, abs=1e-9 * v)
+    assert jnp.isfinite(forward).all() and jnp.isfinite(reverse).all()
 
 
 @pytest.mark.parametrize("density", [0., 1e20, -1., np.nan])
@@ -473,7 +687,7 @@ def kicks(species, v, pitch, t, steps, seed=0):
 
     def step(carry, k):
         v, lam = carry
-        noise = jax.random.normal(jax.random.fold_in(jax.random.PRNGKey(seed), k), (v.size, 2))
+        noise = jax.random.normal(jax.random.fold_in(jax.random.PRNGKey(seed), k), (v.size, 5))
         return jax.vmap(lambda v, l, x: collision_kick(species, M, Q, v, l, point, dt, x))(v, lam, noise), None
 
     return jax.lax.scan(step, (v, pitch), jnp.arange(steps))[0]
@@ -591,7 +805,7 @@ def test_traced_pitch_scattering_decays_the_legendre_moments(method):
 
 def test_long_adaptive_steps_keep_the_collision_operator_accurate():
     """One save interval of 1 / nu_D: free Dopri8 steps in a uniform field would span ~nu_D^-1 and bias the
-    Euler-Maruyama kick; steps are held to nu dt <= MAX_COLLISIONAL_STEP, so <P1> = 0.6 exp(-nu_D t) holds."""
+    collision kick; steps are held to nu dt <= MAX_COLLISIONAL_STEP, so <P1> = 0.6 exp(-nu_D t) holds."""
     species = BackgroundSpecies(1, jnp.array([1e4]), jnp.array([1.0]), jnp.array([1e26]), jnp.array([1.0e4]))
     ln = float(coulomb_logarithm(M, Q, 0, V0, jnp.zeros(3), species))
     nu = 1e26 * Q**2 * ELEMENTARY_CHARGE**2 * ln / (4 * np.pi * EPSILON_0**2 * M**2 * V0**3)

@@ -31,7 +31,7 @@ class M3DC1:
 
     ``use_f`` chooses whether - grad_perp f' is added. It is by default in 3D and complex time slices and in a
     stellarator equilibrium, where fusion-io leaves it out (``use_f=False`` reproduces fusion-io there; with it
-    div B / |B| is 4 times smaller in the W7-X equilibrium tested)."""
+    div B / ``|B|`` is 4 times smaller in the W7-X equilibrium tested)."""
 
     def __init__(self, path, time=-1, use_f=None):
         import h5py

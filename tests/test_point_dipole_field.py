@@ -89,10 +89,12 @@ def test_point_dipole_chunks_match_one_sum_in_value_and_reverse_mode_and_bound_m
     np.testing.assert_allclose(chunked_grad, whole_grad, rtol=1e-11)
     # reverse-mode temporaries follow the chunk, not the number of dipoles
     positions = jnp.asarray(rng.uniform(-1, 1, (4096, 3)) + [3., 0., 0.])
-    temp = lambda chunk: jax.jit(jax.grad(loss), static_argnums=1).lower(  # noqa: E731
-        jnp.ones((4096, 3)), chunk).compile().memory_analysis().temp_size_in_bytes
+    temp = lambda chunk, n=4096: jax.jit(jax.grad(  # noqa: E731
+        lambda m: jnp.sum(PointDipoleField(positions[:n], m, chunk_size=chunk).evaluate(points) ** 2))).lower(
+        jnp.ones((n, 3))).compile().memory_analysis().temp_size_in_bytes
     assert temp(64) < temp(4096) / 4
-    assert temp(2048) < temp(4096) / 3  # two chunks hold one chunk's temporaries, not two
+    # two chunks hold one chunk's temporaries, not two, and no second array of all the moment cotangents
+    assert temp(2048) < temp(2048, n=2048) + jnp.ones((4096, 3)).nbytes / 2
     default = PointDipoleField(positions, jnp.ones((4096, 3)))
     np.testing.assert_allclose(default.B(points[0]), PointDipoleField(positions, jnp.ones((4096, 3)), 4096).B(points[0]),
                                rtol=1e-13)

@@ -20,7 +20,8 @@ class BackgroundSpecies():
 
     ``n_array`` [m^-3] and ``T_array`` [eV] hold one value per species, or,
     with ``radial_grid``, one profile per species sampled on that grid of the
-    first coordinate of the traced points (``s`` for a VMEC field), shape
+    first coordinate of the traced points, which is ``s`` for a guiding centre in a
+    VMEC or MRX field (``Tracing`` rejects a grid elsewhere), shape
     ``(number_species, len(radial_grid))``. Profiles are interpolated
     linearly and held constant beyond the ends of the grid.
 
@@ -200,10 +201,16 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
 
     Electron-electron uses eq. (a) and electron-ion eq. (b), with the density and
     temperature of the background electrons. Ion-ion uses the mixed thermal
-    eq. (c) with the test-particle temperature m_a v^2/3, or, when the test
-    particle is faster than the rms speed of b, the fast-ion (beam) eq. (d).
+    eq. (c), with the test-particle temperature m_a v^2/3 in the relative energy
+    and the bath populations of both species, at their bath temperatures, in the
+    screening (a like pair counts its population once). Above the rms speed of b
+    it uses the fast-ion (beam) eq. (d), less the mismatch of the two forms at
+    that speed times (v_rms/v)^2, so the logarithm is continuous in v and tends
+    to eq. (d).
     Without background electrons a quasineutral electron density at the
-    test-particle temperature is assumed. Densities in cm^-3, temperatures in eV.
+    test-particle temperature is assumed; for an electron test particle that
+    temperature is m_a (v^2 + 3 T_b/m_b)/3, from its mean-square speed relative
+    to the bath ions. Densities in cm^-3, temperatures in eV.
     Neutral species do not enter the Coulomb logarithm.
     """
     e, mp = ELEMENTARY_CHARGE, PROTON_MASS
@@ -211,30 +218,43 @@ def coulomb_logarithm(ma:float, ea: float, species_b: int, v: float, points, spe
     n = jnp.stack([species.get_density(s, points) for s in range(species.number_species)])*1e-6
     T = jnp.stack([species.get_temperature(s, points) for s in range(species.number_species)])
     Z_raw, is_e = jnp.abs(species.charge)/e, species.mass < 0.01*mp
-    Z = jnp.where(Z_raw == 0, 1.0, Z_raw)  # neutral species b: finite and discarded by the callers
+    # A neutral species b takes Z = 1 and, if cold, T_b = 1: its logarithm is finite and discarded by the callers.
+    Z = jnp.where(Z_raw == 0, 1.0, Z_raw)
     Za_raw = jnp.abs(ea)/e
     Za = jnp.where(Za_raw > 0, Za_raw, 1.0)
-    mb, nb, Tb, Zb = species.mass[species_b], n[species_b], T[species_b], Z[species_b]
-    v2 = v**2
-    a_e, b_e, Ta = ma < 0.01*mp, is_e[species_b], ma*v2/(3*e)
+    Tb = jnp.where((T[species_b] > 0) | (Z_raw[species_b] > 0), T[species_b], 1.)
+    mb, nb, Zb = species.mass[species_b], n[species_b], Z[species_b]
+    a_e, b_e, Ta = ma < 0.01*mp, is_e[species_b], ma*v**2/(3*e)
     ne = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, n, 0.)), jnp.sum(jnp.where(is_e | (Z_raw == 0), 0., Z*n)))
-    Te_raw = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, T, 0.))/jnp.maximum(jnp.sum(is_e), 1), Ta)
-    safe_Tb = jnp.where(Tb > 0, Tb, 1.0)
-    Te = jnp.where(Te_raw > 0, Te_raw, safe_Tb)
+    # Without an electron bath an electron test particle takes the temperature of its mean-square speed relative to
+    # the bath ions, m_a (v^2 + 3 T_b/m_b)/3: at rest m_a T_b/m_b, the lower limit of eq. (b), so the log stays finite.
+    Ta_relative = jnp.where(a_e, Ta + ma/mb*Tb, Ta)
+    Te_or_test = jnp.where(jnp.any(is_e), jnp.sum(jnp.where(is_e, T, 0.))/jnp.maximum(jnp.sum(is_e), 1), Ta_relative)
+    # Without an electron bath Te = 0 only at rest for an ion test particle, whose pairs do not use Te there, or for
+    # an electron on a bath at T_b = 0, whose electron-ion logarithm is -inf. Te = 1 keeps the unused branches and
+    # their derivatives finite.
+    Te = jnp.where(Te_or_test > 0, Te_or_test, 1.)
     ee = 23.5 - jnp.log(safe(ne)**0.5*Te**-1.25) - jnp.sqrt(1e-5 + (jnp.log(Te) - 2)**2/16)
     Zi = jnp.where(a_e, Zb, Za)
     ei = jnp.where(Te < 10*Zi**2, 23 - jnp.log(safe(ne)**0.5*Zi*Te**-1.5), 24 - jnp.log(safe(ne)**0.5/Te))
     mua, mub = ma/mp, mb/mp
-    na = jnp.sum(jnp.where(jnp.isclose(species.mass, ma, atol=0) & jnp.isclose(species.charge, ea, atol=0), n, 0.))
-    safe_Ta = jnp.where(Ta > 0, Ta, safe_Tb)
-    screening = safe(nb*Zb**2/safe_Tb + jnp.where((na > 0) & (Ta > 0), na*Za**2/safe_Ta, 0.))
-    ii_thermal = 23 - jnp.log(Za*Zb*(mua + mub)/(mua*safe_Tb + mub*Ta)*screening**0.5)
-    beam_v2_thresh = 3*safe_Tb*e/mb
-    beam_active = v2 > beam_v2_thresh
-    safe_beam_v2 = jnp.where(beam_active, v2, beam_v2_thresh)
-    ii_beam = 43 - jnp.log(Za*Zb*(mua + mub)/(mua*mub*(safe_beam_v2/SPEED_OF_LIGHT**2))*(safe(ne)/Te)**0.5)
-    ii = jnp.where(beam_active, ii_beam, ii_thermal)
-    return jnp.where(a_e & b_e, ee, jnp.where(a_e | b_e, ei, ii))
+    # The bath population of the test species screens at its bath temperature. Ta = m_a v^2/3 enters only the
+    # relative energy: as a screening temperature it would vanish at rest.
+    # A like pair screens once: the population of b is already in the first term.
+    own = (jnp.isclose(species.mass, ma, atol=0) & jnp.isclose(species.charge, ea, atol=0)
+           & (jnp.arange(species.number_species) != species_b))
+    screening = safe(nb*Zb**2/Tb + jnp.sum(jnp.where(own & (n > 0), n*Za**2/jnp.where(own, T, 1.), 0.)))
+    thermal = lambda T_test: 23 - jnp.log(Za*Zb*(mua + mub)/(mua*Tb + mub*T_test)*screening**0.5)
+    beam = lambda u2, T_e: 43 - jnp.log(Za*Zb*(mua + mub)/(mua*mub*u2/SPEED_OF_LIGHT**2)*(safe(ne)/T_e)**0.5)
+    # Eq. (c) below the rms speed of b and eq. (d) above it, less the mismatch of the two forms at that speed, which
+    # decays as (v_rms/v)^2: continuous in v, and eq. (d) itself well above the rms speed.
+    v2_rms, Ta_rms = 3*Tb*e/mb, ma*Tb/mb
+    Te_rms = jnp.where(jnp.any(is_e), Te, jnp.where(Ta_rms > 0, Ta_rms, 1.))
+    fast = v**2 > v2_rms
+    v2 = jnp.where(fast, v**2, v2_rms)
+    mismatch = beam(v2_rms, Te_rms) - thermal(Ta_rms)
+    ii = jnp.where(fast, beam(v2, Te) - mismatch*v2_rms/v2, thermal(Ta))
+    return jnp.where(a_e & b_e, ee, jnp.where(a_e | b_e, jnp.where(Te_or_test > 0, ei, -jnp.inf), ii))
 
 
 def _chandrasekhar_over_x(x: jax.Array) -> jax.Array:

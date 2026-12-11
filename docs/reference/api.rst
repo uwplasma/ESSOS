@@ -68,6 +68,46 @@ MGRID files
 
 .. automodule:: essos.mgrid
 
+Helium ash
+----------
+
+.. automodule:: essos.ash
+
+Collision operators
+-------------------
+
+.. automodule:: essos.collisions
+
+Rotational transform
+--------------------
+
+.. automodule:: essos.rotational_transform
+
+Winding surfaces
+----------------
+
+.. automodule:: essos.current_potential
+
+Equilibria
+----------
+
+.. automodule:: essos.equilibria
+
+M3D-C1 fields
+-------------
+
+.. automodule:: essos.m3dc1
+
+Tasks and MPI ranks
+-------------------
+
+.. automodule:: essos.tasks
+
+Plotting
+--------
+
+.. automodule:: essos.plot
+
 Constants
 ---------
 

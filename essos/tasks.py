@@ -34,6 +34,7 @@ def layout(environ=os.environ):
 
 
 def rank():
+    """Index of this task among the tasks of the launcher (MPI or Slurm), 0 for a single process."""
     return layout()[0]
 
 
