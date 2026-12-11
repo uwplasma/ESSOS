@@ -891,7 +891,8 @@ def _compiled_solver(static, place, pooled):
         return vmap(tracing._trajectory_function())(y0, keys)
     if isinstance(place, NamedSharding):
         every = NamedSharding(place.mesh, PartitionSpec())
-        return jit(solve, in_shardings=(place, place, every), out_shardings=place)
+        inputs = every if pooled else place
+        return jit(solve, in_shardings=(inputs, inputs, every), out_shardings=place)
     return jit(solve)
 
 
@@ -942,7 +943,9 @@ class Tracing():
     The adaptive deterministic models (``GuidingCenterAdaptative``, ``FullOrbitAdaptative`` and the adaptive field
     lines) are traced by a pool of slots (``essos.pool``): every orbit takes its own steps, so a slow orbit does not hold
     the batch, with one pool per device. Under a JAX transformation, with a ``solver`` or for the other models the
-    orbits are batched with Diffrax instead, which differentiates; ``particle_batch_size`` applies to those.
+    orbits use Diffrax. Callers supplying a custom stopping criterion also use Diffrax to preserve its event semantics.
+    Pooling requires a SOLVAX build with dense output and rolled stages. ``particle_batch_size`` bounds the solve size
+    for either backend.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
@@ -962,6 +965,7 @@ class Tracing():
                 raise ValueError("stopping_criteria must contain callable criteria")
             condition = stopping_criteria[0] if len(stopping_criteria) == 1 else stopping_criteria
         self.stopping_criteria = stopping_criteria
+        self._has_custom_condition = condition is not None
         self.devices = tuple(jax.local_devices() if devices is None else devices)
         if not self.devices:
             raise ValueError("devices must contain at least one JAX device")
@@ -1251,7 +1255,8 @@ class Tracing():
     def _trace(self):
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None
         n = len(y0)
-        traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves((y0, keys, self.args, self.exterior_field)))
+        traced = any(isinstance(x, jax.core.Tracer) for x in tree_util.tree_leaves(
+            (y0, keys, self.args, self.exterior_field, self.times, self.maxtime, self.timestep, self.rtol, self.atol)))
         if not traced and tasks.meet(self._digest):
             # The tasks of a launch made this call alike: each traces its slice, and every task gets all results.
             per = -(-n // tasks.layout()[1])
@@ -1268,31 +1273,38 @@ class Tracing():
 
     def _trace_on(self, y0, keys, traced):
         n = len(y0)
-        pooled = (self.model in _POOL_MODELS and self.solver is None and not traced
-                  and (self.exterior_field is None or not self._vmec_default))
-        batch = n if pooled or self.particle_batch_size is None or traced else min(self.particle_batch_size, n)
-        # Sharding pays off for plain traces. A differentiated trace stays on one device: XLA 0.6 aborts compiling
-        # a gradient through a while loop sharded over several CPU devices.
+        pooled = (pool._AVAILABLE and self.model in _POOL_MODELS and self.solver is None and not traced
+                  and not self._has_custom_condition and self.exterior_field is None)
+        limit = None if traced else self.particle_batch_size
+        batch = n if limit is None else min(limit, n)
+        # A differentiated trace stays on one device: XLA 0.6 aborts compiling a gradient through a sharded CPU loop.
         count = 1 if traced else min(len(self.devices), batch)
-        if not pooled:
-            count = -(-batch // -(-batch // count))  # as many devices as the per-device share needs: 37 on 36 -> 19 x 2
-            batch = -(-batch // count) * count  # padded below so every device traces equally many particles
-        if count > 1:  # the pool shards its particles itself, each device running its own pool
-            place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)),
-                                  PartitionSpec() if pooled else PartitionSpec("dev"))
+        count = -(-batch // -(-batch // count))  # only devices needed for the padded batch
+        padded = -(-batch // count) * count
+        if limit is not None and padded > limit:
+            padded = batch // count * count
+        batch = padded
+        if count > 1:
+            place = NamedSharding(Mesh(np.asarray(self.devices[:count], dtype=object), ("dev",)), PartitionSpec("dev"))
         else:
             place = self.devices[0]
         solve = _batch_solver(self, place, pooled)
+        inputs = (NamedSharding(place.mesh, PartitionSpec())
+                  if pooled and isinstance(place, NamedSharding) else place)
 
         def run(y0, keys):
             with jax.default_device(self.devices[0]):
-                return solve(_place_on_devices(y0, place), None if keys is None else _place_on_devices(keys, place))
+                return solve(_place_on_devices(y0, inputs), None if keys is None else _place_on_devices(keys, inputs))
 
-        if batch == n:
+        if batch >= n:
+            if batch > n:
+                index = np.minimum(np.arange(batch), n - 1)
+                y0, keys = y0[index], None if keys is None else keys[index]
             result = run(y0, keys)
-            # Sharded results meet the field's leaves afterwards; leaves committed to one device (a VMEX solve's)
-            # cannot be combined with them, so gather on the first device, as for a single device.
-            return tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result) if count > 1 else result
+            # Gather the sharded outputs once, so postprocessing can combine them with field arrays on the first device.
+            if count > 1:
+                result = tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
+            return result if batch == n else tree_util.tree_map(lambda x: x[:n], result)
         # Every batch has `batch` particles, the last one padded by repeating
         # its final particle, so the solve compiles once. Batches are gathered
         # on the host, so the result combines with arrays on any device.
@@ -1313,15 +1325,10 @@ class Tracing():
         rtol, atol = self._adaptive_tolerances()
         if self._vmec_default:
             return self._pool_vmec(rhs, y0, rtol, atol, mesh)
-        criteria, treedef = tree_util.tree_flatten(self.condition)
-        values = lambda t, y: jnp.stack([_margin(c, t, y, self.args) for c in criteria])
-        if self._axis_regular:
-            y0 = vmap(_to_axis_regular)(y0)
-        ys, t_end, y_end, hit, failed = pool.trace(rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh)
-        if self._axis_regular:
-            ys, y_end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(y_end)
-        events = treedef.unflatten([hit[:, i] for i in range(len(criteria))])
-        return ys, events, t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+        values = lambda t, y: _margin(self.condition, t, y, self.args)[None]
+        ys, t_end, y_end, hit, failed = pool.trace(
+            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime)
+        return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
     def _pool_vmec(self, rhs, y0, rtol, atol, mesh):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
@@ -1329,7 +1336,7 @@ class Tracing():
         chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
         ys, t_end, end, hit, failed = pool.trace(
             rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
-            self.max_steps, mesh)
+            self.max_steps, mesh, tmax=self.maxtime)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
         failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
         crossed = (hit[:, 0] & ~failed) | start

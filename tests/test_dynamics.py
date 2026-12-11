@@ -874,10 +874,6 @@ def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_tracing_max_steps_is_configurable_and_bounded():
     """The Diffrax ceiling used to be 1e10, so a trace that could not finish ran
     until the process was killed rather than returning."""
@@ -1287,11 +1283,10 @@ def test_vmec_lost_energies_come_from_the_last_finite_state():
 
 def test_particle_batches_report_completed_particles_and_match_one_batch(capsys, monkeypatch):
     """Batches of 6 (the last one padded) give the orbits, events and losses of one batch."""
-    import diffrax  # the pool, which has no batches, is the default
-    whole = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9, solver=diffrax.Dopri8())
+    whole = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9)
     capsys.readouterr()
     monkeypatch.delenv("ESSOS_PROGRESS")
-    batched = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9, solver=diffrax.Dopri8(),
+    batched = _edge_tracing("GuidingCenterAdaptative", 0.993, 50, atol=1e-9, rtol=1e-9,
                             particle_batch_size=6)
     progress = capsys.readouterr().err
     assert "Tracing particles" in progress and "16/16" in progress

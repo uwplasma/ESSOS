@@ -13,12 +13,18 @@ change of sign of any of the real criteria ``values`` is found by bisection on t
 ends the orbit there. A step over which a criterion keeps its sign but changes by more than half its smaller end value
 is rejected, so that a shallow excursion through zero is not skipped.
 """
+import inspect
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
 from jax.sharding import PartitionSpec as P
-from solvax.ode import DOPRI8_7, PIController, erk_dense, erk_step, error_norm, step_factor
+from solvax import ode
+from solvax.ode import DOPRI8_7, PIController, erk_step, error_norm, step_factor
+
+# The released SOLVAX floor predates dense output and the rolled stage API.
+_AVAILABLE = hasattr(ode, "erk_dense") and {"stages", "unroll"} <= inspect.signature(erk_step).parameters.keys()
 
 # An I controller steps closer to its tolerance than Diffrax's PIDController(pcoeff=0.4, icoeff=0.3), so it gets 0.3 of
 # it: the largest error of a trace is then Diffrax's (measured 1.6e-8 against 1.5e-8 m at rtol 1e-8) in 17% fewer steps.
@@ -28,7 +34,7 @@ _TOLERANCE = 0.3
 
 def _dense(y, h, ks, s):
     """The state at the fraction ``s`` of a DOPRI8 step of size ``h`` from ``y`` with stages ``ks``."""
-    return erk_dense(DOPRI8_7, y, h, ks, s)
+    return ode.erk_dense(DOPRI8_7, y, h, ks, s)
 
 
 def _rows(mask, a):
@@ -36,9 +42,9 @@ def _rows(mask, a):
     return mask.reshape(mask.shape + (1,) * (a.ndim - 1))
 
 
-def _pool(rhs, y0, times, dt0, rtol, atol, values, max_steps, slots, block):
+def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block):
     N, n = y0.shape
-    T, tmax, eps = len(times), times[-1], jnp.finfo(y0.dtype).eps
+    T, eps = len(times), jnp.finfo(y0.dtype).eps
     B = min(block, -(-N // 16) * 16)  # a multiple of 16, so that the narrow block of a sweep, B/16, divides it
     S = -(-min(slots, N) // B) * B
     start = dict(t=jnp.zeros(N), y=y0, h=jnp.full(N, dt0), k=jax.vmap(lambda y: rhs(0.0, y))(y0), ep=jnp.ones(N),
@@ -50,7 +56,7 @@ def _pool(rhs, y0, times, dt0, rtol, atol, values, max_steps, slots, block):
         return y1, error_norm(err, y, y1, _TOLERANCE * rtol, _TOLERANCE * atol), ks
 
     def settle(s, h, y1, e, ks):
-        """Accept or reject the step of slot ``s``: its new state and a code (0 on, 1 end, 2 crossing, 3 stalled)."""
+        """Accept or reject the step of slot ``s``: its new state and a code (0 on, 1 end, 2 crossing, 3 failed before acceptance, 4 failed after acceptance)."""
         ok = jnp.isfinite(y1).all() & jnp.isfinite(e)
         g0, g1 = s["g"], values(s["t"] + h, y1)
         m = jnp.minimum(jnp.abs(g0), jnp.abs(g1))  # a shallow crossing inside the step, see the docstring
@@ -63,7 +69,7 @@ def _pool(rhs, y0, times, dt0, rtol, atol, values, max_steps, slots, block):
         crossed = accept & jnp.any(g0 * g1 <= 0)
         stalled = ~(h1 > 8 * eps * jnp.abs(s["t"]))  # as dynamics._EventSteps: a step that cannot advance time
         stalled |= s["trials"] + 1 >= max_steps
-        code = jnp.where(crossed, 2, jnp.where(accept & last, 1, jnp.where(stalled, 3, 0)))
+        code = jnp.where(crossed, 2, jnp.where(accept & last, 1, jnp.where(stalled, jnp.where(accept, 4, 3), 0)))
         new = dict(s, t=jnp.where(accept, jnp.where(last, tmax, s["t"] + h), s["t"]), y=jnp.where(accept, y1, s["y"]),
                    h=h1, k=jnp.where(accept, ks[-1], s["k"]), ep=jnp.where(accept, e, s["ep"]),
                    g=jnp.where(accept, g1, g0), trials=s["trials"] + 1)
@@ -140,24 +146,25 @@ def _pool(rhs, y0, times, dt0, rtol, atol, values, max_steps, slots, block):
         crossed = jax.vmap(lambda t, y, g: jnp.any(values(t, y) * g <= 0))(t0 + mid * h, dense(t0 + mid * h), g0)
         return jnp.where(crossed, lo, mid), jnp.where(crossed, mid, hi)
     hi = lax.fori_loop(0, 40, bisect, (jnp.zeros(N), jnp.ones(N)))[1]
-    te = jnp.where(code == 2, t0 + hi * h, jnp.where(code == 1, t1, t0))
-    ye = jnp.where((code == 1)[:, None], y_1, jnp.where((code == 2)[:, None], dense(te), y_0))
+    accepted_end = (code == 1) | (code == 4)
+    te = jnp.where(code == 2, t0 + hi * h, jnp.where(accepted_end, t1, t0))
+    ye = jnp.where(accepted_end[:, None], y_1, jnp.where((code == 2)[:, None], dense(te), y_0))
     saved = jax.vmap(lambda t, y, h, ks: jax.vmap(lambda tn: _dense(y, h, ks, (tn - t) / h))(times))(t0, y_0, h, ks)
     ys = jnp.where(((times > t0[:, None]) & (times <= te[:, None]))[..., None], saved, ys)
     hit = (jax.vmap(values)(te, ye) * g0 <= 0) & (code == 2)[:, None]
-    return ys, te, ye, hit, code == 3
+    return ys, te, ye, hit, code >= 3
 
 
-def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096):
+def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax):
     """Trajectories at ``times``, end times and states, criterion hits and failures of every row of ``y0``.
 
     ``rhs(t, y)`` is the vector field of one orbit, ``values(t, y)`` the real criteria whose sign change ends
-    an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``times[-1]``, at the first
+    an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``tmax``, at the first
     time a criterion changes sign (``hit``), or when its step can no longer advance time or it takes ``max_steps``
     trials (``failed``). Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
     orbits dealt round-robin so that all get the same mix.
     """
-    N, run = len(y0), lambda y, times: _pool(rhs, y, times, dt0, rtol, atol, values, max_steps, slots, block)
+    N, run = len(y0), lambda y, times: _pool(rhs, y, times, tmax, dt0, rtol, atol, values, max_steps, slots, block)
     if mesh is None or mesh.size == 1:
         return run(y0, times)
     deal = np.arange(-(-N // mesh.size) * mesh.size).reshape(-1, mesh.size).T.reshape(-1)  # device d: d, d + size, ...
