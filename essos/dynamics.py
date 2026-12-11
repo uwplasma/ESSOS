@@ -1114,6 +1114,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+    ``GuidingCenterCollisionsMuAdaptative`` never steps below ``timestep``, and at the default ``rtol`` every step
+    sits there, so it behaves as a fixed-step scheme at ``timestep`` and ``rtol`` has no effect; its step adapts
+    once ``rtol`` and ``atol`` approach the error of one stochastic step (about 1e-3 for a 1 keV electron).
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
