@@ -67,3 +67,15 @@ def test_report_names_the_tasks_of_a_launch(monkeypatch):
     monkeypatch.setattr(tasks, "layout", lambda environ=None: (1, 4, 1, 2, "key"))
     line = doctor._tasks_line()
     assert "task 1 of 4, 2 on this node" in line and "essos-tasks-key" in line
+
+
+def test_report_says_a_first_gpu_run_compiles(monkeypatch):
+    # A GPU that cannot run the self-test still gets the compile-time line; a CPU-only machine does not.
+    import jax
+    from types import SimpleNamespace
+    assert "First GPU run" not in doctor.report()[0]
+    gpu = SimpleNamespace(platform="gpu", id=0, device_kind="test GPU", memory_stats=dict)
+    devices = jax.devices
+    monkeypatch.setattr(jax, "devices", lambda backend=None: devices(backend) if backend else [*devices(), gpu])
+    text, ok = doctor.report()
+    assert "First GPU run: each new trace shape compiles once" in text and "FAILED on gpu:0" in text and not ok
