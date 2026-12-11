@@ -2321,17 +2321,27 @@ class Field(eqx.Module, MagneticField):  # array leaves, so the field is not has
     def to_xyz(self, x):
         return x
 
+class Plane(eqx.Module):  # a boundary with array leaves: signed distance to x = c, positive inside
+    c: jax.Array
+    def evaluate_xyz(self, x):
+        return self.c - x[0]
+
 y0 = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0]])
-end = lambda a, devices: Tracing(field=Field(a), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
-                                 times_to_trace=5, devices=devices, progress=False).trajectories[:, -1, 0]
+trace = lambda a, devices: Tracing(field=Field(a), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
+                                   times_to_trace=5, devices=devices, progress=False)
+end = lambda a, devices: trace(a, devices).trajectories[:, -1, 0]
 for devices in (jax.devices()[:1], jax.devices()):  # x = x0 + a (y0 t + 0.05 t^2) at t = 1
     np.testing.assert_allclose(end(0.3, devices), [0.1 + 0.05 * 0.3, 0.2 + 0.15 * 0.3], rtol=1e-8)
+    # the second line crosses x = 0.22 between the saves at t = 0.5 and 0.75, where x - 0.22 is -1.25e-3 and 1.09375e-2
+    fraction, lost, t = trace(0.3, devices).loss_fraction(Plane(jnp.asarray(0.22)))
+    np.testing.assert_allclose(fraction, [0, 0, 0, 0.5, 0.5])
+    np.testing.assert_allclose(t, [-1, 0.75 - 0.25 * 1.09375 / 1.21875], rtol=1e-7)
 np.testing.assert_allclose(jax.grad(lambda a: end(a, jax.devices())[1])(0.3), 0.15, rtol=1e-8)
 print("ok")
 """
 
 
-def test_module_field_with_array_leaves_traces_on_one_and_two_devices():
+def test_module_field_and_boundary_with_array_leaves_trace_on_one_and_two_devices():
     env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
     env.pop("XLA_FLAGS", None)
     out = subprocess.run([sys.executable, "-c", MODULE_FIELD_TRACING], env=env, capture_output=True, text=True,
