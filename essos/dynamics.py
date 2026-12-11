@@ -1484,8 +1484,6 @@ class Tracing():
             return "Diffrax", "custom criterion"
         if self.exterior_field is not None or self.wall is not None:
             return "Diffrax", "VMEC exterior field or wall"
-        if not pool._AVAILABLE:
-            return "Diffrax", "SOLVAX lacks the pool API"
         dtype = jnp.asarray(0.0).dtype
         if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
                 or jnp.asarray(self.timestep).dtype != dtype):

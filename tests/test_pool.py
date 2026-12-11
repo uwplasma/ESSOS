@@ -17,14 +17,12 @@ from essos.fields import BiotSavart
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 
 TIMES = jnp.linspace(0.0, 2.0, 5)
-requires_pool = pytest.mark.skipif(not pool._AVAILABLE, reason="SOLVAX has no dense and rolled RK API")
 
 
 def trace(rhs, y0, values=lambda t, y: jnp.ones(1)):
     return pool.trace(rhs, jnp.asarray(y0), TIMES, 1e-3, 1e-10, 1e-10, values, tmax=2.0)
 
 
-@requires_pool
 def test_gyration_in_a_uniform_field_is_the_closed_form():
     omega = 3.0
     y0 = jnp.array([[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.5, 2.0]])
@@ -37,7 +35,6 @@ def test_gyration_in_a_uniform_field_is_the_closed_form():
     assert np.all(t_end == 2.0) and not hit.any() and not failed.any()
 
 
-@requires_pool
 def test_a_blow_up_fails_alone_and_a_crossing_is_found_in_time():
     # dy/dt = -y with y(0) = 1 or 2, and dy/dt = y^2 with y(0) = 1, which blows up at t = 1; the state is (y, c)
     # with c = 1 for the blow-up. Orbits end at y = 1/2: t = ln 2 and ln 4.
@@ -66,7 +63,6 @@ def _tracing(coils, n=6, **kwargs):
                    times_to_trace=9, boundary=SurfaceClassifier(surface, h=0.05), progress=False, **kwargs)
 
 
-@requires_pool
 def test_coil_orbits_agree_with_the_diffrax_path_in_saves_loss_times_and_failures():
     pooled, diffrax_path = _tracing(_small_coils()), _tracing(_small_coils(), solver=diffrax.Dopri8())
     a, b = np.asarray(pooled.trajectories), np.asarray(diffrax_path.trajectories)
@@ -195,8 +191,6 @@ def test_suggested_gpu_batch_leaves_room_when_a_card_is_shared(monkeypatch):
 @pytest.mark.parametrize("batch_size", [None, 2])
 def test_tracing_progress_uses_stderr_only(monkeypatch, capsys, explicit, batch_size):
     monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
-    if not explicit and not pool._AVAILABLE:
-        pytest.skip("SOLVAX has no dense and rolled RK API")
     options = dict(initial_conditions=jnp.zeros((3, 3)), solver=diffrax.Dopri8() if explicit else None,
                    particle_batch_size=batch_size)
     _field_line(progress=True, **options)
@@ -252,7 +246,6 @@ def test_last_allowed_accepted_step_is_saved_on_failure():
     assert np.isinf(result.trajectories[0, 3:]).all()
 
 
-@requires_pool
 def test_pool_respects_the_explicit_batch_bound(monkeypatch):
     original = pool.trace
     shapes = []
@@ -292,7 +285,6 @@ print("ok")
 """
 
 
-@requires_pool
 def test_one_pool_per_device_gives_the_orbits_of_one_device():
     env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
     env.pop("XLA_FLAGS", None)

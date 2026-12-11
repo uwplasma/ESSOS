@@ -161,7 +161,7 @@ def report():
     import numpy as np
     from essos.surfaces import _points_per_chunk
 
-    from essos import pool, tasks
+    from essos import tasks
     tasks_size = tasks.layout()[1]
     model, physical, logical, usable, limit = _cpu()
     total, available = _memory_gib()
@@ -196,8 +196,6 @@ def report():
         f"  CPU devices:   {len(cpu_devices)} ({reason}; ESSOS_CPU_DEVICES=1 for one)" if cpu_devices else
         f"  CPU devices:   none (JAX_PLATFORMS={os.environ.get('JAX_PLATFORMS', '')})",
         f"  Tracing:       particles split evenly over the {tracing} {backend} device(s); Tracing(devices=...) to choose",
-        ("  Slot pool:     SOLVAX supports the adaptive slot pool" if pool._AVAILABLE else
-         "  Slot pool:     Diffrax selected because SOLVAX lacks the slot-pool API"),
         f"  Tasks:         {_tasks_line()}",
         f"  Surface field: B_on_surface on {f'the {tracing} {backend} devices' if tracing > 1 else 'one device'}; "
         f"{_points_per_chunk(SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3)))), 10**6):,} points per "

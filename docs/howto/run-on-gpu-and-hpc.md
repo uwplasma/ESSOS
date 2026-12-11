@@ -19,10 +19,10 @@ The defaults and when to change them are in the table of
 
 ## Adaptive tracing
 
-With SOLVAX dense output and rolled Runge–Kutta stages, `Tracing` selects a
-slot pool for adaptive deterministic guiding-centre, full-orbit, and field-line
-models. The pool gives each orbit independent steps. The existing solver path
-handles traces when the installed SOLVAX lacks those APIs, JAX is tracing solve
+`Tracing` selects a slot pool, built on SOLVAX dense output and rolled
+Runge–Kutta stages, for adaptive deterministic guiding-centre, full-orbit, and
+field-line models. The pool gives each orbit independent steps. The existing
+solver path handles traces when JAX is tracing solve
 inputs or the boundary, a solver is supplied, the model uses fixed steps or
 collisions, custom stop criteria are supplied, VMEC has an exterior field or
 wall, or states or time inputs use a nondefault dtype. Tracing progress goes to

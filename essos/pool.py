@@ -13,7 +13,6 @@ change of sign of any of the real criteria ``values`` is found by bisection on t
 ends the orbit there. A step over which a criterion keeps its sign but changes by more than half its smaller end value
 is rejected, so that a shallow excursion through zero is not skipped.
 """
-import inspect
 import os
 import subprocess
 
@@ -24,9 +23,6 @@ from jax import lax
 from jax.sharding import PartitionSpec as P
 from solvax import ode
 from solvax.ode import DOPRI8_7, PIController, erk_step, error_norm, step_factor
-
-# The released SOLVAX floor predates dense output and the rolled stage API.
-_AVAILABLE = hasattr(ode, "erk_dense") and {"stages", "unroll"} <= inspect.signature(erk_step).parameters.keys()
 
 # An I controller steps closer to its tolerance than Diffrax's PIDController(pcoeff=0.4, icoeff=0.3), so it gets 0.3 of
 # it: the largest error of a trace is then Diffrax's (measured 1.6e-8 against 1.5e-8 m at rtol 1e-8) in 17% fewer steps.
