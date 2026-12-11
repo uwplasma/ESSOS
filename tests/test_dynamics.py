@@ -113,6 +113,9 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
 
+        def AbsB(self, points):
+            return 5.0
+
     derivative = FieldLineArclength(0.0, jnp.zeros(3), ScaledField())
     assert jnp.allclose(derivative, jnp.array([0.6, 0.8, 0.0]))
 
@@ -124,12 +127,28 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         tracing.trajectories[0, -1], jnp.array([1.2, 1.6, 0.0]))
 
 
+def test_arclength_in_flux_coordinates_follows_the_metric_norm():
+    """In a VMEC field the angle advances by dphi/dl = B^phi / |B| per metre, |B| the metric norm. The 1 m trace
+    of the QA reactor field at (s, theta, phi) = (0.5, 1, 0.3) gives Delta phi = B^phi / |B| to 1e-6 relative; the
+    coordinate norm of B^i gave 0.9165 against 0.0823."""
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    point = jnp.array([0.5, 1.0, 0.3])
+    expected = vmec.B_contravariant(point)[2] / vmec.AbsB(point)
+    line = trace_field_lines(vmec, point[None], length=1e-5, samples=2, tolerance=1e-10, progress=False, label=None)
+    assert float(line.trajectories[0, -1, 2] - point[2]) / 1e-5 == pytest.approx(float(expected), rel=1e-4)
+    gradient = jax.grad(lambda p: FieldLineArclength(0.0, p, vmec)[2])(point)
+    assert bool(jnp.all(jnp.isfinite(gradient)))
+
+
 def test_tracing_is_differentiable_in_its_initial_conditions():
     """Tracing inside jax.grad, as in the coil-optimization losses, must not move
     traced initial conditions to the host."""
     class ScaledField(MockField):
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
+
+        def AbsB(self, points):
+            return 5.0
 
     def end_x(x0):
         tracing = Tracing(field=ScaledField(), model="FieldLineArclength", initial_conditions=x0,

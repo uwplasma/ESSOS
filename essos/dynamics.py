@@ -572,10 +572,10 @@ def FieldLine(t,
 
 @partial(jit, static_argnums=(2))
 def FieldLineArclength(t, initial_condition, field) -> jnp.ndarray:
-    """Trace the same field line with physical arclength as the parameter."""
+    """Trace the same field line with physical arclength as the parameter: ``dx^i/dl = B^i / |B|``, with ``|B|`` the field's own norm (the metric norm in flux coordinates)."""
     del t
     B = field.B_contravariant(initial_condition)
-    return B / jnp.maximum(jnp.linalg.norm(B), jnp.finfo(B.dtype).tiny)
+    return B / jnp.maximum(field.AbsB(initial_condition), jnp.finfo(B.dtype).tiny)
 
 
 @partial(jit, static_argnums=(2))
@@ -2046,7 +2046,7 @@ def trace_field_lines(
         field: ESSOS-compatible magnetic field.
         initial_conditions: One seed per row, in the field's coordinates.
         toroidal_turns: Number of full toroidal turns to follow.
-        length: Physical arclength to follow for a Cartesian field.
+        length: Physical arclength to follow.
         samples: Number of saved points along each line.
         tolerance: Relative and absolute adaptive-integration tolerance. Flux-coordinate
             angles use a fixed one-radian reference scale, independent of winding.
