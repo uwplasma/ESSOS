@@ -115,7 +115,7 @@ def _B_on_surface(surface, field, chunk_size):
     if chunk >= len(points) and mesh is None:
         B = vmap(field.B)(points)
     else:
-        B = chunk_map(jax.checkpoint(field.B), points, chunk_size=min(chunk, len(points)), mesh=mesh)
+        B = chunk_map(jax.checkpoint(lambda x: field.B(x)), points, chunk_size=min(chunk, len(points)), mesh=mesh)
     return B.reshape(surface.nphi, surface.ntheta, 3)
 
 
