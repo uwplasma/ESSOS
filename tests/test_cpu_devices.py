@@ -73,10 +73,10 @@ def test_import_after_jax_started_reports_the_device_count_in_use(env, says):
                       "XLA_FLAGS=--xla_force_host_platform_device_count=N before starting Python."] if says else [])
 
 
-@pytest.mark.parametrize("cpu_devices, says", [(1, True), (3, False), (None, False)])
-def test_started_jax_branches_in_process(monkeypatch, capsys, cpu_devices, says):
+@pytest.mark.parametrize("chosen, cpu_devices, says", [(-1, 1, True), (-1, 3, False), (-1, None, False), (2, 1, False)])
+def test_started_jax_branches_in_process(monkeypatch, capsys, chosen, cpu_devices, says):
     # The subprocess tests above are not measured by coverage; this runs the same lines here against a stand-in JAX
-    # whose backends already started (cpu_devices None: no CPU backend at all).
+    # whose backends already started (cpu_devices None: no CPU backend at all; chosen >= 0: a count was already set).
     import essos
 
     def devices(_platform):
@@ -87,7 +87,7 @@ def test_started_jax_branches_in_process(monkeypatch, capsys, cpu_devices, says)
     def update(_name, _value):
         raise RuntimeError("backends already initialized")
 
-    config = types.SimpleNamespace(jax_num_cpu_devices=-1, update=update)
+    config = types.SimpleNamespace(jax_num_cpu_devices=chosen, update=update)
     monkeypatch.setitem(sys.modules, "jax", types.SimpleNamespace(config=config, devices=devices))
     monkeypatch.setenv("ESSOS_CPU_DEVICES", "3")
     monkeypatch.delenv("XLA_FLAGS", raising=False)
