@@ -38,11 +38,12 @@ def evaluate(field, points, quantity="B", chunk_size=None):
                          f"e.g. 1024; got {chunk_size!r}")
     method, flat = getattr(field, quantity), points.reshape((-1, 3))
     flat = vmap(method)(flat) if chunk_size is None else lax.map(
-        jax.checkpoint(method, prevent_cse=False), flat, batch_size=int(chunk_size))
+        jax.checkpoint(lambda x: method(x), prevent_cse=False), flat, batch_size=int(chunk_size))
     return flat.reshape(points.shape[:-1] + flat.shape[1:])
 
 
 class MagneticField():
+    """Base class of the magnetic fields. A subclass gives ``B(points)``, the Cartesian field in T at a point ``(x, y, z)``, and the rest (``AbsB``, ``dB_by_dX``, ``curl_B``, ``gc_quantities``, ``evaluate``, ...) follows from it."""
     coordinates = "cartesian"
 
     def __init__(self):
@@ -170,6 +171,7 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
 
 
 class BiotSavart(MagneticField):
+    """Biot-Savart field of the filament coils ``coils`` (a :class:`essos.coils.Coils`), with ``B(points)`` and the vector potential ``A(points)`` in Cartesian coordinates. Its ``dofs`` are those of the coils."""
     def __init__(self, coils):
         self.coils = coils
         self._r_axis = None
@@ -332,6 +334,7 @@ def gamma_dashdash_from_gamma(gamma):
     ], axis=-1)
 
 class BiotSavart_from_gamma(MagneticField):
+    """Biot-Savart field of closed filaments given by their points ``gamma`` of shape ``(n_coils, n_points, 3)`` and ``currents``, with the derivatives of the curve taken by FFT when not given."""
     def __init__(self, gamma, gamma_dash=None, gamma_dashdash=None, currents=None):
         self.currents = currents
         self.gamma = gamma
@@ -1184,7 +1187,8 @@ def _point_dipoles(points, positions, moments, chunk=None):
 
     Each chunk is checkpointed, so only one chunk's temporaries are live, also in reverse mode. The last chunk is
     filled with zero-moment copies of the last dipole. The carry starts at zero times one dipole's field, so that
-    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart).
+    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart). Its gradient is
+    stopped: otherwise reverse mode adds the start's moment cotangent, a second array of all moments, to the scan's.
     """
     n = positions.shape[0]
     if n == 0:
@@ -1208,7 +1212,7 @@ def _point_dipoles(points, positions, moments, chunk=None):
     xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(chunks, chunk, 3),
           jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(chunks, chunk, 3))
     step = jax.checkpoint(lambda B, c: (B + dipole_sum(*c), None))
-    B = lax.scan(step, 0.0 * dipole_sum(positions[:1], moments[:1]), xs)[0]
+    B = lax.scan(step, lax.stop_gradient(0.0 * dipole_sum(positions[:1], moments[:1])), xs)[0]
     return (mu_0 / (4 * jnp.pi)) * B
 
 

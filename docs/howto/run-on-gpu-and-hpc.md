@@ -17,10 +17,28 @@ number of devices: births, pitches and collision noise are drawn per particle.
 The defaults and when to change them are in the table of
 {doc}`../getting_started`.
 
+## Adaptive tracing
+
+`Tracing` selects a slot pool, built on SOLVAX dense output and rolled
+Runge–Kutta stages, for adaptive deterministic guiding-centre, full-orbit, and
+field-line models. The pool gives each orbit independent steps. The existing
+solver path handles traces when JAX is tracing solve inputs or the boundary, a
+solver is supplied, the model uses fixed steps or collisions, custom stop
+criteria are supplied, VMEC has an exterior field or wall, or states or time
+inputs use a nondefault dtype. Tracing progress goes to stderr, starting with
+the selected backend. Set `progress=False` or
+`ESSOS_PROGRESS=0` to suppress it.
+
+On a GPU, the slot pool estimates a working batch size from device memory and
+the state, save grid, and coil quadrature sizes. It accounts for other CUDA
+clients when `nvidia-smi` is available. `particle_batch_size` overrides the
+estimate for an eager trace. Batching bounds the solver's working set. The
+complete trajectories still need to fit after the batches are joined.
+
 ## Several nodes under Slurm
 
-Each Slurm task in this example traces its assigned particles on the devices
-it sees.
+Each Slurm task traces its own share of the particles on the devices it sees;
+the tasks do not communicate, so the run scales to any number of nodes:
 
 ```{literalinclude} ../../examples/particle_tracing/trace_particles_many_devices.sbatch
 :language: bash
@@ -31,3 +49,9 @@ The Python side,
 `SLURM_PROCID` and `SLURM_NTASKS` and slices the particles. Keep the compile
 cache (`ESSOS_XLA_CACHE`) on a scratch file system, and set
 `XLA_PYTHON_CLIENT_PREALLOCATE=false` when processes share a GPU.
+
+## When the GPU does not pay
+
+Compilation takes about 4 s on a CPU and 20 s on a GPU for each new trace
+shape, and is cached on disk for reruns. Short traces of few particles are
+dominated by it and run faster on the CPU.

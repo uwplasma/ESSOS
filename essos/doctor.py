@@ -107,9 +107,15 @@ def _cache_line(jax):
     if not directory:
         return "Compile cache: disabled (ESSOS_XLA_CACHE is empty)"
     size = sum(_safe(lambda: os.path.getsize(os.path.join(root, f)), 0) for root, _, files in os.walk(directory) for f in files)
-    parent = directory if os.path.isdir(directory) else os.path.dirname(directory.rstrip("/"))
-    writable = "writable" if os.access(parent, os.W_OK) else "NOT writable"
+    writable = "NOT writable" if "not writable" in _rerun_note(directory) else "writable"
     return f"Compile cache: {_scrub(directory)}, {size / 2**20:.0f} MiB, {writable}"
+
+
+def _rerun_note(directory):
+    if not directory:
+        return "reruns compile again (ESSOS_XLA_CACHE is empty)"
+    parent = directory if os.path.isdir(directory) else os.path.dirname(directory.rstrip("/"))
+    return "reruns read the compile cache" if os.access(parent, os.W_OK) else "reruns compile again (cache not writable)"
 
 
 def _tasks_line():
@@ -200,6 +206,8 @@ def report():
         f"  Surface field: B_on_surface on {f'the {tracing} {backend} devices' if tracing > 1 else 'one device'}; "
         f"{_points_per_chunk(SimpleNamespace(coils=SimpleNamespace(gamma=np.zeros((64, 200, 3)))), 10**6):,} points per "
         "chunk for 64 coils of 200 segments (ESSOS_SURFACE_CHUNK)",
+        *(["  First GPU run: each new trace shape compiles once, about 20 s, so a first run on a cold node can take "
+           "minutes; " + _rerun_note(jax.config.jax_compilation_cache_dir)] if accelerators else []),
         "",
         "Self-test (loop field and gradient against the closed form, three field lines):",
     ]

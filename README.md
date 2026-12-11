@@ -1,5 +1,12 @@
 # ESSOS
 
+<p>
+    <img src="https://img.shields.io/github/license/uwplasma/ESSOS?style=default&color=0080ff" alt="license">
+    <img src="https://github.com/uwplasma/ESSOS/actions/workflows/build_test.yml/badge.svg" alt="Build Status">
+    <img src="https://codecov.io/gh/uwplasma/ESSOS/branch/main/graph/badge.svg" alt="Coverage">
+    <img src="https://readthedocs.org/projects/essos/badge/?version=latest" alt="Documentation">
+</p>
+
 ESSOS optimizes stellarator coils and traces charged particles and field lines
 in their fields, in JAX. It computes Biot-Savart fields from coils, reads VMEC
 equilibria and Boozer spectra, traces guiding centres, full orbits and field
@@ -7,6 +14,15 @@ lines with Monte Carlo collisions, and counts alpha-particle losses. Coil
 objectives and adaptive tracing support `jax.grad`, and the same code runs on a
 laptop CPU, a GPU or several nodes. Documentation:
 [essos.readthedocs.io](https://essos.readthedocs.io).
+
+![Coils for the Landreman-Paul QA boundary, which is coloured by the normal field B.n/|B|](docs/gallery/coils.webp)
+
+Coils for a quasi-axisymmetric (QA) boundary from
+`essos optimize_coils_2_distances.toml`, 33 s on a laptop CPU. The boundary is
+coloured by the remaining normal field, on a scale of ±1% of B: 0.12% on
+average, 0.88% at most.
+The picture is the ParaView files the run writes, read with pyvista
+([ParaView files](#paraview-files)).
 
 ## Install
 
@@ -53,6 +69,17 @@ particles = 64
 time_s = 1e-3
 ```
 
+The run writes `alphas_trace.npz`. With `s = 0.5`, `particles = 192` and
+`time_s = 1e-2` (about 4 min on an idle laptop CPU) it gives the loss fraction in
+time with its binomial standard error, where the lost alphas leave the
+boundary, the birth pitch of lost and confined alphas, sample orbits, the loss
+times and the largest and median energy error. 15 of the 192 alphas are lost.
+All of them are born with `0 < v_par/v < 0.4`: for this sign of `v_par` the
+banana orbits of trapped and barely passing alphas sit outside the birth
+surface, and for the other sign inside it:
+
+![Alpha losses from a command-line run: loss fraction, loss locations, birth pitch, orbits, loss times and energy error](docs/gallery/command_line_trace.webp)
+
 **Coils for that boundary.** An empty `[optimize]` table optimizes coils for the
 wout boundary, with coil sizes and penalty thresholds derived from its major
 radius. From [`examples/input_files`](examples/input_files):
@@ -71,12 +98,15 @@ scale_to_aries_cs = true
 max_evaluations = 50
 ```
 
+The image at the top of this page is this case file, run with
+`[output] vtk = true`.
+
 Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
-loss fractions or coil properties), `<case>_trace.npz` or
+timings, loss fractions or coil properties), `<case>_trace.npz` or
 `<case>_coils.json`, PNG figures, and ParaView files with `[output] vtk = true`.
 With both `[optimize]` and `[trace]`, particles are traced in the optimized
 coils. `scale_to_aries_cs` in `[field]` scales a wout to
-ARIES-CS size first. This option is on by default and off with coils. The other case files cover alpha
+ARIES-CS size first, as `vmex --scale` does; it is on by default and off with coils. The other case files cover alpha
 losses at reactor size, a Poincare section, slowing down on a deuterium-tritium
 plasma, and full orbits; the
 [command-line page](docs/command_line.rst) documents every key.
@@ -112,7 +142,15 @@ extra or another code, which they name.
 Coils are Fourier curves with currents, repeated by the field periods and
 stellarator symmetry. Losses compose with `+`; `L.grad` is the exact gradient
 and `L.value_and_grad` returns both from one pass. Below, coils for a VMEC
-boundary trading the normal field against length and curvature:
+boundary trading the normal field against length and curvature. The movie is
+this script: each frame is an L-BFGS-B iterate, with the boundary coloured by
+B.n/|B| on a scale of ±10% (the top image uses ±1%) and the loss (the sum
+of the three terms) on the right. The loss falls
+from 204 to 17.4 in 341 iterations and leaves at most 4.5% of B normal to the
+boundary; the case file behind the top image, with four coils per half period
+and distance terms, reaches 0.88%.
+
+![Coil optimization movie: coils, the boundary coloured by B.n/|B|, and the loss at each iteration](docs/gallery/coil_optimization.webp)
 
 ```python
 from essos.coils import Coils, CreateEquallySpacedCurves
@@ -156,6 +194,16 @@ Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
 
+By default, adaptive collisionless tracing runs on a SOLVAX DOPRI8(7) slot pool,
+in which each orbit takes independent steps. See
+[solver selection and GPU batch sizing](docs/howto/run-on-gpu-and-hpc.md#adaptive-tracing).
+
+![Poincare sections at the start and the middle of a field period of the QA coils](docs/gallery/poincare.webp)
+
+Field lines of the QA coils, 8 km each from 14 starting points, at two toroidal
+angles. The snippet below is the same calculation with 8 starting points and
+one section.
+
 ```python
 import jax.numpy as jnp
 from essos.coils import Coils
@@ -183,10 +231,32 @@ tracing.plot()
 print(abs(tracing.energy()[:, -1] / particles.energy - 1).max())   # relative energy error
 ```
 
+In a VMEC equilibrium the start points are `(s, theta, phi)`. A passing and a
+trapped 3.52 MeV alpha from `s = 0.3` of the QA equilibrium at reactor size:
+the trapped one makes a banana and its parallel velocity changes sign. Its two
+legs sit at different `s`, so `v_par` peaks at different values on them. The
+middle panel overlays R and Z from all toroidal angles, so it spans the
+rotating cross-section.
+
+![A passing and a trapped alpha: orbit in VMEC coordinates, in R and Z, and parallel velocity in time](docs/gallery/orbits.webp)
+
+Thirty-two 3.52 MeV alphas from `s = 0.5` with random pitch, traced for 0.1 ms;
+the three that leave the boundary turn vermilion.
+
+![Movie of 32 alpha guiding centres in the QA equilibrium](docs/gallery/particle_movie.webp)
+
 Guiding centres in a VMEC field cross the LCFS and continue in a field you
 supply for the outside (coils, an mgrid, or a VMEX `VmecExtender`) until they
 strike a wall or come back
 ([`trace_particles_vmec_to_wall.py`](examples/particle_tracing/trace_particles_vmec_to_wall.py)).
+
+Below, 128 protons of 3 keV from `s = 0.5` to `0.95` in a VMEX free-boundary
+equilibrium of the QA coils, traced for 40 µs: 33 stay inside, 14 cross the
+LCFS and come back, 78 strike a wall 3 cm outside it, mostly below the
+midplane, and 3 are outside the LCFS at the end. The VMEX solve and the trace
+take one to two minutes on a laptop CPU.
+
+![Proton orbits near phi = 0 and the toroidal and poloidal angles of the wall strikes](docs/gallery/wall.webp)
 
 `essos.boozer.trace_boozer` traces guiding centres in Boozer coordinates from a
 `booz_xform` spectrum, with fixed-step or adaptive Dormand-Prince stepping and
@@ -195,32 +265,15 @@ optional collisions
 
 ### Thermal-helium residence
 
-Install `pip install 'essos[ash]'` and enable JAX float64. `essos.ash` solves
-`Gamma=-D*dn/dr+V*n` with supplied transport, geometry, source and boundary data.
-The forward/backward equations are `K n = M S` and `K.T T = M c`;
-`(M c).T n / sum(M S) = (M S).T T / sum(M S)` gives source-weighted occupation.
-Cost `c=1` gives mean core residence; recycling and pumping need separate models.
-
-Face arrays D [m²/s], V [m/s] and W=dV/dr [m²] have n+1 entries; cell volumes
-[m³], source [m⁻³/s] and dimensionless cost have n entries. Use consistent
-physical radial coordinates, positive D and a reflecting axis at r=0.
-Positive finite `boundary_kappa_m_s` imposes `Gamma=kappa*n`, including half-cell
-resistance; +infinity absorbs. Shape errors raise `ValueError`; invalid values
-or failed discrete checks give `valid=False` and NaN outputs.
-`check_helium_residence` raises outside JIT. These checks do not establish mesh
-convergence or kinetic validity; gradients include only supplied dependencies.
-
-Run the [example](examples/particle_tracing/helium_ash_removal.py) as is for the
-manufactured cylinder, or set `COEFFICIENTS` and `WOUT` at its top to a response
-bundle and its wout file ([deck](examples/particle_tracing/helium_ash_removal.toml)).
-Its loader documents the required coefficient/provenance bundle and checks the
-WOUT hash and modeled radius; the provider must qualify volumes and transport.
-
-`trace_response` fits matched gradient/flux probes; `convection_from_marker_drift`
-converts marker drift away from the axis. `restricted_residence` estimates
-`E[min(T,H)]`, using +infinity for survivors and rejecting numerical failures.
-Its uncertainty assumes independent markers with fixed weights; it omits the
-unobserved tail and correlated-marker uncertainty.
+`essos.ash` solves the radial transport of helium ash,
+`Gamma = -D*dn/dr + V*n`, from supplied transport, geometry, source and
+boundary data, and gives the source-weighted mean core residence time from a
+forward and an adjoint solve. Install `pip install 'essos[ash]'` and enable
+JAX float64. The [example](examples/particle_tracing/helium_ash_removal.py)
+runs a manufactured cylinder as is; set `COEFFICIENTS` and `WOUT` at its top
+for your own response bundle ([deck](examples/particle_tracing/helium_ash_removal.toml)).
+Inputs, units, boundary conditions, checks and the fits from traced markers are on the
+[helium residence page](docs/explanation/helium-residence.md).
 
 ### Collisions
 
@@ -233,15 +286,10 @@ deuterium and tritium; the
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
 
-`essos.collisions.maxwellian_cartesian_coefficients` returns Maxwellian
-test-particle Ito drift, diffusion and symmetric noise. Use SI units, eV
-temperatures and positive pair Coulomb logs (values or differentiable functions
-of speed squared). See its docstring for shapes, units and conventions.
-
-For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
-`coeff.noise @ coeff.noise.T == 2*coeff.diffusion`, with a general-noise Ito
-integrator. Add the Lorentz force separately. The prescribed bath excludes
-field-particle response and the guiding-center coordinate transformation.
+`essos.collisions.maxwellian_cartesian_coefficients` gives the Maxwellian
+test-particle Ito drift, diffusion and noise in Cartesian velocity, for your
+own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
+([units and conventions](docs/explanation/collisions.md#maxwellian-coefficients-in-cartesian-velocity)).
 
 ### Equilibria and fields
 
@@ -255,7 +303,8 @@ field-particle response and the guiding-center coordinate transformation.
   vector moments. The [field-line example](examples/fieldline_tracing/trace_fieldlines_point_dipoles.py)
   combines two dipoles with the Landreman-Paul QA coils.
 - **Tabulated fields** (`InterpolatedField`): any Cartesian field on a
-  cylindrical grid with a tricubic spline, under `jit` and `grad`
+  cylindrical grid with a tricubic spline, under `jit` and `grad`; faster than
+  Biot-Savart for long traces on a CPU
   ([`trace_particles_interpolated_dipoles.py`](examples/particle_tracing/trace_particles_interpolated_dipoles.py)).
 - **Winding surfaces** (`essos.current_potential`): the REGCOIL problem,
   minimizing `f_B + lambda f_K` for a single-valued current potential. On the QA
@@ -266,25 +315,65 @@ field-particle response and the guiding-center coordinate transformation.
   all three codes, and
   [`winding_surface_opt.py`](examples/winding_surface_opt.py) optimizes the
   winding surface with a singular-value proxy of the dipole-to-plasma operator.
-- **MRX** (`MRXField`): trace field lines and guiding centers in a vacuum or
-  relaxed spline field. JAX can differentiate evaluations with respect to the
-  spline coefficients. Install [MRX](https://github.com/ToBlick/mrx) with
-  `pip install git+https://github.com/ToBlick/mrx.git`, then run
-  `python examples/fieldline_tracing/trace_fieldlines_mrx.py`. Edit the [paired
-  TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml) to change
-  the mesh or load a checkpoint with its original geometry.
+- **MRX** (`MRXField`): field lines and guiding centres in a vacuum or relaxed
+  [MRX](https://github.com/ToBlick/mrx) spline field, differentiable in the
+  spline coefficients: `python examples/fieldline_tracing/trace_fieldlines_mrx.py`
+  with its [TOML case](examples/fieldline_tracing/trace_fieldlines_mrx.toml)
+  ([install and details](docs/explanation/fields.md#mrx)).
 
-For a resolved polygon on a fixed toroidal section,
+Two point dipoles next to the QA coils, from the field-line example above
+(moments of 3.0 and 1.6 kA m² at R = 1.58 and 1.75 m), break up the
+outer flux surfaces; the scattered points are field lines that no longer stay
+on a surface:
+
+![Poincare sections of the QA coils alone and with two point dipoles](docs/gallery/dipoles.webp)
+
 `essos.fields.section_flux(field, vertices, phi, order=4)` integrates the
-physical measure `B_phi dR dZ` using Cartesian `field.B`, without an extra
-radius factor. Its derivatives include the field and polygon vertices.
-`BiotSavart.A(xyz)` supplies the filament vector potential for independent
-closed-loop Stokes checks. Counterclockwise vertices give positive planar
-flux; the corresponding action for the `+e_phi` normal follows the clockwise
-boundary in `(R,Z)`. These primitives require separate boundary, quadrature,
-branch and transversality checks before use as a turnstile objective.
+toroidal flux through a polygon on a toroidal section, differentiable in the
+field and the vertices
+([conventions and checks](docs/explanation/fields.md#flux-through-a-section)).
 
-ESSOS agrees with SIMPLE, FIRM3D, SIMSOPT, and DESC.
+### VMEC MGRID fields
+
+Run [`examples/simple_examples/mgrid_from_coils.py`](examples/simple_examples/mgrid_from_coils.py)
+to export the included Landreman-Paul QA coils, load the file as a magnetic
+field, and compare its interpolated field with direct Biot-Savart. It prints
+the differences and saves a plot; the maximum difference at its four sample
+points is about 0.2%. Accuracy depends on grid resolution and distance from
+the coils, so compare in your region of interest before using a grid.
+
+The cylindrical grid covers one field period in phi. The field repeats across
+periods, and R and Z queries are clamped to the grid bounds, so set the bounds
+to cover the region you intend to evaluate.
+
+### Alpha-particle confinement
+
+ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
+alpha losses of the QA, ARIES-CS and W7-X equilibria. The
+[validation page](docs/reference/validation.md) has the comparison, and
+[`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
+On 2026-12-08 the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the
+QA equilibrium, traced for 10 ms on 4 CPU cores per code, gave 7.0% lost in
+ESSOS, 7.4% in SIMPLE, 7.4% in FIRM3D and 8.6% in SIMSOPT, each with a standard
+error of 1.6 to 1.8%.
+
+[`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
+surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
+losses with SIMSOPT on the same inputs.
+
+### ParaView files
+
+`essos case.toml` writes ParaView files with `[output] vtk = true`. From Python:
+
+```python
+coils.to_vtk("coils")                                  # coils.vtu
+surface.to_vtk("surface", field=BiotSavart(coils))     # surface.vts, with B_dot_n_over_B
+tracing.to_vtk("orbits")                               # orbits.vtu
+```
+
+The picture at the top is the coils and boundary files of a command-line run,
+read with pyvista ([`make_gallery.py`](docs/gallery/make_gallery.py), panel
+`coils`).
 
 ### Differentiability
 
@@ -345,54 +434,59 @@ Compiled traces are cached on disk. `python -m essos.doctor` prints the
 machine, the installed stack, what ESSOS will use on it and a short self-test;
 paste its output into a bug report.
 
-## Runtime settings
+The [GPU and HPC guide](docs/howto/run-on-gpu-and-hpc.md) covers runs on
+several nodes.
 
-See the [device settings](docs/getting_started.rst#cpu-gpu-and-multi-device-defaults)
-for defaults.
+## Performance and platforms
+
+The defaults are meant to be the fast choice on each device; change them only
+in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defaults)):
 
 | Setting | Change it when |
 |---|---|
 | `ESSOS_CPU_DEVICES=1` | Sharing a node, or a CPU coil loss with separation, distance, linking or force terms (they repeat on every device) |
-| `JAX_PLATFORMS=cpu` | Select the CPU backend |
+| `JAX_PLATFORMS=cpu` | The GPU is busy, or a short trace (compilation dominates) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | Several processes share one GPU |
 | `ESSOS_SURFACE_CHUNK` | A large surface does not fit in memory |
-| `ESSOS_XLA_CACHE=` | Disable the compile cache |
+| `ESSOS_XLA_CACHE=` | The filesystem is slow or small (empty disables the compile cache) |
 | `progress=False` or `ESSOS_PROGRESS=0` | Batch runs |
 
 ### Fields on many points
 
-`field.evaluate(points)` maps a single-point method (`"B"`, `"AbsB"`,
-`"dB_by_dX"`, ...) over a `(..., 3)` array of points. With `chunk_size` the
-points are evaluated that many at a time and recomputed in reverse mode, so
-memory follows the chunk instead of the number of points, also under `grad`:
+`field.evaluate(points, chunk_size=1024)` maps `"B"`, `"AbsB"`, `"dB_by_dX"`
+or another single-point method over a `(..., 3)` array of points, a chunk at a
+time, so memory follows the chunk and not the number of points, also under
+`grad`. For 48 coils of 256 segments the gradient needs about 1 GB with
+`chunk_size=1024`; without chunks, 16,384 points need about 15 GB on an A100
+([example and memory model](docs/explanation/biot-savart.md#fields-on-many-points)).
 
-```python
-import jax, jax.numpy as jnp
-from essos.coils import Coils, CreateEquallySpacedCurves
-from essos.fields import BiotSavart
+## Gallery
 
-coils = Coils(CreateEquallySpacedCurves(n_curves=4, order=3, R=1.0, r=0.4, n_segments=128, nfp=3, stellsym=True),
-              jnp.full(4, 1e5))
-points = jax.random.uniform(jax.random.PRNGKey(0), (100_000, 3), minval=-0.2, maxval=0.2) + jnp.array([1.0, 0.0, 0.0])
-loss = lambda dofs: jnp.sum(BiotSavart(coils.with_dofs(dofs)).evaluate(points, chunk_size=1024) ** 2)
-value, gradient = jax.jit(jax.value_and_grad(loss))(coils.dofs)
+Every image and movie above comes from
+[`docs/gallery/make_gallery.py`](docs/gallery/make_gallery.py), which reruns
+each calculation: under two minutes per panel on a laptop CPU, about four for
+the command-line trace. The wall panel needs VMEX and the coils panel pyvista. The
+script imports the essos of its own tree.
+
+```sh
+python docs/gallery/make_gallery.py                           # every panel
+GALLERY_PANEL=poincare python docs/gallery/make_gallery.py    # one panel
 ```
-
-The default, `chunk_size=None`, evaluates all points at once. Biot-Savart
-temporary arrays grow with the chunk size, number of coils and number of
-quadrature points per coil.
 
 ## Validation
 
-The [validation page](docs/reference/validation.md) lists tests against
-analytic and published references.
+Each row is a test in [`tests`](tests) against a closed form, a published
+number or another code; the [validation page](docs/reference/validation.md)
+lists them all.
 
 | Quantity | Reference | Test |
 |---|---|---|
 | Biot-Savart field of a circular loop, and its derivatives | Elliptic-integral closed form | `test_fields.py` |
+| Squared flux and its coil derivatives | SIMSOPT | `test_surface_integrals.py` |
 | Coil force per unit length | Hoop force of a ring of finite conductor radius | `test_objective_functions.py` |
 | Linking number | Integer Gauss linking number | `test_objective_functions.py` |
 | Guiding-centre drift in a vacuum toroidal field | Analytic drift speed | `test_dynamics.py` |
+| Boozer guiding-centre orbits at finite beta | SIMSOPT 1.10 `gc` and `gc_noK` | `test_boozer.py` |
 | Bounce period of a trapped orbit | Pendulum period | `test_boozer.py` |
 | Alpha slowing down on electrons | Spitzer time (Stix 1972) | `test_boozer.py` |
 | Deflection rate and Coulomb logarithm | Rutherford pitch decay; NRL Formulary | `test_background_species.py` |
