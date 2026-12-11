@@ -38,11 +38,12 @@ def evaluate(field, points, quantity="B", chunk_size=None):
                          f"e.g. 1024; got {chunk_size!r}")
     method, flat = getattr(field, quantity), points.reshape((-1, 3))
     flat = vmap(method)(flat) if chunk_size is None else lax.map(
-        jax.checkpoint(method, prevent_cse=False), flat, batch_size=int(chunk_size))
+        jax.checkpoint(lambda x: method(x), prevent_cse=False), flat, batch_size=int(chunk_size))
     return flat.reshape(points.shape[:-1] + flat.shape[1:])
 
 
 class MagneticField():
+    """Base class of the magnetic fields. A subclass gives ``B(points)``, the Cartesian field in T at a point ``(x, y, z)``, and the rest (``AbsB``, ``dB_by_dX``, ``curl_B``, ``gc_quantities``, ``evaluate``, ...) follows from it."""
     coordinates = "cartesian"
 
     def __init__(self):
@@ -170,6 +171,7 @@ def _biot_savart(points, gamma, gamma_dash, currents, chunk=None):
 
 
 class BiotSavart(MagneticField):
+    """Biot-Savart field of the filament coils ``coils`` (a :class:`essos.coils.Coils`), with ``B(points)`` and the vector potential ``A(points)`` in Cartesian coordinates. Its ``dofs`` are those of the coils."""
     def __init__(self, coils):
         self.coils = coils
         self._r_axis = None
@@ -208,7 +210,8 @@ class BiotSavart(MagneticField):
         """Cartesian filament vector potential [T m] at a point [m].
 
         Uses the same periodic coil quadrature and currents as :meth:`B`,
-        so ``curl(A) = B`` and shape/current derivatives remain traceable.
+        so ``curl(A) = B``. Open-path integrals depend on this gauge. Refine both
+        coil and path quadrature before using a flux derivative.
         """
         distance = jnp.linalg.norm(jnp.asarray(points) - self.coils.gamma, axis=-1)
         tangent_over_distance = self.coils.gamma_dash / distance[..., None]
@@ -260,6 +263,43 @@ class BiotSavart(MagneticField):
 tree_util.register_pytree_node(BiotSavart,
                                BiotSavart._tree_flatten,
                                BiotSavart._tree_unflatten)
+
+
+def section_flux(field, vertices, phi=0.0, *, order=4):
+    """Integrate physical ``B_phi dR dZ`` over a simple section polygon.
+
+    ``field.B(xyz)`` must return Cartesian components in tesla; ``vertices``
+    is an unclosed ``(n, 2)`` array of physical ``(R, Z)`` coordinates in
+    metres. Counterclockwise vertex order gives the positive planar integral;
+    reversing it changes the sign. For a +e_phi section normal, the equivalent
+    vector-potential circulation follows the *clockwise* boundary in R,Z.
+    There is no extra R in this surface integral.
+
+    Signed fan triangles and a tensor Gauss rule on each Duffy-transformed
+    triangle include both field and vertex derivatives. ``order`` is static.
+    The polygon must be simple, and the field must be regular on its entire
+    fan, including any signed triangles outside a concave polygon. Boundary
+    resolution, self-intersections and lobe/branch identity are caller-owned
+    gates; this quadrature does not locate or qualify a turnstile.
+    """
+    vertices = jnp.asarray(vertices)
+    if vertices.ndim != 2 or vertices.shape[1] != 2 or vertices.shape[0] < 3:
+        raise ValueError("vertices must have shape (n, 2), with n >= 3")
+    if not isinstance(order, int) or order < 1:
+        raise ValueError("order must be a positive integer")
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    nodes, weights = jnp.asarray((nodes + 1) / 2), jnp.asarray(weights / 2)
+    center = jnp.mean(vertices, axis=0)
+    first, second = vertices - center, jnp.roll(vertices, -1, axis=0) - center
+    cross = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
+    points = center + nodes[None, :, None, None] * (
+        first[:, None, None, :] + nodes[None, None, :, None] * (second - first)[:, None, None, :]
+    )
+    R, Z = points[..., 0], points[..., 1]
+    xyz = jnp.stack((R * jnp.cos(phi), R * jnp.sin(phi), Z), axis=-1)
+    magnetic = vmap(field.B)(xyz.reshape((-1, 3))).reshape(xyz.shape)
+    toroidal = -magnetic[..., 0] * jnp.sin(phi) + magnetic[..., 1] * jnp.cos(phi)
+    return jnp.einsum("e,euv,u,u,v->", cross, toroidal, nodes, weights, weights)
     
 @jit
 def d_dtheta_fft(f_theta):
@@ -294,6 +334,7 @@ def gamma_dashdash_from_gamma(gamma):
     ], axis=-1)
 
 class BiotSavart_from_gamma(MagneticField):
+    """Biot-Savart field of closed filaments given by their points ``gamma`` of shape ``(n_coils, n_points, 3)`` and ``currents``, with the derivatives of the curve taken by FFT when not given."""
     def __init__(self, gamma, gamma_dash=None, gamma_dashdash=None, currents=None):
         self.currents = currents
         self.gamma = gamma
@@ -305,6 +346,13 @@ class BiotSavart_from_gamma(MagneticField):
         self._coils_curvature = None
         self._r_axis = None
         self._z_axis = None
+
+    def _tree_flatten(self):
+        return (self.gamma, self._gamma_dash, self._gamma_dashdash, self.currents), None
+
+    @classmethod
+    def _tree_unflatten(cls, aux_data, children):
+        return cls(*children)
 
     @property
     def gamma_dash(self):
@@ -905,6 +953,11 @@ class NearAxisField(MagneticField):
         return jacfwd(self.to_xyz)(points) @ self.B_contravariant(points)
 
 
+tree_util.register_pytree_node(BiotSavart_from_gamma,
+                               BiotSavart_from_gamma._tree_flatten,
+                               BiotSavart_from_gamma._tree_unflatten)
+
+
 class near_axis:
     def __init__(self, *args, **kwargs):
         raise ImportError(
@@ -1129,6 +1182,40 @@ def _coordinates(field):
     return getattr(field, "coordinates", "cartesian")
 
 
+def _point_dipoles(points, positions, moments, chunk=None):
+    """Field of point dipoles at one point, summed in equal chunks of at most ``chunk`` dipoles.
+
+    Each chunk is checkpointed, so only one chunk's temporaries are live, also in reverse mode. The last chunk is
+    filled with zero-moment copies of the last dipole. The carry starts at zero times one dipole's field, so that
+    inside a user's shard_map it varies over the same mesh axes as the chunk sums (see _biot_savart). Its gradient is
+    stopped: otherwise reverse mode adds the start's moment cotangent, a second array of all moments, to the scan's.
+    """
+    n = positions.shape[0]
+    if n == 0:
+        return jnp.zeros(3, jnp.result_type(points, positions, moments))
+    x = jnp.asarray(points)
+
+    def dipole_sum(p, m):
+        displacement = x - p
+        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
+        projection = jnp.sum(m * displacement, axis=1, keepdims=True)
+        return jnp.sum((3 * projection * displacement - distance_squared * m) / distance_squared**2.5, axis=0)
+
+    if chunk is None:  # on CPU smaller chunks are also faster; on GPU they only save memory
+        cpu = jax.default_backend() == "cpu"
+        chunk = n if n <= (2048 if cpu else 8192) else 1024 if cpu else 2048
+    if chunk >= n:
+        return (mu_0 / (4 * jnp.pi)) * dipole_sum(positions, moments)
+    chunks = -(-n // chunk)
+    chunk = -(-n // chunks)
+    pad = chunks * chunk - n
+    xs = (jnp.concatenate([positions, jnp.repeat(positions[-1:], pad, axis=0)]).reshape(chunks, chunk, 3),
+          jnp.concatenate([moments, jnp.zeros((pad, 3), moments.dtype)]).reshape(chunks, chunk, 3))
+    step = jax.checkpoint(lambda B, c: (B + dipole_sum(*c), None))
+    B = lax.scan(step, lax.stop_gradient(0.0 * dipole_sum(positions[:1], moments[:1])), xs)[0]
+    return (mu_0 / (4 * jnp.pi)) * B
+
+
 @tree_util.register_pytree_node_class
 class PointDipoleField(MagneticField):
     """Magnetic field of point dipoles in Cartesian coordinates.
@@ -1138,12 +1225,23 @@ class PointDipoleField(MagneticField):
     At displacement ``r`` from a dipole of moment ``m``, its contribution is
     ``mu_0/(4*pi) * (3*(m . r)*r/|r|**5 - m/|r|**3)``. The field is singular
     at the dipole positions.
+
+    With ``chunk_size``, dipoles are summed in equal chunks of at most that
+    many, each chunk recomputed in reverse mode, so the temporaries per point
+    stay bounded by the chunk for large permanent-magnet arrays, also under
+    ``grad``. By default up to 2048 dipoles on CPU, or 8192 on accelerators,
+    are summed at once and larger arrays in chunks of 1024 or 2048, chosen
+    from ``jax.default_backend()`` rather than the device the field is on.
     """
 
-    def __init__(self, positions, moments):
+    def __init__(self, positions, moments, chunk_size=None):
         self.positions = 1.0 * jnp.asarray(positions)
         if self.positions.ndim != 2 or self.positions.shape[1] != 3:
             raise ValueError("Dipole positions must have shape (n, 3)")
+        if chunk_size is not None and (isinstance(chunk_size, bool) or not isinstance(chunk_size, (int, np.integer))
+                                       or chunk_size <= 0):
+            raise ValueError(f"chunk_size must be None or a positive integer; got {chunk_size!r}")
+        self.chunk_size = None if chunk_size is None else int(chunk_size)
         self.dofs = moments
 
     @property
@@ -1159,11 +1257,7 @@ class PointDipoleField(MagneticField):
 
     @jit
     def B(self, points):
-        displacement = jnp.asarray(points) - self.positions
-        distance_squared = jnp.sum(displacement**2, axis=1, keepdims=True)
-        projection = jnp.sum(self.moments * displacement, axis=1, keepdims=True)
-        terms = (3 * projection * displacement - distance_squared * self.moments) / distance_squared**2.5
-        return (mu_0 / (4 * jnp.pi)) * jnp.sum(terms, axis=0)
+        return _point_dipoles(points, self.positions, self.moments, self.chunk_size)
 
     @jit
     def sqrtg(self, points):
@@ -1178,12 +1272,13 @@ class PointDipoleField(MagneticField):
         return _cartesian_gc_quantities(self, points)
 
     def tree_flatten(self):
-        return (self.positions, self.moments), None
+        return (self.positions, self.moments), self.chunk_size
 
     @classmethod
     def tree_unflatten(cls, aux, children):
         field = cls.__new__(cls)
         field.positions, field.moments = children
+        field.chunk_size = aux
         return field
 
 
