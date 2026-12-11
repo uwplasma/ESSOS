@@ -61,7 +61,10 @@ populations of $b$ and of the test species, each at its bath temperature, so the
 logarithm stays finite and positive down to rest. As in the pair formula, no
 other species screens, and a like pair counts its population once. The other ordering conditions of the
 Formulary are not tested. Without an electron bath the electron density follows
-from quasineutrality and the electron temperature is the test temperature. The
+from quasineutrality and the electron temperature is the test temperature;
+for an electron test particle it is $m_a(v^2 + 3T_b/m_b)/3$, from its mean-square
+speed relative to the bath ions $b$, which is $m_aT_b/m_b$ at rest, the lower limit
+of eq. (b), so the logarithm stays finite and positive down to rest. The
 logarithm depends on the speed, and its derivative enters the derivatives of the
 rates, taken in each branch. The ion-ion logarithm is discontinuous at the
 switch speed (about 0.5% for 1 keV protons and electrons at $10^{20}$ m$^{-3}$),
