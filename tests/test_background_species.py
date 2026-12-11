@@ -175,11 +175,11 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
         23.5 - np.log(1.5e14**0.5*1e4**-1.25) - np.sqrt(1e-5 + (np.log(1e4) - 2)**2/16), rel=1e-12)
     assert ln(ELECTRON_MASS, -1, 1, ve) == pytest.approx(24 - np.log(1.5e14**0.5/1e4), rel=1e-12)
     assert ln(md, 1, 0, 1e5) == pytest.approx(24 - np.log(1.5e14**0.5/1e4), rel=1e-12)
-    # (c) thermal deuteron (T_a = m v^2/3 = 500 eV, n_a = 5e13) on protons
+    # (c) deuteron with T_a = m v^2/3 = 500 eV on protons; the deuteron bath (5e13 at 2000 eV) and the protons screen
     vd = np.sqrt(3*500*ELEMENTARY_CHARGE/md)
     mu = md/PROTON_MASS
     assert ln(md, 1, 1, vd) == pytest.approx(
-        23 - np.log((mu + 1)/(mu*1e3 + 500)*np.sqrt(5e13/500 + 1e14/1e3)), rel=1e-9)
+        23 - np.log((mu + 1)/(mu*1e3 + 500)*np.sqrt(5e13/2e3 + 1e14/1e3)), rel=1e-9)
     # (d) 3.5 MeV alpha beam on deuterons, screened by electrons
     va = np.sqrt(2*3.5e6*ELEMENTARY_CHARGE/ALPHA_PARTICLE_MASS)
     mua = ALPHA_PARTICLE_MASS/PROTON_MASS
@@ -190,3 +190,37 @@ def test_coulomb_logarithm_follows_the_nrl_formulary_per_pair():
                              jnp.array([1e20, 1e20]), jnp.array([5., 5.]))
     assert float(coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, 1e4, jnp.zeros(3), cold)) == pytest.approx(
         23 - np.log(1e7*5**-1.5), rel=1e-12)
+
+
+@pytest.mark.parametrize("density", [1e19, 1e20, 1e21])
+def test_like_ion_coulomb_logarithm_is_finite_and_positive_down_to_rest(density):
+    """Proton test particle in a proton and electron bath at 1 keV. In NRL eq. (c) the test speed enters the relative
+    energy through T_a = m v^2/3; the screening is by the bath protons and protons at their bath temperature. At rest
+    T_a = 0 and the logarithm is 23 - ln[2/T_b sqrt(2 n_b/T_b)], the v -> 0 limit of eq. (c), and it is approached
+    continuously; D = v^2 nu_par / 2 tends to the positive constant gamma n G'(0)/v_tb with G'(0) = 2/(3 sqrt(pi))."""
+    from essos.background_species import gamma_ab, nu_par_ab
+    species = BackgroundSpecies(2, jnp.array([1.0, ELECTRON_MASS / PROTON_MASS]), jnp.array([1.0, -1.0]),
+                                jnp.array([density, density]), jnp.array([1e3, 1e3]))
+    point, n_cc = jnp.zeros(3), density * 1e-6
+    v_tb = float(species.get_v_thermal(0, point))
+    rest = 23 - np.log(2 / 1e3 * np.sqrt(2 * n_cc / 1e3))
+    ln = lambda v: float(coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, point, species))
+    assert ln(0.0) == pytest.approx(rest, rel=1e-12) and rest > 0
+    slope = jax.grad(lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, point, species))
+    assert float(slope(0.0)) == 0.0 and np.isfinite(float(slope(1e-6 * v_tb)))  # even in v
+    for x in (1e-12, 1e-8, 1e-4):
+        assert ln(x * v_tb) == pytest.approx(rest, rel=max(x * x, 1e-14))
+    D0 = float(gamma_ab(PROTON_MASS, ELEMENTARY_CHARGE, 0, 0.0, point, species)) * density * 2 / (3 * np.sqrt(np.pi)) / v_tb
+    for x in (1e-8, 1e-6, 1e-4):
+        v = x * v_tb
+        D = 0.5 * v * v * float(nu_par_ab(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, point, species))
+        assert D == pytest.approx(D0, rel=max(x * x, 1e-14)) and D > 0
+
+
+def test_like_ion_logarithm_without_electrons_has_finite_derivatives_at_rest():
+    """Protons in a proton bath with no electrons: Te stands for the test temperature, which is 0 at rest, yet the
+    ion-ion logarithm does not use it there; value and forward and reverse derivatives are finite at v = 0."""
+    species = BackgroundSpecies(1, jnp.array([1.0]), jnp.array([1.0]), jnp.array([1e20]), jnp.array([1e3]))
+    f = lambda v: coulomb_logarithm(PROTON_MASS, ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species)
+    assert float(f(0.0)) == pytest.approx(23 - np.log(2 / 1e3 * np.sqrt(2e14 / 1e3)), rel=1e-12)
+    assert float(jax.grad(f)(0.0)) == 0.0 and float(jax.jvp(f, (0.0,), (1.0,))[1]) == 0.0
