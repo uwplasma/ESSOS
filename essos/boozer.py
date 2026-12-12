@@ -388,6 +388,11 @@ def _collision_rates(species, mass, charge, v, point):
     return total(nu_D_ab), total(nu_s_ab), total(nu_par_ab), total(d_nu_par_ab)
 
 
+def _collisional_step_limit(species, mass, charge, v, point):
+    """Longest step h with nu h <= MAX_COLLISIONAL_STEP, nu the largest of nu_D, nu_s and nu_par at speed ``v``."""
+    return MAX_COLLISIONAL_STEP / jnp.max(jnp.abs(jnp.array(_collision_rates(species, mass, charge, v, point)[:3])))
+
+
 def _kick_coefficients(species, mass, charge, v, point):
     """``D = v^2 nu_par/2``, ``dD/dv``, ``nu_s`` and ``v^2 nu_D``, summed over the species and finite at ``v = 0``.
 
@@ -641,9 +646,8 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 h_try = jnp.minimum(h, t_end - t)
                 if species is not None:  # a step that crosses ticks of the collision clock ends on the last one
                     s0, _, th0, *_ = _chart(y)
-                    nu = jnp.max(jnp.abs(jnp.array(_collision_rates(species, mass, charge, jnp.sqrt(2 * carry[8]),
-                                                                    jnp.array([s0, th0, y[2]])))[:3]))
-                    h_try = jnp.minimum(h_try, jnp.maximum(MAX_COLLISIONAL_STEP / nu, dt))
+                    limit = _collisional_step_limit(species, mass, charge, jnp.sqrt(2 * carry[8]), jnp.array([s0, th0, y[2]]))
+                    h_try = jnp.minimum(h_try, jnp.maximum(limit, dt))
                     tick = jnp.floor((t + h_try) / dt * (1 + 1e-12))
                     h_try = jnp.where(tick > jnp.floor(t / dt * (1 + 1e-12)), tick * dt - t, h_try)
                 scale = tolerance * jnp.array([1.0, 1.0, 1.0, jnp.sqrt(2 * carry[8])])
