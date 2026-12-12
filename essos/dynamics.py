@@ -1114,6 +1114,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+    ``GuidingCenterCollisionsMuAdaptative`` never steps below ``timestep``, and at the default ``rtol`` every step
+    sits there, so it behaves as a fixed-step scheme at ``timestep`` and ``rtol`` has no effect; its step adapts
+    once ``rtol`` and ``atol`` approach the error of one stochastic step (about 1e-3 for a 1 keV electron).
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
@@ -1952,7 +1955,6 @@ class Tracing():
             plt.show()
             
             
-    @partial(jit, static_argnums=(0, 1, 2))
     def loss_fraction(self, boundary=None, r_max=1.0):
         """Cumulative loss fraction, number lost and loss time of each particle.
 
@@ -1972,6 +1974,13 @@ class Tracing():
         raise when max_steps is reached. Collision models also return the energy and
         position at the loss.
         """
+        # Array leaves of the boundary, e.g. of an eqx.Module, are traced; the rest keys the cache.
+        arrays, static = eqx.partition(boundary, eqx.is_array)
+        return self._loss_fraction(arrays, static, r_max, boundary is not None and boundary is getattr(self, "_stop_boundary", None))
+
+    @partial(jit, static_argnums=(0, 2, 3, 4))
+    def _loss_fraction(self, arrays, static, r_max, stop_boundary):
+        boundary = eqx.combine(arrays, static)
         def distance(states):  # positive inside; non-finite states are marked by ``ok``
             ok = jnp.isfinite(states).all(-1)
             xyz = jnp.where(ok[..., None], states[..., :3], 0.)
@@ -1997,7 +2006,7 @@ class Tracing():
             j = jnp.searchsorted(times, self._end_times) - 1  # the last save before the end of the solve
             before = jnp.where((j >= 0) & ok[rows, j], d[rows, j], 0.)
             hit = ok_end & (d_end <= 1e-8 * jnp.abs(d[:, 0]))
-            if boundary is not None and boundary is getattr(self, "_stop_boundary", None):
+            if stop_boundary:
                 hit |= ok_end & self.stopped  # the stop event is this crossing, whose root find may end short of the surface
             t_end = jnp.where(hit, crossing(times[j], before, self._end_times, d_end), jnp.inf)
             states = jnp.where((t_end < t_loss)[:, None], self._end_states, states)
