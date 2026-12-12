@@ -1,6 +1,6 @@
 """ESSOS command line: ``essos case.toml`` (or ``python -m essos case.toml``).
 
-A case file has a [field] table and an [optimize] and/or a [trace] table; [[species]] tables add a collisional
+A case file has a [field] table and one or more of [optimize], [qfm] and [trace]; [[species]] tables add a collisional
 background and [output] names the files. Every key has a default unless it is marked required: quantities ESSOS
 defines (alpha mass, charge and energy, tolerances, step limits) are read from the library, coil sizes and penalty
 thresholds are derived from the equilibrium. Relative input paths are read from the folder of the case file,
@@ -43,7 +43,9 @@ class Library(NamedTuple):
         import essos.constants
         import essos.dynamics
         import essos.objective_functions
-        owner = getattr(essos.dynamics, self.owner, None) or getattr(essos.objective_functions, self.owner)
+        import essos.surfaces
+        owner = (getattr(essos.dynamics, self.owner, None) or getattr(essos.objective_functions, self.owner, None)
+                 or getattr(essos.surfaces, self.owner))
         value = inspect.signature(owner).parameters[self.name].default
         return value / getattr(essos.constants, self.unit) if self.unit else value
 
@@ -173,6 +175,16 @@ SCHEMA = {
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),
     },
+    "qfm": {
+        "s": Key("positive", 1.0, "", "flux surface of the wout where the search starts, 0 < s <= 1; it also sets "
+                 "the Fourier resolution"),
+        "volume_m3": Key("positive", Derived("that of the start surface"), "m^3", "volume enclosed by the QFM surface"),
+        "ntheta": Key("count", 32, "", "poloidal grid points of the quadratic flux"),
+        "nphi": Key("count", Derived("16 nfp"), "", "toroidal grid points over the torus"),
+        "max_iterations": Key("count", Library("qfm_surface", "maxiter"), "", "Levenberg-Marquardt steps"),
+        "tolerance": Key("positive", Library("qfm_surface", "tol"), "",
+                         "quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops"),
+    },
     "species": {
         "name": Key("text", "", "", "label"),
         "charge_e": Key("nonzero", REQUIRED, "e", "charge"),
@@ -265,8 +277,8 @@ def check(parameters, folder="."):
     field, trace = parameters.get("field", {}), parameters.get("trace")
     if not field:
         raise ValueError("needs a [field] table with wout and/or coils")
-    if "optimize" not in parameters and trace is None:
-        raise ValueError("needs an [optimize] or a [trace] table")
+    if "optimize" not in parameters and "qfm" not in parameters and trace is None:
+        raise ValueError("needs an [optimize], a [qfm] or a [trace] table")
     for key, path in field.items():
         if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
             raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
@@ -278,6 +290,12 @@ def check(parameters, folder="."):
         raise ValueError("[field] scale_to_aries_cs = true needs wout and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
+    if "qfm" in parameters:
+        if "wout" not in field or ("coils" not in field and "optimize" not in parameters):
+            raise ValueError("[qfm] needs [field] wout, for the start surface, and coils from [field] coils or "
+                             "[optimize]: it finds a flux surface of the coil field")
+        if not parameters["qfm"].get("s", 1.0) <= 1:
+            raise ValueError("[qfm] s: expected a number in (0, 1]")
     if species and trace is None:
         raise ValueError("[[species]] needs a [trace] table")
     if trace is None:
@@ -459,6 +477,75 @@ def optimize(o, vmec, out):
         ax.legend()
         out.figure("optimization", fig)
     return coils
+
+
+def _rz(surface, phi):
+    """R and Z of a Fourier surface at toroidal angle ``phi``, closed, on 129 poloidal points."""
+    import numpy as np
+    theta = np.linspace(0, 2 * np.pi, 129)[:, None]
+    angle = np.asarray(surface.xm) * theta - np.asarray(surface.xn) * phi
+    return np.cos(angle) @ np.asarray(surface.rc), np.sin(angle) @ np.asarray(surface.zs)
+
+
+def qfm(o, vmec, coils, out):
+    """Quadratic-flux-minimizing surface of the coil field (:func:`essos.surfaces.qfm_surface`), started on flux
+    surface ``s`` of the wout, with its files, figures and lines."""
+    import json
+
+    import numpy as np
+
+    from essos.fields import BiotSavart
+    from essos.surfaces import BdotN_over_B, SquaredFlux, SurfaceRZFourier, qfm_surface
+    from essos.tasks import Heartbeat
+    field = BiotSavart(coils)
+    start = SurfaceRZFourier.from_vmec(vmec, s=o["s"], ntheta=o["ntheta"], nphi=o.get("nphi", 16 * vmec.nfp),
+                                       close=False)
+    volume = o.get("volume_m3", float(start.volume))
+    initial = float(SquaredFlux(start, field, "local") / start.area)
+    print(f"Starting the QFM search on s = {o['s']:.6g} of the wout: {len(start.dofs)} coefficients, "
+          f"{start.ntheta} x {start.nphi} grid points, target volume "
+          f"{volume:.6g} m^3, quadratic flux {initial:.4g}. The first step compiles.")
+    history = [initial]
+
+    def progress(step, flux, error):
+        history.append(flux)
+        print(f"qfm: step {step}, quadratic flux {flux:.4g}, volume error {error:.2g}")
+
+    with Heartbeat("qfm"):
+        surface, result = qfm_surface(field, start, volume, maxiter=o["max_iterations"], tol=o["tolerance"],
+                                      callback=progress)
+    bn = np.abs(np.asarray(BdotN_over_B(surface, field)))
+    summary = {"s": o["s"], "volume_m3": volume, "quadratic_flux_initial": initial,
+               "quadratic_flux_final": result.quadratic_flux, "volume_error": result.volume_error,
+               "steps": result.iterations, "message": result.message, "success": result.success,
+               "mean_abs_B_dot_n_over_B": float(bn.mean()), "max_abs_B_dot_n_over_B": float(bn.max())}
+    out.summary["qfm"] = summary
+    print(f"QFM search stopped ({result.message}) after {result.iterations} steps: quadratic flux {initial:.4g} -> "
+          f"{result.quadratic_flux:.4g}, |B.n|/|B| mean {bn.mean():.3g} and max {bn.max():.3g}, volume error "
+          f"{result.volume_error:.2g}")
+    with open(out.path("qfm_surface.json"), "w") as f:
+        json.dump({"nfp": surface.nfp, "mpol": surface.mpol, "ntor": surface.ntor,
+                   "xm": np.asarray(surface.xm).tolist(), "xn": np.asarray(surface.xn).tolist(),
+                   "rc": np.asarray(surface.rc).tolist(), "zs": np.asarray(surface.zs).tolist(),
+                   "volume_m3": volume}, f, indent=1)
+    surface.to_vmec(out.path("qfm_input.vmec"))
+    if out.settings["vtk"]:
+        surface.to_vtk(out.path("qfm_surface.vts")[:-4], field=field)
+    if out.settings["figures"]:
+        import matplotlib.pyplot as plt
+        fig, axes = plt.subplots(1, 3, figsize=(9, 3.4), sharey=True)
+        for ax, phi in zip(axes, np.pi / vmec.nfp * np.array([0, 0.5, 1])):
+            ax.plot(*_rz(start, phi), color="0.55", ls="--", label=f"wout, s = {o['s']:.3g}")
+            ax.plot(*_rz(surface, phi), color="tab:blue", label="QFM surface")
+            ax.set(aspect="equal", xlabel="R (m)", title=f"phi = {phi:.3g}")
+        axes[0].set_ylabel("Z (m)")
+        axes[0].legend()
+        out.figure("qfm_sections", fig)
+        fig, ax = plt.subplots(figsize=(5, 3.4))
+        ax.semilogy(history, marker="o")
+        ax.set(xlabel="step", ylabel="quadratic flux", title="QFM search")
+        out.figure("qfm_convergence", fig)
+    return surface
 
 
 def _polylines(path, xyz, point_data, cell_data):
@@ -769,7 +856,7 @@ def _unused(trace):
 def echo(parameters, device, output):
     """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
-    for table in ("field", "optimize", "trace"):
+    for table in ("field", "optimize", "qfm", "trace"):
         if table in parameters:
             values = settings(table, parameters[table])
             if table == "trace":
@@ -820,6 +907,10 @@ def run(parameters, folder=".", name="essos"):
                 t = time.perf_counter()
                 coils = optimize(settings("optimize", parameters["optimize"]), vmec, out)
                 out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
+            if "qfm" in parameters:
+                t = time.perf_counter()
+                qfm(settings("qfm", parameters["qfm"]), vmec, coils, out)
+                out.summary["wall_time_s"]["qfm"] = time.perf_counter() - t
             if "trace" in parameters:
                 t = time.perf_counter()
                 failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
