@@ -110,5 +110,5 @@ def test_qfm_reports_each_step_and_how_it_stopped():
     assert result.message == "no further decrease" and result.success
     circle = SurfaceRZFourier(jnp.array([R0, 0, 0, MINOR, 0, 0, 0, 0.0]), jnp.array([0, 0, 0, MINOR, 0, 0, 0, 0.0]),
                               nfp=NFP, mpol=2, ntor=1, ntheta=16, nphi=16, close=False)
-    _, result = qfm_surface(CircleField(), circle, tol=0.0)  # already on the flux surface: no step lowers it
+    _, result = qfm_surface(CircleField(), circle, tol=0.0, ftol=0.0, maxiter=200)  # at round-off, no step lowers it
     assert result.message == "no step lowers the objective" and not result.success
