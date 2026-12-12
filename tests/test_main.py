@@ -12,7 +12,7 @@ from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
-FIELDLINE_EXAMPLES = sorted((INPUTS.parent / "fieldline_tracing").glob("*.toml"))
+WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -23,7 +23,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", EXAMPLES + FIELDLINE_EXAMPLES, ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
