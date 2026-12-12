@@ -1,0 +1,93 @@
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from essos.constants import ELEMENTARY_CHARGE
+from essos.neutral_beam import beam_births, neutral_beam_source
+
+
+class Slab:
+    def boundary_distance(self, xyz):
+        x, y, _ = xyz
+        return jnp.minimum(jnp.minimum(x - 1.0, 3.0 - x), 1.0 - jnp.abs(y))
+
+    def flux_coordinates(self, xyz):
+        return jnp.array([(xyz[0] - 1.0) / 2.0, 0.0, 0.0]), jnp.abs(xyz[2])
+
+    def B(self, points):
+        return jnp.array([1.0, 0.0, 0.0])
+
+
+def test_weighted_slab_power_balance():
+    energy = 20_000
+    rows, path, budget = neutral_beam_source(
+        Slab(), [[0, 0, 0], [0, 2, 0]], [2, 0, 0], 4, 4, energy, 80,
+        [0, 1], [0.2, 0.2], [0.3, 0.3], ray_weights=[3, 1],
+    )
+    transmitted = 20 + 60 * np.exp(-1)
+    removed = 80 - transmitted
+    assert budget == pytest.approx(dict(
+        injected_W=80, transmitted_W=transmitted, ion_birth_W=0.4 * removed,
+        other_removed_W=0.6 * removed,
+    ))
+    np.testing.assert_allclose(path["distance_m"], [0.5, 1.5, 2.5, 3.5])
+    np.testing.assert_allclose(path["s"][0], [np.nan, 0.25, 0.75, np.nan])
+    assert np.isnan(path["s"][1]).all()
+    np.testing.assert_allclose(path["neutral_W"][0], 60 * np.exp(-np.array([0, 0.25, 0.75, 1])))
+    np.testing.assert_allclose(path["neutral_W"][1], 20)
+    np.testing.assert_allclose(rows[:, :3], [[1.5, 0, 0], [2.5, 0, 0]])
+    np.testing.assert_allclose(rows[:, 3:6], [[1, 0, 0], [1, 0, 0]])
+    np.testing.assert_allclose(
+        rows[:, 6] * energy * ELEMENTARY_CHARGE,
+        60 * np.exp(-np.array([0, 0.5])) * (-np.expm1(-0.5)) * 0.4,
+    )
+    q, pitch, rates, indices = beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6])
+    np.testing.assert_allclose(q[:, 0], [0.25, 0.75])
+    np.testing.assert_allclose(pitch, 1)
+    np.testing.assert_allclose(rates, rows[:, 6])
+    np.testing.assert_array_equal(indices, [0, 1])
+
+
+@pytest.mark.parametrize("ion, other, power", [(0, 0, 10), (0, 1e6, 10), (1, 0, 0)])
+def test_empty_births_close_the_budget(ion, other, power):
+    rows, path, budget = neutral_beam_source(
+        Slab(), [0, 0, 0], [1, 0, 0], 4, 4, 10_000, power,
+        [0, 1], [ion, ion], [other, other],
+    )
+    assert rows.shape == (0, 7)
+    assert budget["transmitted_W"] == (0 if other else power)
+    assert budget["other_removed_W"] == (power if other else 0)
+    assert budget["ion_birth_W"] == 0
+    assert np.isfinite(path["neutral_W"]).all()
+
+
+def test_optically_thin_cells_use_interpolated_rates():
+    rows, _, budget = neutral_beam_source(
+        Slab(), [0, 0, 0], [1, 0, 0], 4, 4, 12_000, 1,
+        [0, 0.5, 1], [0, 2e-20, 8e-20],
+    )
+    power = rows[:, 6] * 12_000 * ELEMENTARY_CHARGE
+    np.testing.assert_allclose(power, [1e-20, 5e-20], atol=0, rtol=1e-14)
+    assert budget["ion_birth_W"] == pytest.approx(6e-20, rel=1e-14, abs=0)
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"steps": 1.5}, "steps"),
+        ({"power_W": -1}, "power_W"),
+        ({"energy_eV": 0}, "energy_eV"),
+        ({"direction": [0, 0, 0]}, "direction"),
+        ({"ray_weights": [0]}, "ray_weights"),
+        ({"s": [0.1, 1]}, "increase from 0 to 1"),
+        ({"ion_birth_m_inv": [0, -1]}, "coefficient"),
+        ({"origins_m": [0, 0, 1]}, "cannot resolve 2 interior"),
+    ],
+)
+def test_invalid_beam_source(changes, message):
+    arguments = dict(
+        field=Slab(), origins_m=[0, 0, 0], direction=[1, 0, 0], length_m=4,
+        steps=4, energy_eV=20_000, power_W=80, s=[0, 1], ion_birth_m_inv=[0.2, 0.2],
+    )
+    with pytest.raises(ValueError, match=message):
+        neutral_beam_source(**(arguments | changes))
