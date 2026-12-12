@@ -322,10 +322,14 @@ def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
     np.testing.assert_array_equal(hit1, hit)
     np.testing.assert_array_equal(failed1, failed)
     assert hit[:, 0].all() and len(np.unique(np.asarray(te))) == n  # every orbit ends on its event, each at its own time
-    np.testing.assert_allclose(te1, te, rtol=1e-12, atol=0)
-    np.testing.assert_allclose(ye1, ye, rtol=1e-10, atol=1e-12)
+    # Both widths find the event within the solve's own error of the exact time 0.5 / r + 1 (about 4e-9 at
+    # rtol 1e-10); the widths differ by lane rounding, from 1e-12 on x86 to 2e-9 on Apple silicon.
+    exact = 0.5 / np.hypot(np.asarray(y0)[:, 0], np.asarray(y0)[:, 1]) + 1
+    np.testing.assert_allclose(te, exact, rtol=1e-8)
+    np.testing.assert_allclose(te1, te, rtol=1e-8, atol=0)
+    np.testing.assert_allclose(ye1, ye, rtol=1e-8, atol=1e-8)  # states of order 1, moved by the event time
     np.testing.assert_array_equal(np.isfinite(ys1), np.isfinite(ys))  # the same saves, and none after an event
-    np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-8, atol=1e-8)
 
 
 def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
