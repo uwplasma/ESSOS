@@ -7,7 +7,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.scipy.interpolate import RegularGridInterpolator
-from jax import tree_util, jit, vmap
+from jax import lax, tree_util, jit, vmap
 from jax.sharding import Mesh
 from solvax.autodiff import chunk_map
 from essos.plot import fix_matplotlib_3d
@@ -1114,7 +1114,10 @@ def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-20, ftol=1e-6
         surface.dofs = place(x)
         return surface.volume / target - 1.0
 
-    residual_and_jacobian = jax.jit(lambda x: (residual(x), jax.jacfwd(residual)(x)))
+    # One column of the Jacobian per coefficient, a few at a time: all at once a coil field holds one copy of its
+    # point-to-segment arrays per coefficient.
+    jacobian = lambda x: lax.map(lambda v: jax.jvp(residual, (x,), (v,))[1], jnp.eye(x.size), batch_size=8).T
+    residual_and_jacobian = jax.jit(lambda x: (residual(x), jacobian(x)))
     volume_error = jax.jit(volume_error)
     x, damping, iterations, message = x0, 1e-3, 0, "maximum iterations"
     r, J = (np.asarray(v) for v in residual_and_jacobian(x))

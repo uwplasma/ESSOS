@@ -269,6 +269,19 @@ saved_times             100, or 100 per turn for field lines        equally spac
 max_steps               1000000                                     steps after which an orbit has failed
 ======================  ====================================  ====  ==============================================================================================================================================================================
 
+``[qfm]``
+
+==============  =========================  ====  =================================================================================================
+key             default                    unit  meaning
+==============  =========================  ====  =================================================================================================
+s               1                                flux surface of the wout where the search starts, 0 < s <= 1; it also sets the Fourier resolution
+volume_m3       that of the start surface  m^3   volume enclosed by the QFM surface
+ntheta          32                               poloidal grid points of the quadratic flux
+nphi            16 nfp                           toroidal grid points over the torus
+max_iterations  50                               Levenberg-Marquardt steps
+tolerance       1e-20                            quadratic flux, half the area mean of (B.n/|B|)^2, at which the search stops
+==============  =========================  ====  =================================================================================================
+
 ``[[species]]``
 
 ==============  ========  ====  =====================================================
