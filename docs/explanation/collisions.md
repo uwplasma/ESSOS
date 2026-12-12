@@ -396,7 +396,7 @@ field-particle response and the guiding-center coordinate transformation.
 The rates above are non-relativistic in the test particle and in the bath. To bound the
 error for electrons, `tests/relativistic_rates.py` integrates the relativistic
 (Beliaev-Budker) test-particle diffusion tensor and the friction it implies over a
-Maxwell-Juttner electron bath (Braams and Karney 1987, 1989; Pike and Rose 2014), with the
+Maxwell-Juttner electron bath (Braams and Karney 1987, 1989), with the
 same Coulomb logarithm on both sides. The relativistic $\nu_\parallel = 2D_{zz}/p^2$ and
 $\nu_D = 2D_{xx}/p^2$ use $p = \gamma m v$, so $\nu_D$ is the pitch-angle diffusion rate;
 $\nu_s = D_{zz}v/(Tp)$ is the Einstein friction term, which is what the ESSOS $\nu_s$
@@ -418,8 +418,11 @@ of the stated temperature.
 
 The gap is of order $T_e/mc^2$ and $E/mc^2$: below $10^{-3}$ for $T_e = E = 100$ eV and
 ten times larger for each tenfold rise in $T_e$ at fixed $E/T_e$. On cold ions, $\nu_D$ is
-smaller than the ESSOS value by exactly $1/\gamma^2$, 0.996, 0.962 and 0.926 at 1, 10 and 20 keV.
-The non-relativistic rates are therefore adequate to better than 1% for electrons of 1 keV on baths up to 20 keV, and to about 3 to 4% at 10 keV; at 20 keV the error reaches 7 to 8%. The Coulomb logarithm is not part of this comparison.
+smaller than the ESSOS value by exactly $1/\gamma^2$: 0.996, 0.962 and 0.926 at 1, 10 and 20
+keV.
+The non-relativistic rates are therefore adequate to better than 1% for electrons of 1 keV on
+baths up to 20 keV, and to about 3 to 4% at 10 keV; at 20 keV the error reaches 7 to 8%. The
+Coulomb logarithm is not part of this comparison.
 
 ## Checks
 
@@ -436,6 +439,5 @@ The non-relativistic rates are therefore adequate to better than 1% for electron
 - B. J. Braams and C. F. F. Karney, Phys. Rev. Lett. 59, 1817 (1987); Phys. Fluids B 1, 1355 (1989).
 - P. Helander and D. J. Sigmar, Collisional Transport in Magnetized Plasmas (Cambridge University Press, 2002).
 - E. Hirvijoki, A. J. Brizard, A. Snicker and T. Kurki-Suonio, Phys. Plasmas 20, 092505 (2013).
-- O. J. Pike and S. J. Rose, Phys. Rev. E 89, 053107 (2014).
 - A. S. Richardson, NRL Plasma Formulary (Naval Research Laboratory, 2019).
 - T. H. Stix, Plasma Phys. 14, 367 (1972).

@@ -7,7 +7,7 @@ factor that the ratios cancel.
 
 Formulation. The Beliaev-Budker (relativistic Landau) collision operator in the
 form of Braams and Karney, Phys. Rev. Lett. 59, 1817 (1987) and Phys. Fluids B 1,
-1355 (1989) (see also Pike and Rose, Phys. Rev. E 89, 053107 (2014)) is
+1355 (1989) is
     C = div_p int d^3p' U(p, p') . (f_b(p') grad f - f grad' f_b(p')),
     U = gr^2/(g g') (gr^2 - 1)^(-3/2) [(gr^2 - 1) I - p p - p' p' + gr (p p' + p' p)],
 with gr = g g' - p.p' the Lorentz factor of the relative motion. For a test
