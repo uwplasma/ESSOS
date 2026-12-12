@@ -40,3 +40,22 @@ def test_trace_is_cut_at_the_first_non_finite_point():
     trajectory[100] = np.nan
     winding, _, _ = section_crossings(trajectory)
     np.testing.assert_array_equal(winding, [1, 2, 3])
+
+
+
+@pytest.mark.parametrize("iota", [-0.33, 0.2])
+def test_shaped_surface_error_falls_with_sampling(iota):
+    """Shifted ellipse about the axis (1.6, 0) at 40.7 and 81.4 samples per turn: linear interpolation of the
+    crossings is second order, so doubling the samples cuts the error to the exact crossings by about 4."""
+    def estimate(samples):
+        phi = np.linspace(0.2, 24 * np.pi + 0.2, samples)
+        t = iota * phi + 0.4
+        radius = 1.65 + 0.2 * np.cos(t)
+        trajectory = np.column_stack((radius * np.cos(phi), radius * np.sin(phi), 0.3 * np.sin(t)))
+        return rotational_transform(*section_crossings(trajectory), 1.6, 0.0)
+
+    t = iota * 2 * np.pi * np.arange(1, 13) + 0.4
+    exact = np.diff(np.unwrap(np.arctan2(0.3 * np.sin(t), 0.05 + 0.2 * np.cos(t)))[[0, -1]])[0] / (2 * np.pi * 11)
+    coarse, fine = abs(estimate(489) - exact), abs(estimate(977) - exact)
+    assert np.sign(estimate(489)) == np.sign(iota)
+    assert 1e-12 < fine < coarse / 3
