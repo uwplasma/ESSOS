@@ -648,8 +648,9 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
 def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
     """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
     (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
-    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers, and the speed is unchanged to 1e-9.
-    The steps are held to nu_D h <= 0.02, about 27 per marker."""
+    moments <P_1> and <P_2> are within four standard errors of it, 4000 markers. The speed changes only by energy
+    scattering on the 1 eV ions, about sqrt(nu_par t) = 5e-6, so every marker keeps it within 1e-4. The steps are
+    held to nu_D h <= 0.02, about 27 per marker."""
     from essos.constants import ELECTRON_MASS
     from essos.dynamics import Particles, Tracing, _collision_rates
 
@@ -666,7 +667,7 @@ def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
     vpar, mu = y[:, 3] * SPEED_OF_LIGHT, y[:, 4] * SPEED_OF_LIGHT**2 * ELECTRON_MASS
     v = np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
     xi = vpar / v
-    np.testing.assert_allclose(v, float(particles.total_speed), rtol=1e-9)
+    np.testing.assert_allclose(v, float(particles.total_speed), rtol=1e-4)
     for P, l in ((lambda x: x, 1), (lambda x: 1.5 * x**2 - 0.5, 2)):
         assert abs(P(xi).mean() - P(xi0) * np.exp(-l * (l + 1) * 0.25)) < 4 * P(xi).std() / np.sqrt(n)
 
@@ -699,6 +700,113 @@ def test_adaptive_mu_model_holds_its_steps_to_the_collision_rate():
     assert MAX_COLLISIONAL_STEP == 0.02
     assert 25 <= accepted() <= 40
     assert accepted(solver=diffrax.SPaRK()) >= 0.9 * 0.5 / nu_D / 1e-8
+
+
+def _adaptive_mu_trace(species, particles, maxtime, **kwargs):
+    """Final (v_par, mu) states of GuidingCenterCollisionsMuAdaptative in the uniform field, and the Tracing."""
+    from essos.dynamics import Tracing
+    tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles, species=species,
+                 maxtime=maxtime, times_to_trace=2, progress=False, **kwargs)
+    return np.asarray(tr.trajectories)[:, -1], tr
+
+
+def _electron_on_heavy_ions(n, density=1e20, xi0=0.6):
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles
+    species = BackgroundSpecies(1, jnp.array([1e4]), jnp.array([1.0]), jnp.array([density]), jnp.array([1.0]))
+    particles = Particles(jnp.tile(X0, (n, 1)), jnp.full(n, xi0), charge=-Q, mass=ELECTRON_MASS,
+                          energy=1e3 * JOULE_PER_EV)
+    return species, particles
+
+
+def test_adaptive_mu_model_without_collisions_keeps_speed_and_pitch():
+    """At zero bath density every rate is zero: the step limit is infinite and the kick changes nothing, so in the
+    uniform field v_par and mu keep their start values and the guiding centre moves by v_par t along B."""
+    species, particles = _electron_on_heavy_ions(4, density=0.0)
+    T = 1e-6
+    y, tr = _adaptive_mu_trace(species, particles, T)
+    y0 = np.asarray(tr.initial_conditions)
+    assert np.isfinite(y).all()
+    np.testing.assert_allclose(y[:, 3:], y0[:, 3:], rtol=1e-12)
+    np.testing.assert_allclose(y[:, 2] - y0[:, 2], y0[:, 3] * SPEED_OF_LIGHT * T, rtol=1e-9)
+
+
+def test_adaptive_mu_model_steps_at_timestep_when_collisions_are_unresolved():
+    """At 1e26 m^-3 a step of timestep = 1e-8 s is about 1.8 deflection times, far above the 0.02 limit: every step
+    sits at timestep, the floor, and the markers stay finite with mu >= 0. Over 2e-7 s the drag, nu_s t = 2e-3, and
+    the energy scattering on the ions keep every speed within 2% of the start."""
+    import diffrax
+    species, particles = _electron_on_heavy_ions(64, density=1e26)
+    y, tr = _adaptive_mu_trace(species, particles, 2e-7)
+    from essos.constants import ELECTRON_MASS
+    v = np.sqrt((y[:, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, 4] * SPEED_OF_LIGHT**2 * B0)
+    assert np.isfinite(y).all() and (y[:, 4] >= 0).all()
+    np.testing.assert_allclose(v, float(particles.total_speed), rtol=0.02)
+    terms, solver, controller = tr._terms(jax.random.key(0))
+    sol = diffrax.diffeqsolve(terms, solver, 0.0, tr.maxtime, tr.timestep, tr.initial_conditions[0], tr.args,
+                              stepsize_controller=controller, max_steps=100, saveat=diffrax.SaveAt(steps=True))
+    h = np.diff(np.asarray(sol.ts)[np.isfinite(np.asarray(sol.ts))])
+    np.testing.assert_allclose(h, 1e-8, rtol=1e-6)
+
+
+def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_exactly():
+    """Electrons on cold heavy ions over nu_D t = 0.5, where the speed, and so nu, changes by less than 1e-4: every
+    step but the last, which ends on the save time, lies between timestep and 0.02 / nu_D (to that 1e-4). Tracing twice gives the same states bit for
+    bit, and one marker traced alone gives the state it has in a batch of eight (one noise key per marker)."""
+    import diffrax
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, _collision_rates
+
+    class Electron:
+        mass, charge = ELECTRON_MASS, -Q
+
+    species, particles = _electron_on_heavy_ions(8)
+    nu = max(abs(float(r)) for r in _collision_rates(float(particles.total_speed), X0, Electron, species)[:3])
+    y, tr = _adaptive_mu_trace(species, particles, 0.5 / nu)
+    terms, solver, controller = tr._terms(jax.random.key(0))
+    sol = diffrax.diffeqsolve(terms, solver, 0.0, tr.maxtime, tr.timestep, tr.initial_conditions[0], tr.args,
+                              stepsize_controller=controller, max_steps=1000, saveat=diffrax.SaveAt(steps=True))
+    h = np.diff(np.concatenate([[0.0], np.asarray(sol.ts)[np.isfinite(np.asarray(sol.ts))]]))
+    assert (h[:-1] >= tr.timestep * (1 - 1e-9)).all() and (h <= 0.02 / nu * (1 + 1e-4)).all()
+    again, _ = _adaptive_mu_trace(species, particles, 0.5 / nu)
+    np.testing.assert_array_equal(again, y)
+    one = Particles(X0[None], jnp.full(1, 0.6), charge=-Q, mass=ELECTRON_MASS, energy=1e3 * JOULE_PER_EV)
+    one.random_keys = particles.random_keys[3:4]
+    alone, _ = _adaptive_mu_trace(species, one, 0.5 / nu)
+    np.testing.assert_array_equal(alone[0], y[3])
+
+
+@pytest.mark.slow
+def test_adaptive_mu_model_slows_fast_ions_down_as_a_finely_stepped_reference():
+    """Not an equilibrium: 100 keV protons, xi0 = 0.5, in a 1 keV electron and deuterium bath at 1e20, traced for
+    0.5 / nu_s(v0). The mean speed and pitch of GuidingCenterCollisionsMuAdaptative (steps held to nu h <= 0.02)
+    agree with GuidingCenterCollisionsMuFixed at nu dt = 0.002 within four standard errors of the difference,
+    2000 markers each, and the mean speed is within 1% of the drag-only solution dv/dt = -nu_s(v) v."""
+    from scipy.integrate import solve_ivp
+    from essos.constants import ELECTRON_MASS
+    from essos.dynamics import Particles, Tracing, _collision_rates
+    species = BackgroundSpecies(2, jnp.array([ELECTRON_MASS / PROTON_MASS, 2.01410178]), jnp.array([-1.0, 1.0]),
+                                jnp.array([1e20, 1e20]), jnp.array([1e3, 1e3]))
+    n = 2000
+    particles = Particles(jnp.tile(X0, (n, 1)), jnp.full(n, 0.5), charge=Q, mass=M, energy=1e5 * JOULE_PER_EV)
+    v0 = float(particles.total_speed)
+    rates = lambda v: [float(r) for r in _collision_rates(v, X0, PARTICLE, species)[:3]]
+    nu_s0, nu_max = rates(v0)[0], max(abs(r) for r in rates(v0))
+    T = 0.5 / nu_s0
+
+    def speed_pitch(model, **kwargs):
+        y = np.asarray(Tracing(field=FIELD, model=model, particles=particles, species=species, maxtime=T,
+                               times_to_trace=2, progress=False, **kwargs).trajectories)[:, -1]
+        vpar = y[:, 3] * SPEED_OF_LIGHT
+        v = np.sqrt(vpar**2 + 2 * y[:, 4] * SPEED_OF_LIGHT**2 * B0)
+        return v / v0, vpar / v
+
+    va, xa = speed_pitch("GuidingCenterCollisionsMuAdaptative")
+    vf, xf = speed_pitch("GuidingCenterCollisionsMuFixed", timestep=0.002 / nu_max)
+    for a, f in ((va, vf), (xa, xf)):
+        assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / n + f.var() / n)
+    drag = solve_ivp(lambda t, v: [-rates(float(v[0]))[0] * v[0]], (0, T), [v0], rtol=1e-8).y[0, -1] / v0
+    assert abs(va.mean() - drag) < 0.01
 
 
 @pytest.mark.slow
