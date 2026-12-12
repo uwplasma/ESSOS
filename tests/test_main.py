@@ -597,7 +597,7 @@ REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times
 FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
          "optimize": {"coils.json", "coils.png", "optimization.png"}}
 UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
-            WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
                                   ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
 
 
@@ -606,6 +606,8 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
     """Each deck, with its own settings except the sizes above, writes its files and figures and a summary."""
     deck = WINDING_CASE if name == WINDING_CASE.stem else INPUTS / f"{name}.toml"
     case = tomllib.loads(deck.read_text())
+    if "electric_field" in case["field"]:
+        pytest.importorskip("h5py")  # Er files are HDF5: the efield extra
     for table, keys in REDUCED.items():
         lines = case.get(table, {}).get("model") == "field_line"
         for key, value in keys.items():
