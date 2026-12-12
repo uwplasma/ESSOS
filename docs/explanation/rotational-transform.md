@@ -145,7 +145,7 @@ and saves the standard section plots and trajectory data in
 `signed_poincare_cli/`.
 
 ```console
-essos examples/input_files/signed_poincare_winding.toml
+essos examples/fieldline_tracing/signed_poincare_winding.toml
 ```
 
 ## References

@@ -1,6 +1,6 @@
 """Plot field-line crossings and signed rotational transform in the Landreman–Paul QA equilibrium.
 
-Run ../input_files/signed_poincare_winding.toml for the same trace from the command line.
+Use the paired signed_poincare_winding.toml for the same trace from the command line.
 """
 
 from pathlib import Path

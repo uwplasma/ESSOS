@@ -12,6 +12,7 @@ from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
+FIELDLINE_EXAMPLES = sorted((INPUTS.parent / "fieldline_tracing").glob("*.toml"))
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -22,7 +23,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", EXAMPLES + FIELDLINE_EXAMPLES, ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -242,7 +243,7 @@ def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
 
 def test_scaling_is_on_with_a_wout_and_off_with_coils_unless_stated(tmp_path, monkeypatch):
     """The default of scale_to_aries_cs is true for a wout alone and false with coils, without an error; false keeps
-    the wout; every example states the key, true only without coils."""
+    the wout. The shared decks in input_files state the key, true only without coils."""
     monkeypatch.chdir(tmp_path)
     trace = "\n[trace]\ns = 0.3\nparticles = 2\ntime_s = 1e-7\n\n[output]\nfigures = false\n"
     on = run(tomllib.loads(f'[field]\nwout = "{QH}"\n' + trace), ".", "on")["aries_cs_scaling"]
