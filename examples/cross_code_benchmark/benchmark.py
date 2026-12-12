@@ -1,42 +1,43 @@
 """Matched alpha-loss benchmark of ESSOS against SIMSOPT, FIRM3D, SIMPLE and DESC.
 
-Set ``MODE`` and the inputs in the block below the imports, then run
-``python benchmark.py``.  ``MODE = "alphas"`` runs the benchmark, ``"figure"``
+Set ``mode`` and the inputs in ``benchmark.toml`` beside this script, then run
+``python benchmark.py``.  ``mode = "alphas"`` runs the benchmark, ``"figure"``
 draws the figures and ``"anchors"`` the published loss counts.
 
-``MODE = "alphas"`` traces the same 3.5 MeV alpha guiding centres (one half-grid surface
+``mode = "alphas"`` traces the same 3.5 MeV alpha guiding centres (one half-grid surface
 near ``s = 0.5``, uniform Boozer angles and pitch, ``s = 1`` loss,
 collisionless) in the Landreman-Paul QA reactor-scale ``wout``, the ARIES-CS
-``n3are`` ``wout`` and, with ``W7X``, the W7-X standard configuration
+``n3are`` ``wout`` and, with ``w7x``, the W7-X standard configuration
 (``equilibria/wout_w7x_standardConfig.nc`` of github.com/landreman/sfincs)
 scaled to the minor radius and volume-averaged ``|B|`` of the QA, with
 
 * ESSOS ``trace_boozer`` (defaults: Dopri8, ``dt = R0 / (2 nfp v)``),
 * SIMSOPT ``trace_particles_boozer`` (``gc_noK``, RK45, ``tol = 1e-9``),
 * FIRM3D ``trace_particles_boozer`` (same settings; run with
-  ``FIRM3D_PYTHON``, a Python with ``firm3d`` installed, since FIRM3D and
+  ``firm3d_python``, a Python with ``firm3d`` installed, since FIRM3D and
   SIMSOPT ship overlapping compiled modules),
 * SIMPLE ``simple.x`` (its default symplectic integrator; starts are mapped
   from Boozer to VMEC angles),
 * DESC ``trace_particles`` (vacuum guiding centre in the flux frame, Tsit5,
   ``tol = 1e-7``) on ``VMECIO.load(wout, L=24, M=8, N=8)``; run with
-  ``DESC_PYTHON`` (a DESC with the half-mesh lambda fix of DESC PR 2352) on
-  the first ``DESC_PARTICLES`` particles only, as it is slow on CPU.
+  ``desc_python`` (a DESC with the half-mesh lambda fix of DESC PR 2352) on
+  the first ``desc_particles`` particles only, as it is slow on CPU.
 
 The three Boozer codes use the same ``booz_xform`` resolution.  Each code runs
-on ``CORES`` CPU cores (JAX devices, OpenMP threads, or forked processes);
+on ``cores`` CPU cores (JAX devices, OpenMP threads, or forked processes);
 compilation and field set-up are excluded.  The energy error is
 ``max |E/E0 - 1|`` over the horizon (SIMSOPT and FIRM3D: first 32 particles,
-traced again with their paths kept; SIMPLE not reported).  ``CODES`` reruns
+traced again with their paths kept; SIMPLE not reported).  ``codes`` reruns
 only the listed codes and keeps the others' records.
 
-``MODE = "anchors"`` traces ESSOS on every local device (GPU when present) for the published loss
+``mode = "anchors"`` traces ESSOS on every local device (GPU when present) for the published loss
 counts in ``ANCHORS``: 3.5 MeV alphas born on one surface with density ``sqrt(g)`` and
 uniform pitch (``essos.dynamics.sample_births``), collisionless, lost at ``s = 1``.
 
-Results go to ``cross_code_benchmark.json`` beside this script. Set ``MODE = "figure"``
-to plot the results as ``cross_code_losses.png`` and ``cross_code_bars.png`` in the same
-folder. The fate agreement uses the particles on which SIMPLE and FIRM3D agree.
+Results go to ``cross_code_benchmark.json`` beside this script. Set ``mode = "figure"``
+to plot the results as ``cross_code_losses.png`` (lost fraction in time) and
+``cross_code_bars.png`` (energy error and fate agreement per code) in the same folder.
+The fate agreement uses the particles on which SIMPLE and FIRM3D agree.
 """
 
 import json
@@ -49,22 +50,6 @@ from pathlib import Path
 
 import numpy as np
 
-# Inputs. Paths of the other codes are optional; a code without a path is skipped.
-MODE = "alphas"  # "alphas", "anchors" or "figure"
-SIMPLE_X = None  # path to SIMPLE's simple.x
-FIRM3D_PYTHON = None  # Python interpreter with firm3d installed
-DESC_PYTHON = None  # Python interpreter with DESC installed
-SIMSOPT_PYTHON = None  # Python interpreter with simsopt installed (anchors)
-W7X = None  # wout_w7x_standardConfig.nc (github.com/landreman/sfincs), adds W7-X (alphas)
-PARTICLES = 256  # alphas per equilibrium (alphas)
-TMAX = 1e-2  # horizon [s] (alphas)
-CORES = 8  # CPU cores of every code
-CODES = ("ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE", "DESC")  # codes to run in "alphas"; the others keep their records
-DESC_PARTICLES = 32  # DESC traces only the first particles (alphas)
-CASES = ("QA", "ARIES-CS-Paul", "ARIES-CS-VMEX")  # anchors to run (anchors)
-ANCHOR_PARTICLES = None  # overrides the published marker count (anchors)
-RUN_ESSOS = True  # False: only the other codes (anchors)
-
 HERE = Path(__file__).resolve().parent
 INPUTS = HERE.parent / "input_files"
 RECORD = HERE / "cross_code_benchmark.json"
@@ -75,6 +60,20 @@ NINTERP = 24
 N_TIMES = 200
 N_ENERGY = 32
 TOL = 1e-9
+if "BENCHMARK_WORKER" not in os.environ:  # workers and library imports need no deck or TOML reader
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+    with (HERE / "benchmark.toml").open("rb") as case_file:
+        case = tomllib.load(case_file)
+    MODE = case["mode"]
+    SIMPLE_X, FIRM3D_PYTHON, DESC_PYTHON, SIMSOPT_PYTHON, W7X = (
+        case[k] or None for k in ("simple_x", "firm3d_python", "desc_python", "simsopt_python", "w7x"))
+    PARTICLES, TMAX, CORES = case["particles"], case["tmax"], case["cores"]
+    CODES, CASES = tuple(case["codes"]), tuple(case["cases"])
+    DESC_PARTICLES, ANCHOR_PARTICLES, RUN_ESSOS = (case["desc_particles"], case["anchor_particles"] or None,
+                                                   case["run_essos"])
 
 
 def _record(key, value):
@@ -526,7 +525,7 @@ elif MODE == "alphas":
                                 sigma=float(np.sqrt(f * (1 - f) / len(t_loss))), run_s=float(run),
                                 energy_error=energy, curve=[float((t_loss <= t).mean()) for t in times],
                                 loss_times=[float(t) if np.isfinite(t) else None for t in t_loss])
-            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  run {run:8.2f} s  dE/E {energy}")
+            print(f"{label:8s} {name:8s} lost {100 * f:5.1f}%  dE/E {energy}")
         _record(label, dict(wout=Path(WOUT).name, s=s, particles=n, tmax=TMAX,
                             times=times.tolist(), codes=record, host=_host(CORES)))
 
@@ -583,7 +582,7 @@ elif MODE == "anchors":
             k = r["lost"] / n
             r.update(particles=n, sigma=float(np.sqrt(k * (1 - k) / n)))
             print(f"{label:14s} {code:8s} lost {r['lost']}/{n} = {100 * k:.2f} +- {100 * r['sigma']:.2f}% "
-                  f"(published {published})  run {r['run_s']:.0f} s")
+                  f"(published {published})")
         data = json.loads(RECORD.read_text()) if RECORD.exists() else {}
         data.setdefault("anchors", {}).setdefault(label, {}).update(rows)
         RECORD.write_text(json.dumps(data, indent=1) + "\n")
@@ -605,7 +604,7 @@ elif MODE == "figure":
     axes[0].set_ylabel("alphas lost [%]")
     _save(fig, "cross_code_losses.png")
 
-    fig, axes = plt.subplots(1, 3, figsize=(9.6, 2.6), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(6.4, 2.6), constrained_layout=True)
     width = 0.8 / len(ORDER)
     for i, (label, rec) in enumerate(data.items()):
         fates = agreement(rec)
@@ -614,15 +613,12 @@ elif MODE == "figure":
             if code is None:
                 continue
             x = i + (k - (len(ORDER) - 1) / 2) * width
-            # DESC runs fewer particles: its time is scaled to the full ensemble
-            values = (code["run_s"] * rec["particles"] / code["particles"], code["energy_error"],
-                      None if name in ("SIMPLE", "FIRM3D") else 100 * fates[name])
+            values = (code["energy_error"], None if name in ("SIMPLE", "FIRM3D") else 100 * fates[name])
             for ax, v in zip(axes, values):
                 if v is not None:
                     ax.bar(x, v, width, color=COLORS[name], label=name if i == 0 else None)
-    for ax, title, scale in zip(axes, ("run time [s]", "max |E/E0 - 1|", "fate agreement [%]"),
-                                ("log", "log", "linear")):
+    for ax, title, scale in zip(axes, ("max |E/E0 - 1|", "fate agreement [%]"), ("log", "linear")):
         ax.set(title=title, yscale=scale, xticks=range(len(data)), xticklabels=list(data))
-    axes[2].set_ylim(80, 100)
+    axes[1].set_ylim(80, 100)
     axes[0].legend(frameon=False, fontsize=7, ncol=2)
     _save(fig, "cross_code_bars.png")

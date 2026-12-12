@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 from typing import ClassVar
@@ -15,7 +16,6 @@ if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from matplotlib.colors import is_color_like
 import numpy as np
 from jax.sharding import Mesh, PartitionSpec, NamedSharding
 from jax import jit, vmap, tree_util, random, lax, device_put
@@ -34,6 +34,7 @@ from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
 from essos.plot import fix_matplotlib_3d
+from essos.poincare import _plot_sections
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
 from essos.boozer import _velocity_kick
@@ -1324,6 +1325,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+    ``GuidingCenterCollisionsMuAdaptative`` never steps below ``timestep``, and at the default ``rtol`` every step
+    sits there, so it behaves as a fixed-step scheme at ``timestep`` and ``rtol`` has no effect; its step adapts
+    once ``rtol`` and ``atol`` approach the error of one stochastic step (about 1e-3 for a 1 keV electron).
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
@@ -1764,14 +1768,17 @@ class Tracing():
             with jax.default_device(self.devices[0]):
                 return solve(_place_on_devices(y0, inputs), None if keys is None else _place_on_devices(keys, inputs))
 
+        beat = tasks.Heartbeat(self.model) if report else contextlib.nullcontext()
         if batch >= n:
             if batch > n:
                 index = np.minimum(np.arange(batch), n - 1)
                 y0, keys = y0[index], None if keys is None else keys[index]
-            result = run(y0, keys)
+            with beat:
+                result = run(y0, keys)
+                if report:
+                    jax.block_until_ready(result)
             if report:
-                jax.block_until_ready(result)
-                print(f"{self.model}: traced {n}/{n} particles.", file=sys.stderr, flush=True)
+                beat.say(f"traced {n}/{n} particles in {tasks.clock(beat.elapsed)}, {tasks.clock(beat.compile_s)} of it compiling.")
             # Gather the sharded outputs once, so postprocessing can combine them with field arrays on the first device.
             if count > 1:
                 result = tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
@@ -1781,14 +1788,14 @@ class Tracing():
         # on the host, so the result combines with arrays on any device.
         from tqdm.auto import tqdm
         results = []
-        with tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report, file=sys.stderr) as bar:
+        with beat, tqdm(total=n, desc="Tracing particles", unit="particle", disable=not report, file=sys.stderr) as bar:
             for start in range(0, n, batch):
                 index = np.minimum(np.arange(start, start + batch), n - 1)
                 done = min(batch, n - start)
                 result = run(y0[index], None if keys is None else keys[index])
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
                 if report and start == 0:
-                    print(f"{self.model}: first batch finished ({done}/{n} particles).", file=sys.stderr, flush=True)
+                    beat.say(f"first batch finished ({done}/{n} particles) after {tasks.clock(beat.elapsed)}.")
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
@@ -2212,7 +2219,6 @@ class Tracing():
             plt.show()
             
             
-    @partial(jit, static_argnums=(0, 1, 2))
     def loss_fraction(self, boundary=None, r_max=1.0):
         """Cumulative loss fraction, number lost and loss time of each particle.
 
@@ -2232,6 +2238,13 @@ class Tracing():
         raise when max_steps is reached. Collision models also return the energy and
         position at the loss.
         """
+        # Array leaves of the boundary, e.g. of an eqx.Module, are traced; the rest keys the cache.
+        arrays, static = eqx.partition(boundary, eqx.is_array)
+        return self._loss_fraction(arrays, static, r_max, boundary is not None and boundary is getattr(self, "_stop_boundary", None))
+
+    @partial(jit, static_argnums=(0, 2, 3, 4))
+    def _loss_fraction(self, arrays, static, r_max, stop_boundary):
+        boundary = eqx.combine(arrays, static)
         def distance(states):  # positive inside; non-finite states are marked by ``ok``
             ok = jnp.isfinite(states).all(-1)
             xyz = jnp.where(ok[..., None], states[..., :3], 0.)
@@ -2257,7 +2270,7 @@ class Tracing():
             j = jnp.searchsorted(times, self._end_times) - 1  # the last save before the end of the solve
             before = jnp.where((j >= 0) & ok[rows, j], d[rows, j], 0.)
             hit = ok_end & (d_end <= 1e-8 * jnp.abs(d[:, 0]))
-            if boundary is not None and boundary is getattr(self, "_stop_boundary", None):
+            if stop_boundary:
                 hit |= ok_end & self.stopped  # the stop event is this crossing, whose root find may end short of the surface
             t_end = jnp.where(hit, crossing(times[j], before, self._end_times, d_end), jnp.inf)
             states = jnp.where((t_end < t_loss)[:, None], self._end_states, states)
@@ -2286,73 +2299,9 @@ class Tracing():
         Toroidal crossings are found from the unwrapped Cartesian azimuth, so
         the branch cut at ``phi=0`` does not create or discard intersections.
         """
-        kwargs.setdefault('s', 0.5)
-        if ax is None:
-            fig = plt.figure()
-            ax = fig.add_subplot()
-        shifts = np.asarray(shifts, dtype=float)
-        trajectories = np.asarray(self.trajectories_xyz)
-        times = np.asarray(self.times)
-        plotting_data = []
-        for shift in shifts:
-            sections = []
-            native_angles = getattr(self, "toroidal_angles", None)
-            for trace_index, trace in enumerate(trajectories):
-                x, y, z = trace[:, :3].T
-                if orientation == 'toroidal':
-                    phase = (np.asarray(native_angles[trace_index]) if native_angles is not None
-                             else np.unwrap(np.arctan2(y, x)))
-                    delta = np.diff(phase)
-                    turns = np.floor((phase - shift) / (2.0 * np.pi))
-                    indices = np.flatnonzero(np.diff(turns) != 0)
-                    levels = shift + 2.0 * np.pi * np.where(
-                        delta[indices] > 0.0, turns[indices] + 1.0, turns[indices])
-                    fraction = (levels - phase[indices]) / delta[indices]
-                    first, second = np.hypot(x, y), z
-                elif orientation == 'z':
-                    values = z - shift
-                    indices = np.flatnonzero(values[:-1] * values[1:] <= 0.0)
-                    denominator = values[indices] - values[indices + 1]
-                    valid = denominator != 0.0; indices = indices[valid]
-                    fraction = values[indices] / denominator[valid]
-                    first, second = x, y
-                else:
-                    raise ValueError("orientation must be 'toroidal' or 'z'")
-                fraction = np.clip(fraction, 0.0, 1.0)
-                section_time = times[indices] + fraction * np.diff(times)[indices]
-                first_section = first[indices] + fraction * np.diff(first)[indices]
-                second_section = second[indices] + fraction * np.diff(second)[indices]
-                count = int(len(indices) * length)
-                sections.append((first_section[:count], second_section[:count], section_time[:count]))
+        return _plot_sections(self.trajectories_xyz, self.times, getattr(self, "toroidal_angles", None),
+                              shifts, orientation, length, ax, show, color, **kwargs)
 
-            colors = plt.cm.ocean(np.linspace(0, 0.8, len(sections)))
-            color_is_time = isinstance(color, str) and color == "time"
-            per_trajectory_color = (color is not None and not color_is_time
-                                    and not is_color_like(color) and len(color) == len(sections))
-            for i, (X_plot, Y_plot, T_plot) in enumerate(sections):
-                plotting_data.append((X_plot, Y_plot, T_plot))
-                if color_is_time:
-                    ax.scatter(X_plot, Y_plot, c=T_plot, **kwargs)
-                else:
-                    if color is None: c=[colors[i]]
-                    elif per_trajectory_color: c=color[i]
-                    else: c=color
-                    ax.scatter(X_plot, Y_plot, c=c, **kwargs)
-                    
-        if orientation == 'toroidal':
-            plt.xlabel('R',fontsize = 18)
-            plt.ylabel('Z',fontsize = 18)
-        elif orientation == 'z':
-            plt.xlabel('X',fontsize = 18)
-            plt.xlabel('Y',fontsize = 18)
-        plt.axis('equal')
-        plt.grid()
-        plt.tight_layout()
-        if show:
-            plt.show()
-        
-        return plotting_data
-    
     def _tree_flatten(self):
         # Rebuilding through __init__ would trace again and mapped times onto
         # times_to_trace; every attribute holding arrays is a child instead.

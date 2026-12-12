@@ -1,14 +1,18 @@
 """The command line ``essos case.toml``: every example is valid, the reference in the docs is the one the code
 validates against, bad input names the table and key, and reduced cases run end to end."""
+import io
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from essos.__main__ import check, main, reference, run, tomllib
+from essos.__main__ import check, echo, main, reference, run, tomllib
+from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
+WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -19,7 +23,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -125,7 +129,7 @@ def _vtk(path):
     return int(points), {a.get("Name") for a in head.iter("DataArray")}
 
 
-def test_outputs_load_back(tmp_path, monkeypatch):
+def test_outputs_load_back(tmp_path, monkeypatch, capsys):
     """A trace with every output: the files exist, stay small, load back, and the summary on disk is the one returned;
     single-precision trajectories agree with the double-precision end states to 6e-8."""
     import json
@@ -133,6 +137,7 @@ def test_outputs_load_back(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(TRACE + "particles = 3\ntime_s = 2e-6\nsaved_times = 20\n\n[output]\nvtk = true\n"
                                 "vtk_particles = 2\n"), ".", "case")
+    assert "loss fraction over resolved orbits at 2e-06 s:" in capsys.readouterr().out
     assert json.loads(Path("case_summary.json").read_text()) == json.loads(json.dumps(summary, default=float))
     names = {"trace.npz", "orbits.vtu", "boundary.vts", "orbits.png", "losses.png", "energy.png"}
     assert set(summary["files"]) == names
@@ -238,7 +243,7 @@ def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
 
 def test_scaling_is_on_with_a_wout_and_off_with_coils_unless_stated(tmp_path, monkeypatch):
     """The default of scale_to_aries_cs is true for a wout alone and false with coils, without an error; false keeps
-    the wout; every example states the key, true only without coils."""
+    the wout. The shared decks in input_files state the key, true only without coils."""
     monkeypatch.chdir(tmp_path)
     trace = "\n[trace]\ns = 0.3\nparticles = 2\ntime_s = 1e-7\n\n[output]\nfigures = false\n"
     on = run(tomllib.loads(f'[field]\nwout = "{QH}"\n' + trace), ".", "on")["aries_cs_scaling"]
@@ -264,9 +269,10 @@ def test_start_surfaces_zero_one_and_inside(tmp_path, monkeypatch, s, lost):
     assert lost is None or summary["trace"]["lost"] == lost
 
 
-def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch):
+def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(FIELD + '\n[trace]\nmodel = "field_line"\nparticles = 2\ntoroidal_turns = 2\n'), ".", "case")
+    assert "loss fraction over resolved field lines at 12.6 rad:" in capsys.readouterr().out
     assert "poincare.png" in summary["files"] and np.load("case_trace.npz")["poincare_R"].size > 0
 
 
@@ -328,7 +334,7 @@ def test_scaling_with_an_optimization_and_an_electric_field(tmp_path, monkeypatc
     assert Electric_field_flux(Er, scaled).Aminor_p == pytest.approx(1.7044)
 
 
-def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypatch):
+def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypatch, capsys):
     """optimize_coils_for_wout takes a wout path or a Vmec and returns the coils and the summary that the case file
     writes, less the per-iteration history."""
     from essos.fields import Vmec
@@ -338,8 +344,17 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
     keys = dict(coils_per_half_period=1, order=1, segments=12, max_evaluations=3)
     summary = run(tomllib.loads(FIELD + "scale_to_aries_cs = false\n\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
                                 "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
-    coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
+    output = capsys.readouterr().out
+    assert output.count("optimize: iteration ") == summary["iterations"] + 1
+    assert f"Optimizer stopped: {summary['message']}" in output
+    rows = []
+    coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), progress=lambda *row: rows.append(row), **keys)
     history = again.pop("history")
+    assert [i for i, _, _ in rows] == list(range(len(history)))
+    assert rows[0][1] == 1 and rows[-1][1] <= again["evaluations"]
+    assert np.all(np.diff([n for _, n, _ in rows]) > 0)
+    np.testing.assert_allclose([loss for _, _, loss in rows], history.sum(axis=1))
+    assert isinstance(again["success"], bool) and again["message"]
     assert history.shape == (again["iterations"] + 1, 9) and set(again) == set(summary)
     assert again["loss_final"] == summary["loss_final"] and again["inputs"] == summary["inputs"]
     assert again["inputs"]["max_curvature_per_m"] == pytest.approx(5 / float(Vmec(str(WOUT)).rmnc[-1, 0]))
@@ -416,19 +431,12 @@ def test_optimized_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_
                                                 ("full_orbit_protons.toml", None, 10),
                                                 ("full_orbit_protons.toml", "guiding_center", 10)])
 def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, model, scale):
-    """Reduced in time: every orbit stays finite and resolved, and the figures are drawn. Collisions need
-    diffrax>=0.7.1, which Python 3.10 does not have: the run stops before tracing."""
-    import diffrax
-
+    """Reduced in time: every orbit stays finite and resolved, and the figures are drawn."""
     case = _case(name)
     case["trace"].update(time_s=case["trace"]["time_s"] / scale, **({"model": model} if model else {}))
     if name.startswith("slowing"):
         case["trace"].update(particles=2)
     monkeypatch.chdir(tmp_path)
-    if name.startswith("slowing") and tuple(map(int, diffrax.__version__.split(".")[:3])) < (0, 7, 1):
-        with pytest.raises(ImportError, match="diffrax>=0.7.1"):
-            run(case, INPUTS, "case")
-        return
     run(case, INPUTS, "case")
     saved = np.load("case_trace.npz")
     assert np.isfinite(saved["trajectories"][:, -1]).all() and not saved["failed"].any()
@@ -444,3 +452,110 @@ def test_a_desc_equilibrium_is_scaled_like_its_wout(tmp_path, monkeypatch):
     scaling = summary["aries_cs_scaling"]
     assert scaling["b_scale"] == pytest.approx(1, abs=2e-3) and scaling["r_scale"] == pytest.approx(1, abs=2e-3)
     assert summary["trace"]["unresolved"] == 0
+
+
+def test_clock_reads_seconds_minutes_and_hours():
+    assert (clock(42.4), clock(185), clock(3725)) == ("42 s", "3 min 05 s", "1 h 02 min")
+
+
+def test_heartbeat_reports_elapsed_time_and_compilations_and_nothing_for_a_short_wait():
+    """Beats every 0.05 s over a 0.3 s wait; a compilation inside the block is reported when it ends and counted;
+    a wait shorter than the beat, without a long compilation, prints nothing."""
+    import jax
+    import jax.numpy as jnp
+
+    stream = io.StringIO()
+    with Heartbeat("wait", every=0.05, min_compile_s=0.0, stream=stream) as beat:
+        jax.jit(lambda x: jnp.sin(x) * 3.0 + 0.123456)(jnp.arange(7.0)).block_until_ready()
+        time.sleep(0.3)
+    lines = stream.getvalue().splitlines()
+    assert sum(line.startswith("wait: ") and line.endswith("elapsed") or "of it compiling" in line
+               for line in lines) >= 2
+    assert any(line.startswith("wait: compiled in ") for line in lines) and beat.compiles >= 1
+    assert 0.3 <= beat.elapsed < 5
+    quiet = io.StringIO()
+    with Heartbeat("short", every=10.0, stream=quiet):
+        time.sleep(0.01)
+    assert quiet.getvalue() == ""
+
+
+def test_library_tracing_respects_the_progress_flag(capsys, monkeypatch):
+    """Tracing(progress=False) writes nothing to stdout or stderr; progress=True names the model and reports the end."""
+    import jax.numpy as jnp
+    from essos.coils import Coils
+    from essos.dynamics import Tracing
+    from essos.fields import BiotSavart
+
+    monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
+    field = BiotSavart(Coils.from_json(str(COILS)))
+    starts = jnp.array([[1.25, 0.0, 0.0]])
+    capsys.readouterr()
+    for progress in (False, True):
+        Tracing(field=field, model="FieldLineAdaptative", initial_conditions=starts, maxtime=10.0, times_to_trace=5,
+                progress=progress).trajectories.block_until_ready()
+        text = capsys.readouterr()
+        traced = "FieldLineAdaptative: traced 1/1 particles in" in text.err
+        assert traced == progress and "Tracing 1 particles" not in text.out
+        if not progress:
+            assert "FieldLineAdaptative" not in text.err and text.out == ""
+
+
+def test_command_line_echoes_settings_first_and_lists_every_file_last(tmp_path, monkeypatch, capsys):
+    """Before any work, the resolved settings the run uses, with defaults, and the device; at the end, every file
+    written as an existing absolute path with its size, then the final status."""
+    monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
+    (tmp_path / "coils.json").write_bytes(COILS.read_bytes())
+    (tmp_path / "lines.toml").write_text('[field]\ncoils = "coils.json"\n\n[trace]\nmodel = "field_line"\n'
+                                         'positions = [[1.25, 0, 0]]\ntoroidal_turns = 2\n')
+    monkeypatch.chdir(tmp_path)
+    assert main(["lines.toml"]) == 0
+    out, err = capsys.readouterr()
+    lines = out.splitlines()
+    assert lines[0].startswith("ESSOS case on cpu") and lines[0].endswith("settings with the defaults filled in:")
+    trace = next(line for line in lines if line.startswith("  [trace] "))
+    assert 'model = "field_line"' in trace and "toroidal_turns = 2" in trace
+    assert not any(f" {k} = " in trace for k in ("seed", "s", "birth", "time_s", "energy_eV", "pitch"))
+    assert lines.index(trace) < lines.index("Loading magnetic field inputs.")
+    wrote = lines[lines.index("Wrote:") + 1:-1]
+    paths = [Path(line.strip().rsplit(" (", 1)[0]) for line in wrote]
+    assert paths and all(p.is_absolute() and p.is_file() for p in paths)
+    assert {p.name for p in paths} >= {"lines_trace.npz", "lines_poincare.png", "lines_summary.json"}
+    assert lines[-1].startswith("Finished in ")
+    assert "traced 1/1 particles" in err and np.load(tmp_path / "lines_trace.npz")["trajectories"].shape[0] == 1
+
+
+def test_settings_name_only_the_keys_of_the_chosen_model_and_birth_mode(capsys):
+    """A guiding-centre trace born on a surface reads s, the particle keys and the seed, not the field-line turns or
+    the volume-birth profile; volume births read their profile, not s."""
+    surface = {"field": {"wout": "w.nc"}, "trace": {"model": "guiding_center", "particles": 4}}
+    echo(surface, "cpu x1", {"directory": "."})
+    trace = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  [trace] "))
+    assert all(f" {k} = " in trace for k in ("s", "particles", "time_s", "energy_eV", "seed", "timestep_s", "birth"))
+    assert not any(f" {k} = " in trace for k in ("toroidal_turns", "birth_density_exponent", "birth_temperature_keV"))
+    volume = {"field": {"wout": "w.nc"}, "trace": {"model": "guiding_center", "birth": "volume"}}
+    echo(volume, "cpu x1", {"directory": "."})
+    trace = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  [trace] "))
+    assert " birth_density_exponent = 5" in trace and " s = " not in trace and "toroidal_turns" not in trace
+
+
+def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, capsys):
+    """A reused output prefix may still have an old figure and summary from the preceding run."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "lines.toml").write_text(f'[field]\ncoils = "{COILS}"\n[trace]\nmodel = "field_line"\n'
+                                          'positions = [[1.25, 0, 0]]\n')
+    for name in ("lines_poincare.png", "lines_summary.json"):
+        (tmp_path / name).write_text("old")
+
+    def fail(*args):
+        out = args[-1]
+        Path(out.path("trace.npz")).write_bytes(b"new")
+        out.path("poincare.png")
+        raise RuntimeError("figure failed")
+
+    monkeypatch.setattr("essos.__main__.trace", fail)
+    assert main(["lines.toml"]) == 1
+    out, err = capsys.readouterr()
+    report = out.split("Wrote:")[-1]
+    assert "lines_trace.npz (3 bytes)" in report
+    assert "lines_poincare.png" not in report and "lines_summary.json" not in report
+    assert "Stopped by an error after" in report and "figure failed" in err

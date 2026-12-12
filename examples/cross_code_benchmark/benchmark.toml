@@ -1,0 +1,15 @@
+# Inputs of benchmark.py. Paths of the other codes are optional; an empty path skips that code.
+mode = "alphas"  # "alphas", "anchors" or "figure"
+simple_x = ""  # path to SIMPLE's simple.x
+firm3d_python = ""  # Python interpreter with firm3d installed
+desc_python = ""  # Python interpreter with DESC installed
+simsopt_python = ""  # Python interpreter with simsopt installed (anchors)
+w7x = ""  # wout_w7x_standardConfig.nc (github.com/landreman/sfincs), adds W7-X (alphas)
+particles = 256  # alphas per equilibrium (alphas)
+tmax = 1e-2  # horizon [s] (alphas)
+cores = 8  # CPU cores of every code
+codes = ["ESSOS", "SIMSOPT", "FIRM3D", "SIMPLE", "DESC"]  # codes to run in "alphas"; the others keep their records
+desc_particles = 32  # DESC traces only the first particles (alphas)
+cases = ["QA", "ARIES-CS-Paul", "ARIES-CS-VMEX"]  # anchors to run (anchors)
+anchor_particles = 0  # overrides the published marker count when nonzero (anchors)
+run_essos = true  # false: only the other codes (anchors)

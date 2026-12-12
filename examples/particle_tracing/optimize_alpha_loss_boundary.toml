@@ -1,0 +1,24 @@
+aspect = 6.0                # target aspect ratio
+iota_min = 0.42             # lower bound on the rotational transform
+modes = [1, 2]              # maximum boundary mode of each pass
+iterations = [4, 3]         # iterations per mode in stage 1 and in stage 2
+box = 0.05                  # stage 1 box in scaled coordinates
+step = 3e-3                 # stage 2 first step in scaled coordinates
+decay = 0.93                # stage 2 step decay
+n_drift = 128               # stage 2 fresh alphas per iteration
+window = 5e-5               # stage 2 trace window [s]
+saved = 101                 # stage 2 saved points
+n_judge = 128               # alphas per selection and report sample
+tmax = 1e-3                 # loss horizon [s]
+a_ref = 1.7044              # ARIES-CS minor radius [m]
+b_ref = 5.8646              # ARIES-CS volume-RMS field [T]
+smoke = { iterations = [1, 1], n_drift = 8, n_judge = 8, tmax = 1e-5 }   # used when ESSOS_EXAMPLES_CI=1
+
+# VMEC input of the rotating-ellipse seed boundary.
+deck = """&INDATA
+NFP = 2, MPOL = 5, NTOR = 5, NS_ARRAY = 31, NITER_ARRAY = 5500, FTOL_ARRAY = 1e-13
+PHIEDGE = 0.03295687309, NCURR = 1, CURTOR = 0.0, DELT = 0.5
+RBC(0,0) = 1.0, ZBS(0,0) = 0.0, RBC(0,1) = 0.1, ZBS(0,1) = 0.1
+RBC(1,1) = 0.001, ZBS(1,1) = 0.001, RBC(-1,1) = -0.05, ZBS(-1,1) = 0.05
+/
+"""

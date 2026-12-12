@@ -23,6 +23,11 @@ Particles and tracing
 
 .. automodule:: essos.dynamics
 
+Poincaré sections
+-----------------
+
+.. automodule:: essos.poincare
+
 Boozer-coordinate tracing
 -------------------------
 

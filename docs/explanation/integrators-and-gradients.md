@@ -193,9 +193,8 @@ by the model; `solver=` does not apply to them. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle
 (`particles.random_keys`). Results therefore do not depend on batching or on
-the number of devices. Only the case-file command line checks for Diffrax 0.7.1
-or later (`essos/__main__.py`), which needs Python 3.11 or later; the library
-floor is 0.7.0.
+the number of devices. The Diffrax floor is 0.7.0, for the library and the
+case-file command line alike.
 
 ## Gradients
 
