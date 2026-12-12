@@ -667,3 +667,35 @@ def test_beam_excludes_outside_but_refuses_bad_interior_points():
                           ([.2, 1., 1.], "cannot resolve"), ([.2, 0., 0.], "magnetic field")):
         with pytest.raises(ValueError, match=reason):
             beam_births(Field(), [point], [[1., 0., 0.]], [1.])
+
+
+# Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
+# slow (each deck compiles its objective) and runs in the full suite.
+REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times=10),
+           "optimize": dict(max_evaluations=2, segments=16, order=2)}
+FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
+         "optimize": {"coils.json", "coils.png", "optimization.png"}}
+UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
+            WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+                                  ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
+
+
+@pytest.mark.parametrize("name", UNTESTED)
+def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path):
+    """Each deck, with its own settings except the sizes above, writes its files and figures and a summary."""
+    deck = WINDING_CASE if name == WINDING_CASE.stem else INPUTS / f"{name}.toml"
+    case = tomllib.loads(deck.read_text())
+    for table, keys in REDUCED.items():
+        lines = case.get(table, {}).get("model") == "field_line"
+        for key, value in keys.items():
+            if table in case and not (key in ("particles", "time_s") and (lines or "positions" in case[table])) \
+                    and not (key == "toroidal_turns" and not lines):
+                case[table][key] = value
+    case["output"] = dict(case.get("output", {}), directory=str(tmp_path), figures=True)
+    summary = run(case, deck.parent, "case")
+    expected = FILES["optimize"] if "optimize" in case else set()
+    if "trace" in case:
+        expected |= FILES["field_line" if case["trace"].get("model") == "field_line" else "particle"]
+    assert expected <= set(summary["files"]), sorted(summary["files"])
+    assert all((tmp_path / f"case_{file}").stat().st_size > 0 for file in summary["files"])
+    assert (tmp_path / "case_summary.json").is_file()

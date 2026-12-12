@@ -82,7 +82,7 @@ def _rows(mask, a):
     return mask.reshape(mask.shape + (1,) * (a.ndim - 1))
 
 
-def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block):
+def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block, serial=False):
     N, n = y0.shape
     T, eps = len(times), jnp.finfo(y0.dtype).eps
     B = min(block, -(-N // 16) * 16)  # a multiple of 16, so that the narrow block of a sweep, B/16, divides it
@@ -126,6 +126,8 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
                 return lax.fori_loop(0, (n_active + width - 1) // width, one_block, carry)
             return run
         carry = (jnp.zeros_like(slots["y"]), jnp.zeros(S), jnp.zeros((S, 14, n), y0.dtype))
+        if serial:  # one slot at a time: on CPU devices faster than a vmapped block, whose idle lanes also cost memory
+            return blocks(1)(carry)
         return lax.cond(n_active > B // 16, blocks(B), blocks(B // 16), carry)
 
     def save_steps_inside(ys, old, new, ks, pid, going):
@@ -196,18 +198,20 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
 
 
 def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax,
-          args=()):
+          args=(), serial=False):
     """Trajectories at ``times``, end times and states, criterion hits and failures of every row of ``y0``.
 
     ``rhs(t, y, *args)`` is the vector field of one orbit, ``values(t, y, *args)`` the real criteria whose sign change ends
     an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``tmax``, at the first
     time a criterion changes sign (``hit``), or when its step can no longer advance time or it takes ``max_steps``
     trials (``failed``). Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
-    orbits dealt round-robin so that all get the same mix; ``args`` reach every device whole.
+    orbits dealt round-robin so that all get the same mix; ``args`` reach every device whole. ``serial`` steps the
+    orbits of a pool one at a time instead of in vmapped blocks: on CPU devices it is faster, and results differ only by
+    the rounding of the vector lanes.
     """
     def run(y, times, args):
         f, g = (lambda t, x: rhs(t, x, *args)), (lambda t, x: values(t, x, *args))
-        return _pool(f, y, times, tmax, dt0, rtol, atol, g, max_steps, slots, block)
+        return _pool(f, y, times, tmax, dt0, rtol, atol, g, max_steps, slots, block, serial)
     N = len(y0)
     if mesh is None or mesh.size == 1:
         return run(y0, times, args)
