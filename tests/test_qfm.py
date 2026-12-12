@@ -80,9 +80,12 @@ def test_qfm_recovers_a_non_axisymmetric_flux_surface(nfp):
     """The toroidal (n != 0) modes enter the residual, its Jacobian and the volume scaling. The enclosed volume of the
     shifted circles is 2 pi^2 R0 a^2, as for the axisymmetric ones; every recovered grid point must lie on psi = a^2."""
     field = ShiftedAxisField(nfp)
-    rc = jnp.array([R0 + 0.03, field.d - 0.03, 0.015, MINOR * 1.1, -0.02, 0.01, 0.015, -0.01])
-    zs = jnp.array([0.0, 0.02, -0.01, MINOR * 0.9, 0.02, 0.01, -0.015, 0.01])
-    start = SurfaceRZFourier(rc, zs, nfp=nfp, mpol=2, ntor=1, ntheta=16, nphi=16, close=False)
+    # modes (m, n) in order (0,0), (0,1), (1,-1), (1,0), (1,1), (2,-1), (2,0), (2,1), (3,-1), (3,0), (3,1). With mpol = 2
+    # nfp = 1 ends slowly: a change of the poloidal angle is then not representable and the steps creep along it
+    # (quadratic flux 3e-16 and the surface within 1.4e-7 m after 100 steps); mpol = 3 converges in about 20.
+    rc = jnp.array([R0 + 0.03, field.d - 0.03, 0.015, MINOR * 1.1, -0.02, 0.01, 0.015, -0.01, 0.005, -0.004, 0.003])
+    zs = jnp.array([0.0, 0.02, -0.01, MINOR * 0.9, 0.02, 0.01, -0.015, 0.01, -0.003, 0.004, 0.002])
+    start = SurfaceRZFourier(rc, zs, nfp=nfp, mpol=3, ntor=1, ntheta=16, nphi=16, close=False)
     target = 2 * np.pi**2 * R0 * MINOR**2
     surface, result = qfm_surface(field, start, volume=target)
     assert result.quadratic_flux < 1e-20 and result.message == "converged"
