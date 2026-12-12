@@ -429,23 +429,6 @@ def optimize(o, vmec, out):
     return coils
 
 
-def _crossings(xyz, phi):
-    """R, Z and index of every crossing of the toroidal angle ``phi`` (mod 2 pi) by the lines ``xyz``."""
-    import numpy as np
-    R, Z, line = [], [], []
-    for i, x in enumerate(xyz):
-        x = x[np.isfinite(x).all(1)]
-        angle = np.unwrap(np.arctan2(x[:, 1], x[:, 0]))
-        turns = np.floor((angle - phi) / (2 * np.pi))
-        k = np.flatnonzero(np.diff(turns))
-        f = ((phi + 2 * np.pi * np.maximum(turns[k], turns[k + 1]) - angle[k]) / (angle[k + 1] - angle[k]))[:, None]
-        p = x[k] + f * (x[k + 1] - x[k])
-        R += [np.hypot(p[:, 0], p[:, 1])]
-        Z += [p[:, 2]]
-        line += [np.full(len(k), i)]
-    return np.concatenate(R), np.concatenate(Z), np.concatenate(line)
-
-
 def _polylines(path, xyz, point_data, cell_data):
     """Finite points of each line as VTK polylines (pyevtk, raw binary), single precision."""
     import numpy as np
@@ -569,12 +552,16 @@ def trace(o, species, vmec, coils, electric_field, out):
             summary.update({"mean_final_energy_eV": float(np.nanmean(energy[np.arange(n), last])),
                             "max_relative_energy_change": float(np.nanmax(np.where(np.isfinite(error), error, np.nan)))})
     if "lost" in summary:
+        paths = "field lines" if lines else "orbits"
+        unit = {"FieldLineToroidal": "rad", "FieldLineArclength": "m"}.get(model, "s")
         print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
-              f"orbits at {times[-1]:.3g} s: {summary['loss_fraction']:.4g}", flush=True)
+              f"{paths} at {times[-1]:.3g} {unit}: {summary['loss_fraction']:.4g}", flush=True)
     nfp = vmec.nfp if vmec is not None else coils.nfp
     sections = (0.0, np.pi / (2 * nfp), np.pi / nfp)
     if lines:
-        crossings = [_crossings(xyz, p) for p in sections]
+        from essos.poincare import _cartesian_sections
+
+        crossings = [_cartesian_sections(xyz, p) for p in sections]
         R, Z, line = (np.concatenate(a) for a in zip(*crossings))
         phi = np.concatenate([np.full(len(c[0]), p) for c, p in zip(crossings, sections)])
         saved.update(poincare_R=R.astype(np.float32), poincare_Z=Z.astype(np.float32), poincare_line=line,

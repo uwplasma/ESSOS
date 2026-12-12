@@ -1,4 +1,4 @@
-# Rotational transform of a coil field
+# Rotational transform from coils and trajectories
 
 `essos.rotational_transform` computes $\iota$ of the flux surfaces of a coil
 field without a VMEC run. It is jit-able and differentiable with respect to the
@@ -108,6 +108,45 @@ A small error does not prove that a line lies on a flux surface, because the
 average also converges inside an island chain: on lines inside the 1/3 island
 chain of the QA coils it is $5\times10^{-5}$ to $2\times10^{-4}$ at 64 periods.
 A large error marks a chaotic line.
+
+## Winding from saved field lines
+
+`essos.poincare.section_crossings` finds crossings by unwrapping the Cartesian
+azimuth and linearly interpolating $R$ and $Z$. Pass its three output arrays
+and the magnetic axis $(R,Z)$ on the section to `iota_from_crossings`. The
+estimate divides the change in the unwrapped geometric poloidal angle about
+the axis by the signed toroidal angle swept between the first and last
+crossings. Reversing the trace reverses both changes and gives the same sign
+of $\iota$.
+
+The saved azimuth must change by less than $\pi$ per step. The poloidal angle
+must also change by less than $\pi$ between section crossings. For a field
+with `nfp` identical toroidal periods, pass `nfp` to both functions to use
+sections spaced by $2\pi/n_{\rm fp}$. These sections coincide in the $(R,Z)$
+plane because the field and axis repeat each period. The winding is still
+reported per full toroidal turn. The finite-trace error includes the phase
+difference between geometric and straight-field-line angles at the two
+ends, which is divided by the traced angle.
+
+The Landreman–Paul QA equilibrium shipped with ESSOS has two field periods.
+The example draws its $\phi=0$
+section, uses both equivalent sections for winding, and overlays the
+estimates on the VMEC `iotaf` profile on the full radial mesh. Run from the
+repository root to write `signed_poincare_winding.png` and print the
+crossing counts and absolute errors for the six seed surfaces.
+[Landreman and Paul, Physical Review Letters 128, 035001 (2022)](https://doi.org/10.1103/PhysRevLett.128.035001)
+
+```console
+python examples/fieldline_tracing/signed_poincare_winding.py
+```
+
+The paired case file runs the same field-line trace from the command line
+and saves the standard section plots and trajectory data in
+`signed_poincare_cli/`.
+
+```console
+essos examples/input_files/signed_poincare_winding.toml
+```
 
 ## References
 

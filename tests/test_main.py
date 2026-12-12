@@ -125,7 +125,7 @@ def _vtk(path):
     return int(points), {a.get("Name") for a in head.iter("DataArray")}
 
 
-def test_outputs_load_back(tmp_path, monkeypatch):
+def test_outputs_load_back(tmp_path, monkeypatch, capsys):
     """A trace with every output: the files exist, stay small, load back, and the summary on disk is the one returned;
     single-precision trajectories agree with the double-precision end states to 6e-8."""
     import json
@@ -133,6 +133,7 @@ def test_outputs_load_back(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(TRACE + "particles = 3\ntime_s = 2e-6\nsaved_times = 20\n\n[output]\nvtk = true\n"
                                 "vtk_particles = 2\n"), ".", "case")
+    assert "loss fraction over resolved orbits at 2e-06 s:" in capsys.readouterr().out
     assert json.loads(Path("case_summary.json").read_text()) == json.loads(json.dumps(summary, default=float))
     names = {"trace.npz", "orbits.vtu", "boundary.vts", "orbits.png", "losses.png", "energy.png"}
     assert set(summary["files"]) == names
@@ -264,9 +265,10 @@ def test_start_surfaces_zero_one_and_inside(tmp_path, monkeypatch, s, lost):
     assert lost is None or summary["trace"]["lost"] == lost
 
 
-def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch):
+def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(FIELD + '\n[trace]\nmodel = "field_line"\nparticles = 2\ntoroidal_turns = 2\n'), ".", "case")
+    assert "loss fraction over resolved field lines at 12.6 rad:" in capsys.readouterr().out
     assert "poincare.png" in summary["files"] and np.load("case_trace.npz")["poincare_R"].size > 0
 
 

@@ -1,6 +1,0 @@
-# Run from the repository root with python examples/simple_examples/signed_poincare_winding.py.
-iotas = [-0.33, 0.20]    # prescribed rotational transform
-number_of_turns = 12     # full toroidal turns of each trace
-samples_per_turn = 40    # saved points per turn (the phase step must stay below pi)
-major_radius = 1.6
-minor_radius = 0.2
