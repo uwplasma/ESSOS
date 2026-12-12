@@ -295,7 +295,7 @@ volume_m3       that of the start surface  m^3   volume enclosed by the QFM surf
 ntheta          32                               poloidal grid points of the quadratic flux
 nphi            16 nfp                           toroidal grid points over the torus
 max_iterations  50                               Levenberg-Marquardt steps
-tolerance       1e-20                            quadratic flux, half the area mean of (B.n/|B|)^2, at which the search stops
+tolerance       1e-20                            quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops
 ==============  =========================  ====  =================================================================================================
 
 ``[[species]]``

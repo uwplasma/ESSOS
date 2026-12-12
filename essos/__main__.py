@@ -179,7 +179,7 @@ SCHEMA = {
         "nphi": Key("count", Derived("16 nfp"), "", "toroidal grid points over the torus"),
         "max_iterations": Key("count", Library("qfm_surface", "maxiter"), "", "Levenberg-Marquardt steps"),
         "tolerance": Key("positive", Library("qfm_surface", "tol"), "",
-                         "quadratic flux, half the area mean of (B.n/|B|)^2, at which the search stops"),
+                         "quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops"),
     },
     "species": {
         "name": Key("text", "", "", "label"),
