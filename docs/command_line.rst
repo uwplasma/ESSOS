@@ -113,8 +113,8 @@ code 1 and a message that names the failed particles.
     mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
     ``max_abs_B_dot_n_over_B`` on the QFM surface.
 ``trace``
-    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
-    ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
+    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched``,
+    ``unresolved`` (the step budget ran out) and ``failed`` (a non-finite state or criterion); for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
     and ``max_relative_energy_change``.
 
 The arrays of ``trace.npz``, with ``n`` the number of particles or lines and ``m`` the number of saved times:
