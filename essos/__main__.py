@@ -141,7 +141,8 @@ SCHEMA = {
         "net_torque_weight": Key("weight", Library("optimize_coils_for_wout", "net_torque_weight"), "",
                                  "weight of the net torque penalty"),
         "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
-                               "L-BFGS-B evaluations of the objective and its gradient"),
+                               "L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search "
+                               "can end past it"),
     },
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
@@ -309,15 +310,24 @@ STYLE = {"savefig.dpi": 160, "font.size": 9, "axes.titlesize": 9, "legend.fontsi
 COLORS = {"confined": "tab:blue", "lost": "tab:red", "failed": "0.55"}
 
 
+def _file_stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 class Outputs:
     """Files of one run, named ``<stem>_<name>``, and the summary that lists them."""
 
     def __init__(self, stem, settings):
         self.stem, self.settings, self.summary = stem, settings, {"files": {}}
+        self.before = {}
 
     def path(self, name):
+        path = Path(f"{self.stem}_{name}")
+        if path not in self.before:
+            self.before[path] = _file_stamp(path) if path.is_file() else None
         self.summary["files"][name] = None
-        return f"{self.stem}_{name}"
+        return str(path)
 
     def figure(self, name, fig):
         import matplotlib.pyplot as plt
@@ -395,8 +405,15 @@ def optimize(o, vmec, out):
     import numpy as np
 
     from essos.objective_functions import optimize_coils_for_wout
-    print("Starting coil optimization. The first objective evaluation may compile.", flush=True)
-    coils, summary = optimize_coils_for_wout(vmec, **o)
+    from essos.tasks import Heartbeat
+    print("Starting coil optimization. The first objective evaluation may compile.")
+
+    def progress(iteration, evaluations, loss):
+        print(f"optimize: iteration {iteration}, {evaluations} evaluations, loss {loss:.6g}")
+
+    with Heartbeat("optimize"):
+        coils, summary = optimize_coils_for_wout(vmec, **o, progress=progress)
+    print(f"Optimizer stopped: {summary['message']}")
     history = summary.pop("history")
     coils.to_json(out.path("coils.json"))
     out.summary["optimize"] = summary
@@ -407,7 +424,7 @@ def optimize(o, vmec, out):
           f"{max(summary['max_curvatures_per_m']):.3g}/m (max {curvature:.3g}), coil-coil "
           f"{summary['min_coil_coil_distance_m']:.3g} m, coil-boundary {summary['min_coil_boundary_distance_m']:.3g} m, "
           f"force up to {max(summary['max_forces_per_m']) / 1e6:.3g} MN/m, linking number {summary['linking_number']}, "
-          f"on-axis |B| {summary['on_axis_B_T']:.4g} T", flush=True)
+          f"on-axis |B| {summary['on_axis_B_T']:.4g} T")
     if out.settings["vtk"]:
         current = np.repeat(np.asarray(coils.currents), np.asarray(coils.gamma).shape[1] + 1)
         coils.to_vtk(out.path("coils.vtu")[:-4], extra_data={"current_A": current})
@@ -485,7 +502,7 @@ def trace(o, species, vmec, coils, electric_field, out):
     field = vmec if coils is None else BiotSavart(coils)
     lines, rng = o["model"] == "field_line", np.random.default_rng(o["seed"])
     n = len(o["positions"]) if "positions" in o else o["particles"]
-    print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.", flush=True)
+    print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.")
     if "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
     elif o.get("birth") == "volume":
@@ -506,6 +523,7 @@ def trace(o, species, vmec, coils, electric_field, out):
         if coils is not None:
             start = np.asarray(jax.vmap(vmec.to_xyz)(jnp.asarray(start)))
     kwargs = {name: o[key] for key, name in TRACING.items() if key in o}
+    kwargs["progress"] = True
     if lines:
         # Flux coordinates: phi is the parameter. Cartesian: the arclength, 2 pi R per turn at the mean start radius.
         turns, model = o["toroidal_turns"], "FieldLineToroidal" if coils is None else "FieldLineArclength"
@@ -570,7 +588,11 @@ def trace(o, species, vmec, coils, electric_field, out):
                             "max_relative_energy_change": float(np.nanmax(np.where(np.isfinite(error), error, np.nan)))})
     if "lost" in summary:
         print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
-              f"orbits at {times[-1]:.3g} s: {summary['loss_fraction']:.4g}", flush=True)
+              f"orbits at {times[-1]:.3g} s: {summary['loss_fraction']:.4g}")
+    if not lines and np.isfinite(summary["mean_final_energy_eV"]):
+        change = "change" if species else "error"
+        print(f"Energy: {E0:.4g} eV at launch, mean {summary['mean_final_energy_eV']:.4g} eV at the end of each orbit; "
+              f"largest relative {change} {summary['max_relative_energy_change']:.3g}")
     nfp = vmec.nfp if vmec is not None else coils.nfp
     sections = (0.0, np.pi / (2 * nfp), np.pi / nfp)
     if lines:
@@ -580,7 +602,6 @@ def trace(o, species, vmec, coils, electric_field, out):
         saved.update(poincare_R=R.astype(np.float32), poincare_Z=Z.astype(np.float32), poincare_line=line,
                      poincare_phi=phi)
     np.savez_compressed(out.path("trace.npz"), **saved)
-    print(f"Trajectories saved to {out.stem}_trace.npz", flush=True)
     out.summary["trace"] = summary
     if out.settings["vtk"]:
         pick = np.unique(np.linspace(0, n - 1, min(n, out.settings["vtk_particles"])).round().astype(int))
@@ -688,6 +709,48 @@ def _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, 
     out.figure("energy", fig)
 
 
+def _show(value):
+    """A setting as it reads in a case file: numbers in short form, long lists by their length."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, float):
+        return f"{value:.6g}"
+    if isinstance(value, (list, tuple)):
+        flat = [v for row in value for v in (row if isinstance(row, (list, tuple)) else [row])]
+        if len(flat) > 6:
+            return f"[{len(value)} entries]"
+        return "[" + ", ".join(_show(v) for v in value) + "]"
+    return f'"{value}"' if isinstance(value, str) else str(value)
+
+
+def _unused(trace):
+    """Keys of the resolved ``[trace]`` table that this run does not read: those of the other model and birth mode."""
+    lines, given = trace["model"] == "field_line", "positions" in trace
+    unused = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
+              "charge_e", "pitch", "seed"} if lines else {"toroidal_turns"}
+    if given:
+        unused |= {"particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}
+    elif not lines and trace.get("birth") == "volume":
+        unused |= {"s"}
+    elif not lines:
+        unused |= {"birth_density_exponent", "birth_temperature_keV"}
+    return unused
+
+
+def echo(parameters, device, output):
+    """Print the settings the run uses, defaults filled in, before any work starts."""
+    print(f"ESSOS case on {device}; settings with the defaults filled in:")
+    for table in ("field", "optimize", "trace"):
+        if table in parameters:
+            values = settings(table, parameters[table])
+            if table == "trace":
+                values = {k: v for k, v in values.items() if k not in _unused(values)}
+            print(f"  [{table}] " + ", ".join(f"{k} = {_show(v)}" for k, v in values.items()))
+    for table in parameters.get("species", []):
+        print("  [[species]] " + ", ".join(f"{k} = {_show(v)}" for k, v in table.items()))
+    print("  [output] " + ", ".join(f"{k} = {_show(v)}" for k, v in output.items()))
+
+
 def run(parameters, folder=".", name="essos"):
     """Run a parsed case file; relative input paths are read from ``folder``, outputs are named after ``name``.
     Returns the summary that is also written to ``<prefix>_summary.json``."""
@@ -704,13 +767,16 @@ def run(parameters, folder=".", name="essos"):
 
     import essos
     from essos.coils import Coils
+    from essos.tasks import clock
     from essos.fields import ARIES_CS, Vmec
     device = jax.devices()[0]
     out.summary.update(versions={"essos": getattr(essos, "__version__", None) or _version(), "jax": jax.__version__,
                                  "python": platform.python_version()},
                        device=f"{device.platform}{'' if device.platform == 'cpu' else ' ' + device.device_kind} "
                               f"x{jax.device_count()}", wall_time_s={})
-    print(f"Loading magnetic field inputs on {out.summary['device']}.", flush=True)
+    echo(parameters, out.summary["device"], output)
+    print("Loading magnetic field inputs.")
+    started = time.perf_counter()
     vmec = Vmec(files["wout"]) if "wout" in files else None
     if parameters["field"].get("scale_to_aries_cs", vmec is not None and "coils" not in files):
         before = {"volavgB_T": vmec.volavgB, "minor_radius_m": float(vmec.Aminor_p)}
@@ -719,21 +785,38 @@ def run(parameters, folder=".", name="essos"):
                                            "r_scale": ARIES_CS[1] / before["minor_radius_m"]}
     coils = Coils.from_json(files["coils"]) if "coils" in files else None
     failure = None
-    with plt.rc_context(STYLE):
-        if "optimize" in parameters:
-            t = time.perf_counter()
-            coils = optimize(settings("optimize", parameters["optimize"]), vmec, out)
-            out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
-        if "trace" in parameters:
-            t = time.perf_counter()
-            failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                            files.get("electric_field"), out)
-            out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
+    try:
+        with plt.rc_context(STYLE):
+            if "optimize" in parameters:
+                t = time.perf_counter()
+                coils = optimize(settings("optimize", parameters["optimize"]), vmec, out)
+                out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
+            if "trace" in parameters:
+                t = time.perf_counter()
+                failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
+                                files.get("electric_field"), out)
+                out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
+    except Exception:
+        _written(out, failed=True)
+        print(f"Stopped by an error after {clock(time.perf_counter() - started)}.")
+        raise
     out.write_summary()
-    print(f"Summary saved to {out.stem}_summary.json", flush=True)
+    _written(out)
+    print(f"{'Finished with failed orbits' if failure else 'Finished'} in {clock(time.perf_counter() - started)}.")
     if failure:
         raise RuntimeError(failure)
     return out.summary
+
+
+def _written(out, failed=False):
+    """On error, exclude old files whose paths were requested but never written."""
+    paths = [p for p, old in out.before.items() if p.is_file() and (not failed or _file_stamp(p) != old)]
+    if not failed:
+        paths.append(Path(f"{out.stem}_summary.json"))
+    if paths:
+        print("Wrote:")
+        for p in paths:
+            print(f"  {p.resolve()} ({p.stat().st_size} bytes)")
 
 
 def _version():
@@ -754,6 +837,8 @@ def main(cl_args=None):
         return 2
     import matplotlib
     matplotlib.use("Agg")  # figures are only saved
+    if hasattr(sys.stdout, "reconfigure"):  # each status line shows at once, also through a pipe
+        sys.stdout.reconfigure(line_buffering=True)
     path = Path(cl_args[0])
     try:
         with open(path, "rb") as f:
