@@ -17,8 +17,13 @@ print(json.dumps(dict(x64=jax.config.jax_enable_x64, cache=jax.config.jax_compil
 DEFAULT = "default"  # essos/xla in the user cache directory of a fresh home
 
 
+def _cpus():
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+
+
 def _user_cache(home):
-    return os.path.join(home, *(("Library", "Caches") if sys.platform == "darwin" else (".cache",)), "essos", "xla")
+    return os.path.join(home, *(("Library", "Caches") if sys.platform == "darwin" else (".cache",)), "essos", "xla",
+                        f"cpus-{_cpus()}")
 
 
 def _import_state(env, version="0.12.1"):
@@ -59,7 +64,7 @@ def test_import_sets_float64_and_gates_the_compile_cache_on_jaxlib(version, sett
 @pytest.mark.skipif(sys.platform == "darwin" or os.name == "nt", reason="XDG_CACHE_HOME is the Linux convention")
 def test_the_default_cache_follows_xdg_cache_home(tmp_path):
     env = _clean_env(tmp_path) | {"XDG_CACHE_HOME": str(tmp_path / "xdg")}
-    assert _import_state(env)[0]["cache"] == str(tmp_path / "xdg" / "essos" / "xla")
+    assert _import_state(env)[0]["cache"] == str(tmp_path / "xdg" / "essos" / "xla" / f"cpus-{_cpus()}")
     env["XDG_CACHE_HOME"] = "relative/dir"  # the XDG rule: a relative value is ignored
     assert _import_state(env)[0]["cache"] == _user_cache(env["HOME"])
 
@@ -96,7 +101,7 @@ def test_the_user_cache_directory_of_each_platform(platform, name, variable, par
     monkeypatch.setattr(dynamics.os, "name", name)
     if variable:
         monkeypatch.setenv(variable, str(tmp_path / "local"))
-    expected = os.path.join(str(tmp_path), *parts, "essos", "xla")
+    expected = os.path.join(str(tmp_path), *parts, "essos", "xla", f"cpus-{_cpus()}")
     assert dynamics._user_cache_dir() == expected and os.path.isdir(expected)
     if variable:  # no LOCALAPPDATA: no cache directory
         monkeypatch.delenv(variable)
@@ -124,5 +129,19 @@ def test_the_default_falls_back_to_no_cache_with_one_warning(tmp_path, monkeypat
         assert dynamics._default_xla_cache() is None
     monkeypatch.setenv("ESSOS_XLA_CACHE", "")
     assert dynamics._default_xla_cache() == ""
+    monkeypatch.setenv("ESSOS_XLA_CACHE", str(tmp_path / "named"))
+    assert dynamics._default_xla_cache() == str(tmp_path / "named")
+
+
+def test_each_cpu_allocation_has_its_own_default_cache(tmp_path, monkeypatch):
+    """Two affinity sets give two directories; an explicit ESSOS_XLA_CACHE is used as it is, for any allocation."""
+    import essos.dynamics as dynamics
+    monkeypatch.setattr(dynamics.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    paths = []
+    for cpus in ({0, 1}, {0, 1, 2, 3}):
+        monkeypatch.setattr(dynamics.os, "sched_getaffinity", lambda pid, c=cpus: c, raising=False)
+        paths.append(dynamics._user_cache_dir())
+    assert paths == [str(tmp_path / "essos" / "xla" / "cpus-2"), str(tmp_path / "essos" / "xla" / "cpus-4")]
     monkeypatch.setenv("ESSOS_XLA_CACHE", str(tmp_path / "named"))
     assert dynamics._default_xla_cache() == str(tmp_path / "named")

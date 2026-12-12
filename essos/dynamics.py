@@ -19,13 +19,16 @@ def _jaxlib_reloads_cache():
     match = re.match(r"(\d+)\.(\d+)", jaxlib.version.__version__)
     return bool(match) and (int(match[1]), int(match[2])) >= (0, 10)
 def _user_cache_dir():
-    """``essos/xla`` in the platform's per-user cache directory, or None if it cannot be created and written:
-    ``~/Library/Caches`` on macOS, ``%LOCALAPPDATA%`` on Windows, else ``$XDG_CACHE_HOME`` (if absolute) or ``~/.cache``."""
+    """``essos/xla/cpus-<n>`` in the platform's per-user cache directory, or None if it cannot be created and written:
+    ``~/Library/Caches`` on macOS, ``%LOCALAPPDATA%`` on Windows, else ``$XDG_CACHE_HOME`` (if absolute) or ``~/.cache``.
+    ``n`` is the number of CPUs this process may use: a CPU executable keeps the thread count it was compiled for, so
+    one compiled under another allocation and read back from the cache would run with the wrong number of threads."""
     xdg = os.environ.get("XDG_CACHE_HOME", "")
     base = (os.path.join(os.path.expanduser("~"), "Library", "Caches") if sys.platform == "darwin"
             else os.environ.get("LOCALAPPDATA", "") if os.name == "nt"
             else xdg if os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".cache"))
-    path = os.path.join(base, "essos", "xla") if base else ""
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    path = os.path.join(base, "essos", "xla", f"cpus-{cpus}") if base else ""
     try:
         os.makedirs(path, exist_ok=True)
     except OSError:
