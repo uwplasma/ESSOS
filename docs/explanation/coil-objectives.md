@@ -44,8 +44,7 @@ area, half the area average of $(\mathbf B\cdot\mathbf n)^2/\lvert\mathbf B\rver
 flux surface near `surface`, the result lies on it. The coefficients are scaled by $(V_\mathrm{target}/V)^{1/3}$, which
 satisfies the volume constraint exactly, and the sum of squares of one residual per grid point is minimized by
 Levenberg-Marquardt steps with the exact JAX Jacobian. It returns the surface and a `QfmResult` with the
-final quadratic flux, the relative volume error and the iteration count. The idea of optimizing a surface
-against the coil field follows the proposal in pull request 27 by 1caria.
+final quadratic flux, the relative volume error and the iteration count. It needs float64.
 `examples/simple_examples/qfm_surface.py` runs it on an axisymmetric field with circular flux surfaces.
 
 ## Geometry

@@ -1,9 +1,12 @@
 """qfm_surface recovers the exact flux surface of an axisymmetric field whose surfaces are circles."""
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from essos.surfaces import SurfaceRZFourier, qfm_surface
+
+jax.config.update("jax_enable_x64", True)
 
 R0, MINOR = 1.5, 0.3
 NFP = 2
@@ -31,7 +34,6 @@ def test_qfm_recovers_circle():
     flux0 = qfm_surface(CircleField(), surface, volume=target, maxiter=0)[1].quadratic_flux
     result_surface, result = qfm_surface(CircleField(), surface, volume=target)
     assert flux0 > 1e-4
-    # Measured 4e-23: the zero-cost set is curved in the Fourier coefficients, so the last steps are slow.
     assert result.quadratic_flux < 1e-22
     assert result.volume_error < 1e-8
     # the starting surface is untouched
@@ -42,3 +44,13 @@ def test_qfm_recovers_circle():
     radius = np.sqrt(c + a**2 + b**2)
     assert abs(a - R0) < 1e-9 and abs(b) < 1e-9
     assert abs(radius - MINOR) < 1e-9
+
+
+def test_qfm_needs_float64():
+    import pytest
+    jax.config.update("jax_enable_x64", False)
+    try:
+        with pytest.raises(ValueError, match="float64"):
+            qfm_surface(CircleField(), start_surface())
+    finally:
+        jax.config.update("jax_enable_x64", True)

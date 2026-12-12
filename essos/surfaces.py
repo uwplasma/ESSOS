@@ -6,7 +6,6 @@ from typing import NamedTuple
 import numpy as np
 import jax
 import jax.numpy as jnp
-jax.config.update("jax_enable_x64", True)
 from jax.scipy.interpolate import RegularGridInterpolator
 from jax import tree_util, jit, vmap
 from jax.sharding import Mesh
@@ -1080,7 +1079,7 @@ class QfmResult(NamedTuple):
     message: str
 
 
-def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, callback=None):
+def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, ftol=1e-6, callback=None):
     """Quadratic-flux-minimizing surface of ``field`` near ``surface``.
 
     Minimizes ``SquaredFlux(surface, field, 'local') / area``, that is half the area average of
@@ -1089,10 +1088,13 @@ def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, callback=
     by ``(volume / V)^(1/3)``, with ``V`` the volume they enclose. The objective is a sum of squares of
     one residual per grid point, minimized by Levenberg-Marquardt steps with the exact JAX Jacobian; the damping
     also fixes the coefficients that do not change the surface (such as that of ``sin(0)`` in ``Z``).
-    Stops after ``maxiter`` iterations, when the objective is below ``tol``, or when a step lowers it by less than 1%.
+    Stops after ``maxiter`` iterations, when the objective is below ``tol``, or when a step lowers it by less than
+    ``ftol`` of its value. Needs float64 (``jax_enable_x64``).
     ``surface`` is not changed. ``callback(iteration, quadratic_flux, volume_error)`` is called after each
     iteration. Returns ``(optimized surface, QfmResult)``.
     """
+    if not jax.config.jax_enable_x64:
+        raise ValueError('qfm_surface needs float64: call jax.config.update("jax_enable_x64", True) first')
     surface = copy.copy(surface)
     target = float(surface.volume if volume is None else volume)
     x0 = jnp.asarray(surface.dofs)
@@ -1126,7 +1128,7 @@ def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, callback=
                                    rcond=None)[0]
             trial_r, trial_J = (np.asarray(v) for v in residual_and_jacobian(x + step))
             if trial_r @ trial_r < cost:
-                stalled = trial_r @ trial_r > 0.99 * cost
+                stalled = trial_r @ trial_r > (1 - ftol) * cost
                 x, r, J, damping = x + step, trial_r, trial_J, max(damping / 10, 1e-24)
                 break
             damping *= 10
@@ -1136,10 +1138,10 @@ def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, callback=
         if message != "maximum iterations":
             break
         if stalled:
-            message = "stalled"
+            message = "no further decrease"
             break
         if callback is not None:
             callback(iterations, float(r @ r), float(volume_error(x)))
     error = float(volume_error(x))
     surface.dofs = place(x)
-    return surface, QfmResult(float(r @ r), abs(error), iterations, message in ("converged", "stalled"), message)
+    return surface, QfmResult(float(r @ r), abs(error), iterations, message in ("converged", "no further decrease"), message)

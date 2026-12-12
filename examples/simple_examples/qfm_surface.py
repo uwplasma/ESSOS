@@ -6,10 +6,12 @@ enclosed volume, to the circle of that volume. The quadratic flux printed is hal
 """
 import os
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 from essos.surfaces import SurfaceRZFourier, qfm_surface
+jax.config.update("jax_enable_x64", True)
 
 # Inputs
 R0 = 1.5          # m, major radius of the circular flux surfaces
