@@ -100,3 +100,15 @@ def test_qfm_recovers_a_non_axisymmetric_flux_surface(nfp):
         R, Z, phi = np.hypot(section[:, 0], section[:, 1]), section[:, 2], np.arctan2(section[0, 1], section[0, 0])
         centre_R, centre_Z, c = np.linalg.lstsq(np.stack([2 * R, 2 * Z, np.ones_like(R)], 1), R**2 + Z**2, rcond=None)[0]
         assert abs(centre_R - R0 - field.d * np.cos(nfp * phi)) < 1e-9 and abs(centre_Z) < 1e-9
+
+
+def test_qfm_reports_each_step_and_how_it_stopped():
+    calls = []
+    _, result = qfm_surface(CircleField(), start_surface(), maxiter=3, callback=lambda *a: calls.append(a))
+    assert result.message == "maximum iterations" and [c[0] for c in calls] == [1, 2, 3] and not result.success
+    _, result = qfm_surface(CircleField(), start_surface(), ftol=0.999)  # any step lowering by less than 99.9%
+    assert result.message == "no further decrease" and result.success
+    circle = SurfaceRZFourier(jnp.array([R0, 0, 0, MINOR, 0, 0, 0, 0.0]), jnp.array([0, 0, 0, MINOR, 0, 0, 0, 0.0]),
+                              nfp=NFP, mpol=2, ntor=1, ntheta=16, nphi=16, close=False)
+    _, result = qfm_surface(CircleField(), circle, tol=0.0)  # already on the flux surface: no step lowers it
+    assert result.message == "no step lowers the objective" and not result.success
