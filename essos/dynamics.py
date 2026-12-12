@@ -31,12 +31,16 @@ def _user_cache_dir():
     except OSError:
         return None
     return path if path and os.access(path, os.W_OK | os.X_OK) else None
-_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE")
-if _XLA_CACHE is None and _jaxlib_reloads_cache() and not jax.config.jax_compilation_cache_dir:
-    _XLA_CACHE = _user_cache_dir()
-    if _XLA_CACHE is None:
-        warnings.warn("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
-                      "(ESSOS_XLA_CACHE=<directory> names one).", stacklevel=2)
+def _default_xla_cache():
+    """ESSOS_XLA_CACHE if set, else the user cache directory when jaxlib can reload a cache and JAX has none."""
+    path = os.environ.get("ESSOS_XLA_CACHE")
+    if path is None and _jaxlib_reloads_cache() and not jax.config.jax_compilation_cache_dir:
+        path = _user_cache_dir()
+        if path is None:
+            warnings.warn("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
+                          "(ESSOS_XLA_CACHE=<directory> names one).", stacklevel=3)
+    return path
+_XLA_CACHE = _default_xla_cache()
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)

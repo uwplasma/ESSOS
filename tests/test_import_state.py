@@ -101,3 +101,23 @@ def test_the_user_cache_directory_of_each_platform(platform, name, variable, par
     if variable:  # no LOCALAPPDATA: no cache directory
         monkeypatch.delenv(variable)
         assert dynamics._user_cache_dir() is None
+
+
+def test_the_default_falls_back_to_no_cache_with_one_warning(tmp_path, monkeypatch):
+    """In process: a directory that cannot be created gives None, and the default then warns and keeps no cache;
+    ESSOS_XLA_CACHE, empty or named, is taken as it is."""
+    import types
+    import essos.dynamics as dynamics
+    monkeypatch.setattr(dynamics.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "file" / "below"))
+    (tmp_path / "file").write_text("")  # a file where a directory would go
+    assert dynamics._user_cache_dir() is None
+    monkeypatch.setattr(dynamics, "jax", types.SimpleNamespace(config=types.SimpleNamespace(jax_compilation_cache_dir=None)))
+    monkeypatch.setattr(dynamics, "_jaxlib_reloads_cache", lambda: True)
+    monkeypatch.delenv("ESSOS_XLA_CACHE", raising=False)
+    with pytest.warns(UserWarning, match="no writable user cache directory"):
+        assert dynamics._default_xla_cache() is None
+    monkeypatch.setenv("ESSOS_XLA_CACHE", "")
+    assert dynamics._default_xla_cache() == ""
+    monkeypatch.setenv("ESSOS_XLA_CACHE", str(tmp_path / "named"))
+    assert dynamics._default_xla_cache() == str(tmp_path / "named")
