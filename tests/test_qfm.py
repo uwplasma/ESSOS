@@ -91,5 +91,9 @@ def test_qfm_recovers_a_non_axisymmetric_flux_surface(nfp):
     R, phi = np.hypot(xyz[:, 0], xyz[:, 1]), np.arctan2(xyz[:, 1], xyz[:, 0])
     radius = np.hypot(R - R0 - field.d * np.cos(nfp * phi), xyz[:, 2])
     assert np.abs(radius - MINOR).max() < 1e-9
-    # the shift is carried by the n = 1 mode: the axis of the section moves by 2 d between phi = 0 and pi/nfp
-    assert abs(float(surface.rc[1]) - field.d) < 1e-9
+    # Each section is a circle centred on the shifted axis. (Single coefficients are not compared: a change of the
+    # poloidal angle moves them at second order without moving the surface.)
+    for section in np.asarray(surface.gamma):
+        R, Z, phi = np.hypot(section[:, 0], section[:, 1]), section[:, 2], np.arctan2(section[0, 1], section[0, 0])
+        centre_R, centre_Z, c = np.linalg.lstsq(np.stack([2 * R, 2 * Z, np.ones_like(R)], 1), R**2 + Z**2, rcond=None)[0]
+        assert abs(centre_R - R0 - field.d * np.cos(nfp * phi)) < 1e-9 and abs(centre_Z) < 1e-9
