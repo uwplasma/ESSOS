@@ -12,6 +12,7 @@ from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
+WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -22,7 +23,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -128,7 +129,7 @@ def _vtk(path):
     return int(points), {a.get("Name") for a in head.iter("DataArray")}
 
 
-def test_outputs_load_back(tmp_path, monkeypatch):
+def test_outputs_load_back(tmp_path, monkeypatch, capsys):
     """A trace with every output: the files exist, stay small, load back, and the summary on disk is the one returned;
     single-precision trajectories agree with the double-precision end states to 6e-8."""
     import json
@@ -136,6 +137,7 @@ def test_outputs_load_back(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(TRACE + "particles = 3\ntime_s = 2e-6\nsaved_times = 20\n\n[output]\nvtk = true\n"
                                 "vtk_particles = 2\n"), ".", "case")
+    assert "loss fraction over resolved orbits at 2e-06 s:" in capsys.readouterr().out
     assert json.loads(Path("case_summary.json").read_text()) == json.loads(json.dumps(summary, default=float))
     names = {"trace.npz", "orbits.vtu", "boundary.vts", "orbits.png", "losses.png", "energy.png"}
     assert set(summary["files"]) == names
@@ -241,7 +243,7 @@ def test_aries_cs_scaling_is_that_of_vmex_and_the_definitions():
 
 def test_scaling_is_on_with_a_wout_and_off_with_coils_unless_stated(tmp_path, monkeypatch):
     """The default of scale_to_aries_cs is true for a wout alone and false with coils, without an error; false keeps
-    the wout; every example states the key, true only without coils."""
+    the wout. The shared decks in input_files state the key, true only without coils."""
     monkeypatch.chdir(tmp_path)
     trace = "\n[trace]\ns = 0.3\nparticles = 2\ntime_s = 1e-7\n\n[output]\nfigures = false\n"
     on = run(tomllib.loads(f'[field]\nwout = "{QH}"\n' + trace), ".", "on")["aries_cs_scaling"]
@@ -267,9 +269,10 @@ def test_start_surfaces_zero_one_and_inside(tmp_path, monkeypatch, s, lost):
     assert lost is None or summary["trace"]["lost"] == lost
 
 
-def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch):
+def test_field_lines_in_a_wout_field_are_drawn_with_its_boundary(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     summary = run(tomllib.loads(FIELD + '\n[trace]\nmodel = "field_line"\nparticles = 2\ntoroidal_turns = 2\n'), ".", "case")
+    assert "loss fraction over resolved field lines at 12.6 rad:" in capsys.readouterr().out
     assert "poincare.png" in summary["files"] and np.load("case_trace.npz")["poincare_R"].size > 0
 
 
