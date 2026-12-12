@@ -34,17 +34,17 @@ zs = jnp.array([0.0, 0.01, -0.012, MINOR_RADIUS * 0.9, 0.015, 0.01, -0.02, 0.01]
 start = SurfaceRZFourier(rc, zs, nfp=NFP, mpol=2, ntor=1, ntheta=16, nphi=16, close=False)
 volume = 2 * np.pi**2 * R0 * MINOR_RADIUS**2
 print(f"QFM surface: R0={R0} m, a={MINOR_RADIUS} m, nfp={NFP}, mpol=2, ntor=1, target volume={volume:.6f} m^3, "
-      f"max iterations={MAX_ITERATIONS}", flush=True)
+      f"max iterations={MAX_ITERATIONS}")
 surface, result = qfm_surface(CircleField(), start, volume, maxiter=MAX_ITERATIONS,
                               callback=lambda i, flux, error: print(f"iteration {i:3d}  quadratic flux {flux:.3e}  "
-                                                                    f"volume error {error:.1e}", flush=True))
+                                                                    f"volume error {error:.1e}"))
 R, Z = np.asarray(surface.gamma[0, :, 0]), np.asarray(surface.gamma[0, :, 2])
 centre_R, centre_Z, c = np.linalg.lstsq(np.stack([2 * R, 2 * Z, np.ones_like(R)], 1), R**2 + Z**2, rcond=None)[0]
 radius = np.sqrt(c + centre_R**2 + centre_Z**2)
 print(f"Section at phi = 0: centre ({centre_R:.12f}, {centre_Z:.1e}) m, radius {radius:.12f} m; "
-      f"flux surface: centre ({R0}, 0), radius {MINOR_RADIUS}", flush=True)
+      f"flux surface: centre ({R0}, 0), radius {MINOR_RADIUS}")
 print(f"Finished: {result.message}; quadratic flux {result.quadratic_flux:.3e}, volume error {result.volume_error:.1e}, "
-      f"{result.iterations} iterations", flush=True)
+      f"{result.iterations} iterations")
 
 fig, ax = plt.subplots(figsize=(4, 4))
 for s, label in ((start, "start"), (surface, "QFM")):
@@ -53,4 +53,4 @@ for s, label in ((start, "start"), (surface, "QFM")):
 ax.add_patch(plt.Circle((R0, 0), MINOR_RADIUS, fill=False, ls="--", color="k", label="flux surface"))
 ax.set_aspect("equal"); ax.set_xlabel("R (m)"); ax.set_ylabel("Z (m)"); ax.legend()
 fig.savefig(OUTPUT, dpi=150, bbox_inches="tight")
-print(f"Wrote {OUTPUT}", flush=True)
+print(f"Wrote {OUTPUT}")
