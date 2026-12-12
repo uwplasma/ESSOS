@@ -1,0 +1,25 @@
+# A horizontal pencil through the bundled Landreman-Paul QA field.
+# Move the Cartesian injector together with the equilibrium. All lengths are SI.
+[field]
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = false
+
+[injector]
+origins_m = [[12.65, -10.0, 0.1]]
+direction = [0, 1, 0]
+length_m = 20.0
+steps = 128
+energy_eV = 20000
+power_W = 150000
+# Illustrative attenuation coefficients, tapered to zero at the edge.
+# Replace with coefficients for your plasma, beam species and energy.
+s = [0.0, 0.5, 1.0]
+ion_birth_m_inv = [0.28, 0.17, 0.0]
+other_removal_m_inv = [0.02, 0.01, 0.0]
+
+# Remove this table to study neutral transmission alone.
+[trace]
+mass_amu = 1.007276
+charge_e = 1
+time_s = 1e-5
+saved_times = 51

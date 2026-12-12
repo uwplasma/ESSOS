@@ -45,7 +45,7 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, ``[qfm]``, ``[injector]`` or ``[trace]``
   table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
 - ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
@@ -65,6 +65,37 @@ Before anything runs, the case file is checked, and a violation names the table 
 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
+
+Neutral beam penetration
+------------------------
+
+Run ``essos examples/particle_tracing/beam_penetration.toml`` for a 20 keV
+hydrogen beam in the supplied QA equilibrium. The companion Python driver
+compares a short diagnostic pulse with a longer pulse in the same fixed plasma.
+The equilibrium supplies geometry. The two prescribed attenuation profiles
+are illustrative and independent of the magnetic field calculation.
+
+- Set ``scale_to_aries_cs = false``. Place the ray origins and direction in
+  the Cartesian frame of the wout. Extend each ray beyond the far edge to
+  interpret transmitted power as shine-through.
+- Supply removal coefficients in inverse metres on a flux grid from axis
+  to edge. For a channel with target density and effective cross section
+  use their product. Keep the fast-ion birth and other channels disjoint.
+- Each cell removes a fraction :math:`1-\exp(-k\Delta l)` at total coefficient
+  :math:`k`, divided between channels in proportion to their coefficients.
+  This is the optical-depth model in
+  `Nornberg et al., Eq. 9 <https://plasma2.physics.wisc.edu/pub_files/journal/Nornberg1237.pdf>`_.
+  The code uses midpoint geometry. Double ``steps`` until the transmitted
+  power and birth profile converge, especially near grazing incidence.
+- Remove ``[trace]`` to study penetration alone. Otherwise set ion mass,
+  charge and tracking time there. Energy and birth rows come from the injector.
+  For multiple energy components use separate cases with suitable coefficients.
+
+The ``beam.npz`` file includes reusable birth rows, ray coordinates and power
+along each ray. The summary balances incident power against transmitted power,
+fast-ion birth power and other removal. Converting birth power to thermal
+deposition requires slowing down and escape accounting. Predicting diagnostic
+counts also requires an emission model and calibrated viewing geometry.
 
 Beam birth markers
 ------------------
@@ -306,6 +337,23 @@ net_force_weight         0                              weight of the net force 
 net_torque_weight        0                              weight of the net torque penalty
 max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search can end past it
 =======================  =======================  ====  =========================================================================================================
+
+``[injector]``
+
+===================  ========  ====  ==================================================
+key                  default   unit  meaning
+===================  ========  ====  ==================================================
+origins_m            required  m     Cartesian starting points of parallel neutral rays
+direction            required        common Cartesian direction, normalized on input
+length_m             required  m     distance along each ray
+steps                128             equal cells per ray
+energy_eV            required  eV    energy per neutral
+power_W              required  W     total incident beam power
+ray_weights          none            relative ray powers, equal if omitted
+s                    required        normalized toroidal flux grid from 0 to 1
+ion_birth_m_inv      required  1/m   fast-ion birth coefficient on s
+other_removal_m_inv  none      1/m   additional attenuation on s, zero if omitted
+===================  ========  ====  ==================================================
 
 ``[trace]``
 

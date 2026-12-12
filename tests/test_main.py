@@ -37,7 +37,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize], a [qfm] or a [trace] table"),
+    (FIELD, "needs an [optimize], [qfm], [injector] or [trace] table"),
     (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
     (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
@@ -589,6 +589,30 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
     np.testing.assert_allclose(written["zs"], np.asarray(surface.zs), rtol=1e-12, atol=1e-14)
     assert summary["quadratic_flux_final"] == pytest.approx(result.quadratic_flux, rel=1e-10)
     assert "&INDATA" in (tmp_path / "case_qfm_input.vmec").read_text()
+
+
+def test_injector_case_preserves_power_and_rates(tmp_path):
+    from essos.constants import ELEMENTARY_CHARGE
+
+    deck = INPUTS.parent / "particle_tracing" / "beam_penetration.toml"
+    case = tomllib.loads(deck.read_text())
+    case["injector"]["steps"] = 8
+    case["trace"].update(time_s=1e-9, saved_times=2)
+    case["output"] = dict(directory=str(tmp_path), figures=True)
+    summary = run(case, deck.parent, "beam")
+    b = summary["injector"]
+    assert 0 < b["transmitted_W"] < b["injected_W"]
+    assert b["transmitted_W"] + b["ion_birth_W"] + b["other_removed_W"] == pytest.approx(b["injected_W"], rel=1e-12)
+    assert summary["trace"]["launched_rate_s"] * b["energy_eV"] * ELEMENTARY_CHARGE == pytest.approx(b["ion_birth_W"])
+    assert summary["trace"]["launched"] == b["births"] > 0
+    case["trace"]["energy_eV"] = 1
+    with pytest.raises(ValueError, match="supplies both"):
+        check(case, deck.parent)
+    del case["trace"]
+    check(case, deck.parent)
+    case["field"]["scale_to_aries_cs"] = True
+    with pytest.raises(ValueError, match="scale_to_aries_cs"):
+        check(case, deck.parent)
 
 
 def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
