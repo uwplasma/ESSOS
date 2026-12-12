@@ -614,9 +614,23 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
         np.testing.assert_array_equal(out["beam_index"], [0, 1])
         np.testing.assert_array_equal(out["rate_s"], [1., 3.])
         np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
+    inline = np.column_stack((xyz, [B[0], -B[1]], [1., 3.])).tolist()
+    traced = run({**case, "trace": {**case["trace"], "beam": inline}}, folder)["trace"]
+    assert traced["launched_rate_s"] == 4 and traced["excluded_rate_s"] == 0
+    with np.load("essos_trace.npz") as out:
+        np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
     for key in ("s", "pitch", "birth", "particles"):
         with pytest.raises(ValueError, match="beam sets"):
             check({**case, "trace": {**case["trace"], key: dict(s=.1, pitch=.5, birth="surface", particles=1)[key]}})
+    with pytest.raises(ValueError, match="no file"):
+        check(case, tmp_path)
+    with pytest.raises(ValueError, match="beam needs guiding_center"):
+        check({**case, "trace": {"beam": inline, "model": "field_line"}}, folder)
+    with pytest.raises(ValueError, match="energy_eV, mass_amu and charge_e"):
+        check({**case, "trace": {"beam": inline}}, folder)
+    np.save(folder / "positions.npy", xyz)
+    with pytest.raises(ValueError, match="numeric NPZ"):
+        run({**case, "trace": {**case["trace"], "beam": "positions.npy"}}, folder)
     np.savez(folder / "births.npz", xyz_m=xyz)
     with pytest.raises(ValueError, match="direction"):
         run(case, folder)
@@ -641,7 +655,7 @@ def test_beam_excludes_outside_but_refuses_bad_interior_points():
 
     class Field:
         def boundary_distance(self, x):
-            return x[0]
+            return jnp.where(x[0] == 2, jnp.nan, x[0])
 
         def flux_coordinates(self, x):
             return x, x[1]
@@ -649,7 +663,7 @@ def test_beam_excludes_outside_but_refuses_bad_interior_points():
         def B(self, x):
             return x[2] * jnp.array([1., 0., 0.])
 
-    for point, reason in (([-1., 0., 0.], "no positive-rate"), ([0., 0., 0.], "no positive-rate"),
+    for point, reason in (([2., 0., 1.], "nonfinite distance"), ([-1., 0., 0.], "no positive-rate"), ([0., 0., 0.], "no positive-rate"),
                           ([.2, 1., 1.], "cannot resolve"), ([.2, 0., 0.], "magnetic field")):
         with pytest.raises(ValueError, match=reason):
             beam_births(Field(), [point], [[1., 0., 0.]], [1.])
