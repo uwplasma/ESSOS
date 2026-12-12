@@ -278,3 +278,60 @@ def test_like_ion_logarithm_at_equal_temperatures_screens_one_population(z, mass
     v = np.sqrt(3 * T * ELEMENTARY_CHARGE / (mass * PROTON_MASS)) * (1 - 1e-12)  # T_a = T_b, thermal branch
     ln = float(coulomb_logarithm(mass * PROTON_MASS, z * ELEMENTARY_CHARGE, 0, v, jnp.zeros(3), species))
     assert ln == pytest.approx(23 - np.log(z**3 * np.sqrt(n * 1e-6) * T**-1.5), rel=1e-10)
+
+
+# Relativistic reference for the non-relativistic rates: tests/relativistic_rates.py.
+def _relativistic():
+    import sys, pathlib
+    sys.path.insert(0, str(pathlib.Path(__file__).parent))
+    import relativistic_rates
+    return relativistic_rates
+
+
+def test_relativistic_kernel_annihilates_the_relative_velocity_and_the_bath_is_normalised():
+    rel = _relativistic()
+    rng = np.random.default_rng(1)
+    p, q = rng.normal(size=(2, 3, 1))*.3
+    p, q = p[:, None], q[:, None]
+    gp, gq = np.sqrt(1 + np.sum(p**2)), np.sqrt(1 + np.sum(q**2))
+    u, residual = rel.kernel(p, gp, q, gq)
+    assert np.abs(residual).max() < 1e-14*np.abs(u).max()
+    assert np.allclose(u, np.swapaxes(u, 0, 1))
+    uzz, uxx, norm = rel.bath_kernel_averages(0.3, 0.02)
+    assert norm == pytest.approx(1, abs=1e-10) and uzz > 0 and uxx > 0
+
+
+@pytest.mark.parametrize("energy", [50., 100.])
+def test_nonrelativistic_rates_match_the_relativistic_quadrature_at_100_eV(energy):
+    """T/mc^2 = 2e-4 and 2E/mc^2 <= 4e-4: the relative corrections are a few times that, below 1e-3."""
+    ratios = _relativistic().rates_over_essos(energy, 100.)
+    assert ratios == pytest.approx((1., 1., 1.), abs=1e-3)
+
+
+def test_relativistic_gap_scales_with_temperature_at_fixed_speed_over_thermal_speed():
+    """At E = T the leading correction is proportional to T/mc^2: ten times the temperature, ten times the gap."""
+    rel = _relativistic()
+    low, high = (np.array(rel.rates_over_essos(T, T)) - 1 for T in (100., 1000.))
+    assert np.all(low < 0) or np.all(np.abs(low) < 1e-3)  # sign of the 100 eV gaps is set by kinematics
+    assert high/low == pytest.approx(10., rel=0.1)
+
+
+def test_relativistic_signs_and_the_cold_ion_deflection_rate():
+    """Electrons at or above the bath energy scatter less than the non-relativistic rates say (momentum p = gamma m v
+    grows), and on cold ions the deflection rate is exactly 1/gamma^2 of the non-relativistic one."""
+    rel = _relativistic()
+    from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, SPEED_OF_LIGHT
+    mc2 = ELECTRON_MASS*SPEED_OF_LIGHT**2/ELEMENTARY_CHARGE
+    for energy in (1e3, 1e4, 2e4):
+        par, deflect, slow = rel.rates_over_essos(energy, 1e3)
+        assert par < 1 and deflect < 1 and slow < 1
+        assert rel.rates_over_essos(energy, 1e4, "ion")[1] == pytest.approx(1/(1 + energy/mc2)**2, rel=1e-6)
+    assert rel.rates_over_essos(2e4, 1e4)[0] < rel.rates_over_essos(1e4, 1e4)[0] < 1  # grows with energy
+
+
+def test_documented_error_table_matches_the_quadrature():
+    import pathlib
+    rel = _relativistic()
+    text = (pathlib.Path(__file__).parents[1]/"docs/explanation/collisions.md").read_text()
+    for row in rel.error_table():
+        assert row in text
