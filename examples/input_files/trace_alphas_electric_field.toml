@@ -1,0 +1,11 @@
+# Alphas from s = 0.6 of the QA equilibrium, scaled to ARIES-CS size, with the radial electric field Er(rho) of
+# Er.h5, given on the flux surfaces.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+electric_field = "Er.h5"
+scale_to_aries_cs = true
+
+[trace]
+s = 0.6
+particles = 32
+time_s = 1e-4
