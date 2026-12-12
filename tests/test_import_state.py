@@ -112,6 +112,11 @@ def test_the_default_falls_back_to_no_cache_with_one_warning(tmp_path, monkeypat
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "file" / "below"))
     (tmp_path / "file").write_text("")  # a file where a directory would go
     assert dynamics._user_cache_dir() is None
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(dynamics.os, "access", lambda *a: False)  # created, but not writable
+    assert dynamics._user_cache_dir() is None
+    monkeypatch.undo()
+    monkeypatch.setattr(dynamics, "_user_cache_dir", lambda: None)  # as above: no writable directory
     monkeypatch.setattr(dynamics, "jax", types.SimpleNamespace(config=types.SimpleNamespace(jax_compilation_cache_dir=None)))
     monkeypatch.setattr(dynamics, "_jaxlib_reloads_cache", lambda: True)
     monkeypatch.delenv("ESSOS_XLA_CACHE", raising=False)
