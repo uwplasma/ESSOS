@@ -534,6 +534,51 @@ def test_segment_distances_include_segment_interiors():
     np.testing.assert_allclose(objf.segment_distances(a, b), 0.5, rtol=1e-12)
 
 
+@pytest.mark.parametrize("scale", [1e-18, 1e-7, 1.0, 1e7])
+def test_segment_distances_scale_with_the_geometry(scale):
+    a = scale * jnp.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    b = scale * jnp.asarray([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    crossing = objf.segment_distances(a, b)
+    np.testing.assert_allclose(crossing / scale, 0.0, atol=1e-14)
+    np.testing.assert_allclose(objf.segment_distances(a, b.at[:, 2].set(0.5 * scale)) / scale, 0.5, rtol=1e-12)
+    np.testing.assert_allclose(objf.segment_distances(jnp.zeros_like(a), b) / scale, 0.0, atol=1e-14)
+
+
+def _line(scale, p, q):
+    return scale * jnp.asarray([p, q], dtype=float)
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+def test_segment_distances_special_configurations_scale_exactly(scale):
+    base = _line(1, [0, 0, 0], [2, 0, 0])
+    cases = [([1, -1, 0], [1, 1, 0], 0.0),  # crossing
+             ([2, 0, 0], [3, 1, 0], 0.0),  # touching at an endpoint
+             ([0.5, 1, 0], [1.5, 1, 0], 1.0),  # parallel, offset
+             ([0.5, 1, 0], [-1.5, 1, 0], 1.0),  # antiparallel, offset
+             ([1, 0, 0], [3, 0, 0], 0.0),  # collinear, overlapping
+             ([3, 0, 0], [5, 0, 0], 1.0)]  # collinear, separated
+    for p, q, expected in cases:
+        d = objf.segment_distances(scale * base, _line(scale, p, q))
+        assert np.all(np.isfinite(d))
+        np.testing.assert_allclose(d / scale, expected, atol=1e-12)
+
+
+def test_segment_distances_have_finite_gradients_for_parallel_and_collinear_segments():
+    base = _line(1, [0, 0, 0], [2, 0, 0])
+    for p, q in (([0.5, 1, 0], [1.5, 1, 0]), ([1, 0, 0], [3, 0, 0]), ([3, 0, 0], [5, 0, 0])):
+        other = _line(1, p, q)
+        loss = lambda a, b: jnp.sum(objf.segment_distances(a, b))
+        for g in jax.grad(loss, argnums=(0, 1))(base, other):
+            assert np.all(np.isfinite(g))
+
+
+def test_segment_distances_use_finite_ad_at_zero():
+    a = jnp.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    b = jnp.asarray([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    loss = lambda x: jnp.sum(objf.segment_distances(x, b))
+    np.testing.assert_array_equal(jax.jit(jax.grad(loss))(a), 0.0)
+
+
 def test_coil_surface_distances_of_a_poloidal_coil_are_its_clearance():
     from essos.surfaces import surfacerzfourier_from_boundary
 
@@ -549,6 +594,8 @@ def test_coil_surface_distances_of_a_poloidal_coil_are_its_clearance():
 def test_coil_mean_squared_curvature_of_a_circle():
     np.testing.assert_allclose(objf.coil_mean_squared_curvature(_circles([(0.0, 0.0, 0.0)], 2.0)), 0.25,
                                rtol=1e-10)
+
+
 # Frozen-orbit drift measure.
 
 R0, A, B0 = 5.0, 1.0, 5.0

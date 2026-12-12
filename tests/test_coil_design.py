@@ -38,6 +38,16 @@ def test_nominal_design_is_the_coils_and_their_field(coils):
     np.testing.assert_allclose(jax.jit(lambda x: inner(design(x)))(x), inner(design(x)), rtol=1e-13)
 
 
+def test_zero_current_design_keeps_finite_normalized_dofs(coils):
+    nominal = Coils(coils.curves, jnp.zeros_like(coils.dofs_currents_raw))
+    design = CoilDesign(nominal)
+    currents, dofs = jax.jit(lambda x: (design.base_currents_at(x), design.coils_from_x(x).dofs))(design.x0)
+    np.testing.assert_array_equal(currents, 0.0)
+    assert np.all(np.isfinite(dofs))
+    with pytest.raises(ValueError, match="nonzero currents"):
+        CoilDesign(nominal, current_dofs=(0,))
+
+
 def test_extreme_rows_are_the_minima_of_the_point_rows(coils):
     extreme, point = np.asarray(LIMITS.rows(coils)), np.asarray(LIMITS.rows(coils, per_point=True))
     n = coils.dofs_curves.shape[0]

@@ -321,37 +321,43 @@ def _n_base_coils(coils):
 def segment_distances(a, b):
     """Distances between every segment of the closed polygon ``a`` (n, 3) and of ``b`` (m, 3), shape (n, m).
 
-    Exact segment-segment distances (interiors included, not only the vertices), so a clearance sampled at a
-    modest number of points still bounds the true one; the 1e-30 floor keeps the square root differentiable.
+    Interior closest points are included. Parallel and nearly parallel segments use endpoint projections.
+    Distances apply to the sampled polylines. At zero distance the implementation returns a zero AD derivative.
     """
     u, v = jnp.roll(a, -1, axis=0) - a, jnp.roll(b, -1, axis=0) - b
     w = a[:, None] - b[None, :]
-    aa = jnp.maximum(jnp.sum(u * u, axis=-1)[:, None], 1e-30)
-    bb = jnp.maximum(jnp.sum(v * v, axis=-1)[None, :], 1e-30)
+    aa = jnp.sum(u * u, axis=-1)[:, None]
+    bb = jnp.sum(v * v, axis=-1)[None, :]
+    a_safe = jnp.where(aa > 0, aa, 1.0)
+    b_safe = jnp.where(bb > 0, bb, 1.0)
     uv = jnp.einsum("ik,jk->ij", u, v)
     uw, vw = jnp.sum(u[:, None] * w, axis=-1), jnp.sum(v[None, :] * w, axis=-1)
     den = aa * bb - uv * uv
-    safe = jnp.where(den > 1e-24, den, 1.0)
+    skew = den > 1e-14 * aa * bb
+    safe = jnp.where(skew, den, 1.0)
     s, t = (uv * vw - bb * uw) / safe, (aa * vw - uv * uw) / safe
 
     def squared(s, t):
         q = w + s[..., None] * u[:, None] - t[..., None] * v[None, :]
         return jnp.sum(q * q, axis=-1)
 
-    candidates = [squared(jnp.zeros_like(uw), jnp.clip(vw / bb, 0, 1)),
-                  squared(jnp.ones_like(uw), jnp.clip((vw + uv) / bb, 0, 1)),
-                  squared(jnp.clip(-uw / aa, 0, 1), jnp.zeros_like(uw)),
-                  squared(jnp.clip((uv - uw) / aa, 0, 1), jnp.ones_like(uw)),
-                  jnp.where((den > 1e-24) & (s >= 0) & (s <= 1) & (t >= 0) & (t <= 1), squared(s, t), jnp.inf)]
-    return jnp.sqrt(jnp.min(jnp.stack(candidates), axis=0) + 1e-30)
+    interior = skew & (s >= 0) & (s <= 1) & (t >= 0) & (t <= 1)
+    candidates = [squared(jnp.zeros_like(uw), jnp.clip(vw / b_safe, 0, 1)),
+                  squared(jnp.ones_like(uw), jnp.clip((vw + uv) / b_safe, 0, 1)),
+                  squared(jnp.clip(-uw / a_safe, 0, 1), jnp.zeros_like(uw)),
+                  squared(jnp.clip((uv - uw) / a_safe, 0, 1), jnp.ones_like(uw)),
+                  jnp.where(interior, squared(s, t), jnp.inf)]
+    distance_squared = jnp.min(jnp.stack(candidates), axis=0)
+    at_zero = distance_squared == 0
+    return jnp.where(at_zero, 0.0, jnp.sqrt(jnp.where(at_zero, 1.0, distance_squared)))
 
 
 @jit
 def coil_coil_distances(coils):
-    """Distance from each base-coil point to the nearest other coil, every symmetry copy included.
+    """Distance from each base-coil segment to the nearest other coil, including symmetry copies.
 
-    Shape (base coils, points); its minimum is the coil-coil separation, and the per-point values are smooth
-    constraint rows where that minimum switches points.  Coil pairs are mapped one at a time to bound memory.
+    Shape (base coils, segments). The minimum is the sampled coil-coil separation.
+    Coil pairs are mapped one at a time to bound memory.
     """
     gamma = coils.gamma
     indices = jnp.arange(gamma.shape[0])
@@ -366,9 +372,9 @@ def coil_coil_distances(coils):
 
 @jit
 def coil_self_distances(coils):
-    """Distance from each base-coil point to its own coil's non-adjacent segments, shape (base coils, points).
+    """Distance from each base-coil segment to its nonadjacent segments, shape (base coils, segments).
 
-    A positive minimum certifies that no coil intersects itself.
+    These values measure the sampled polyline and can miss intersections of the underlying Fourier curve.
     """
     gamma = coils.gamma[:_n_base_coils(coils)]
     n = gamma.shape[1]

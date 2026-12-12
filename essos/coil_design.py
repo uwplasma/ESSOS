@@ -33,7 +33,7 @@ class CoilDesign:
         self.currents = np.asarray(coils.dofs_currents_raw, dtype=float)
         # a fixed current normalization: the default (the mean |current|) of traced currents would be a tracer
         # in the coils' pytree metadata, which jit cannot hash
-        self.currents_scale = float(np.mean(np.abs(self.currents)))
+        self.currents_scale = float(np.mean(np.abs(self.currents))) or 1.0
         self.current_dofs = tuple(int(i) for i in current_dofs)
         if len(set(self.current_dofs)) != len(self.current_dofs) or any(
                 not 0 <= i < len(self.currents) or self.currents[i] == 0 for i in self.current_dofs):
@@ -89,9 +89,9 @@ class CoilLimits:
     Each row is ``(limit - margin - value) / limit`` (or ``(value - limit - margin) / limit`` for a
     distance): the margins keep a design that SLSQP holds only to its tolerance strictly inside the
     limits.  Curvature, its arc-length mean square and the length are sampled on ``curvature_points``
-    points of each base coil, distances on ``distance_points`` points of every coil (the segment-exact
-    :func:`~essos.objective_functions.coil_coil_distances`, ``coil_self_distances`` and
-    ``coil_surface_distances``).  ``self_clearance`` (m) guards non-intersection, ``min_speed`` (m per unit
+    points of each base coil. Coil-coil and self distances use the closed polylines of ``distance_points``
+    samples, and coil-surface distances compare sampled points. ``self_clearance`` (m) sets a minimum
+    clearance between nonadjacent segments, and ``min_speed`` (m per unit
     angle) a degenerate parametrization.
     """
 
@@ -111,8 +111,7 @@ class CoilLimits:
     def rows(self, coils, *, per_point: bool = False):
         """The coil rows: per base coil its length, peak curvature, mean squared curvature and minimum speed,
         and the coil-coil and self distances.  ``per_point`` gives the curvature and distances one row per
-        sample point instead of their extremes: smooth where the extreme switches points, the smallest of
-        them equal to the extreme row."""
+        sample instead of their extremes. The smallest of each set of rows equals the corresponding extreme row."""
         base = resampled(coils, self.curvature_points, symmetric=False)
         speed = jnp.linalg.norm(base.gamma_dash, axis=-1)
         curves = resampled(coils, self.distance_points)
