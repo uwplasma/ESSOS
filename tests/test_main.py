@@ -597,7 +597,7 @@ def test_injector_case_preserves_power_and_rates(tmp_path):
     deck = INPUTS.parent / "particle_tracing" / "beam_penetration.toml"
     case = tomllib.loads(deck.read_text())
     case["injector"]["steps"] = 8
-    case["trace"].update(time_s=1e-9, saved_times=2)
+    case["trace"].update(time_s=1e-9, saved_times=3)
     case["output"] = dict(directory=str(tmp_path), figures=True)
     summary = run(case, deck.parent, "beam")
     b = summary["injector"]
