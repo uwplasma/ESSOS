@@ -260,20 +260,32 @@ Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.
 
-**Adaptive steps.** `GuidingCenterCollisionsMuAdaptative` solves them with
-SPaRK under a step-size controller whose smallest step is `timestep`. At the
-default `rtol = 1e-8` the local error estimate of a stochastic step is far
-above the tolerance, so every step is held at `timestep`: the model then runs
-as a fixed-step SPaRK scheme at that step, and `rtol` has no effect. For the
-step to adapt, `rtol` and `atol` must approach the error of one stochastic step
-in the state $(v_\parallel, \mu)$, scaled by the speed of light, so the value
-depends on the species and energy; `timestep` is then the smallest step. For a
-1 keV electron on cold heavy ions over $\nu_D t = 0.5$, `rtol = atol = 1e-3`
-with `timestep` $= 10^{-4}/\nu_D$ took 78 accepted steps for one marker instead
-of 5000. Over 16000 markers $\langle P_1(\xi)\rangle$ was then
-$0.373 \pm 0.004$ against the Lorentz value 0.364, a bias of 2.4 standard
-errors, while the default tolerances and `timestep` $= 1.8\times10^{-3}/\nu_D$
-gave $0.365 \pm 0.002$ over 64000 markers.
+**Adaptive steps.** `GuidingCenterCollisionsMuAdaptative` takes an embedded Dopri5
+step of the collisionless part followed by the collision kick of
+`GuidingCenterCollisionsMuFixed`; the Dopri5 error estimate sets the step under a PID controller
+($p = 0.4$, $i = 0.3$) with `rtol` and `atol`. The step is also held to
+$\nu h \le 0.02$, with $\nu$ the largest of $|\nu_D|$, $|\nu_s|$ and $|\nu_\parallel|$
+at the state the step starts from, and is never shorter than `timestep`, the
+resolution of the Brownian path. This is the limit `trace_boozer` uses for its
+adaptive steps, and both take it from `_collisional_step_limit` in
+`essos/boozer.py`. The weak error of the collision kick grows as $\nu h$. In
+runs made outside the test suite, a Maxwellian in a bath at the same
+temperature (1 keV electrons in electrons, 16000 markers, averaged from
+$4/\nu_s$ to $8/\nu_s$) gave $\langle m v^2/2\rangle/T = 1.5012$, 1.5042,
+1.5113, 1.5239 and 1.5588 ($\pm 0.006$) at a limit of 0.005, 0.02, 0.05, 0.1
+and 0.2: a relative heating of about $0.2\,c$ for a limit $c$, so about 0.4%
+at 0.02, one standard error of those runs. The test suite checks the limit of
+0.02 only.
+For a 1 keV electron on cold heavy ions over $\nu_D t = 0.5$ (64000
+markers) the Lorentz moments $\langle P_1\rangle = 0.3650 \pm 0.0018$ and
+$\langle P_2\rangle = 0.0104 \pm 0.0018$ match $0.3639$ and $0.0089$
+(Helander and Sigmar 2002) at each of these limits, and the speed
+stays fixed. One marker takes 27 steps there instead of 5000. The limit bounds
+the collision error only; the orbit error is set by `rtol`. Passing
+`solver=diffrax.SPaRK()` selects instead a solve of the Stratonovich
+equations with SPaRK under a tolerance-only controller (steps between
+`timestep` and $10^{-4}$), at whose default `rtol` every step sits at
+`timestep`.
 
 **Full orbits** (`FullOrbitCollisions`) advance each step by Strang splitting,
 placing a Boris push in $(\mathbf E, \mathbf B)$ between two collision
@@ -364,6 +376,39 @@ For returned `coeff`, use `dV = coeff.ito_drift*dt + coeff.noise@dW`, where
 integrator. Add the Lorentz force separately. The prescribed bath excludes
 field-particle response and the guiding-center coordinate transformation.
 
+## Relativistic error of the rates
+
+The rates above are non-relativistic in the test particle and in the bath. To bound the
+error for electrons, `tests/relativistic_rates.py` integrates the relativistic
+(Beliaev-Budker) test-particle diffusion tensor and the friction it implies over a
+Maxwell-Juttner electron bath (Braams and Karney 1987, 1989), with the
+same Coulomb logarithm on both sides. The relativistic $\nu_\parallel = 2D_{zz}/p^2$ and
+$\nu_D = 2D_{xx}/p^2$ use $p = \gamma m v$, so $\nu_D$ is the pitch-angle diffusion rate;
+$\nu_s = D_{zz}v/(Tp)$ is the Einstein friction term, which is what the ESSOS $\nu_s$
+above is. ESSOS is evaluated at the speed $v$ of the particle. The table gives the ratio of the
+relativistic to the ESSOS rate for an electron of the stated kinetic energy on an electron bath
+of the stated temperature.
+
+| $T_e$ (keV) | $E$ (keV) | $\nu_s$ | $\nu_D$ | $\nu_\parallel$ |
+|---|---|---|---|---|
+| 1 | 1 | 0.999 | 0.997 | 0.997 |
+| 1 | 10 | 0.976 | 0.962 | 0.957 |
+| 1 | 20 | 0.958 | 0.926 | 0.922 |
+| 10 | 1 | 1.003 | 1.000 | 1.001 |
+| 10 | 10 | 0.994 | 0.969 | 0.975 |
+| 10 | 20 | 0.969 | 0.934 | 0.932 |
+| 20 | 1 | 1.007 | 1.003 | 1.005 |
+| 20 | 10 | 1.003 | 0.975 | 0.984 |
+| 20 | 20 | 0.989 | 0.942 | 0.951 |
+
+The gap is of order $T_e/mc^2$ and $E/mc^2$: below $10^{-3}$ for $T_e = E = 100$ eV and
+ten times larger for each tenfold rise in $T_e$ at fixed $E/T_e$. On cold ions, $\nu_D$ is
+smaller than the ESSOS value by exactly $1/\gamma^2$: 0.996, 0.962 and 0.926 at 1, 10 and 20
+keV.
+The non-relativistic rates are therefore adequate to better than 1% for electrons of 1 keV on
+baths up to 20 keV, and to about 3 to 4% at 10 keV; at 20 keV the error reaches 7 to 8%. The
+Coulomb logarithm is not part of this comparison.
+
 ## Checks
 
 - Slowing down of a fast alpha on electrons follows the Spitzer time (Stix
@@ -380,6 +425,7 @@ field-particle response and the guiding-center coordinate transformation.
 ## References
 
 - A. H. Boozer and G. Kuo-Petravic, Phys. Fluids 24, 851 (1981).
+- B. J. Braams and C. F. F. Karney, Phys. Rev. Lett. 59, 1817 (1987); Phys. Fluids B 1, 1355 (1989).
 - P. Helander and D. J. Sigmar, Collisional Transport in Magnetized Plasmas (Cambridge University Press, 2002).
 - E. Hirvijoki, A. J. Brizard, A. Snicker and T. Kurki-Suonio, Phys. Plasmas 20, 092505 (2013).
 - A. S. Richardson, NRL Plasma Formulary (Naval Research Laboratory, 2019).

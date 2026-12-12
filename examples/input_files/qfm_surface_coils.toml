@@ -1,0 +1,11 @@
+# Quadratic-flux-minimizing surface of the QH coils, started on the s = 0.9 flux surface of the equilibrium they
+# were designed for, at the volume that surface encloses. Writes the surface as JSON and as a VMEC input, the
+# cross-sections, the convergence and a summary.
+[field]
+wout = "wout_QH_simple_scaled.nc"
+coils = "ESSOS_biot_savart_QH_simple_scaled.json"
+scale_to_aries_cs = false  # coils have a size of their own
+
+[qfm]
+s = 0.9
+max_iterations = 20

@@ -301,3 +301,74 @@ def test_one_pool_per_device_gives_the_orbits_of_one_device():
     out = subprocess.run([sys.executable, "-c", POOLS_ON_TWO_DEVICES], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def _spirals(n):
+    """n orbits on circles of growing radius whose angular speed grows with the radius; each ends when its angle
+    passes 0.5 + radius, at t = 0.5/r + 1 before tmax = 2, so the pool empties one orbit at a time down to one slot."""
+    y0 = jnp.stack([jnp.array([1.0 + 0.1 * k, 0.0, 0.0]) for k in range(n)])
+    rhs = lambda t, y: jnp.array([-y[1], y[0], 1.0]) * jnp.hypot(y[0], y[1])
+    values = lambda t, y: (0.5 + jnp.hypot(y[0], y[1]) - y[2])[None]
+    return y0, rhs, values
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 7, 15, 16, 17])
+def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
+    """``serial`` changes only the width of the step; the orbits, their event times and failures are the same up to
+    the rounding of the vector lanes."""
+    y0, rhs, values = _spirals(n)
+    run = lambda serial: pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, values, tmax=2.0, serial=serial)
+    (ys, te, ye, hit, failed), (ys1, te1, ye1, hit1, failed1) = run(False), run(True)
+    np.testing.assert_array_equal(hit1, hit)
+    np.testing.assert_array_equal(failed1, failed)
+    assert hit[:, 0].all() and len(np.unique(np.asarray(te))) == n  # every orbit ends on its event, each at its own time
+    # Both widths find the event within the solve's own error of the exact time 0.5 / r + 1 (about 4e-9 at
+    # rtol 1e-10); the widths differ by lane rounding, from 1e-12 on x86 to 2e-9 on Apple silicon.
+    exact = 0.5 / np.hypot(np.asarray(y0)[:, 0], np.asarray(y0)[:, 1]) + 1
+    np.testing.assert_allclose(te, exact, rtol=1e-8)
+    np.testing.assert_allclose(te1, te, rtol=1e-8, atol=0)
+    np.testing.assert_allclose(ye1, ye, rtol=1e-8, atol=1e-8)  # states of order 1, moved by the event time
+    np.testing.assert_array_equal(np.isfinite(ys1), np.isfinite(ys))  # the same saves, and none after an event
+    np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-8, atol=1e-8)
+
+
+def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
+    """The width follows the devices the pool is given: CPU devices step one orbit at a time, an accelerator keeps
+    the vmapped blocks, and a mesh that holds an accelerator keeps them too."""
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+    from essos.dynamics import _on_cpu
+    cpu, gpu = jax.devices("cpu")[0], SimpleNamespace(platform="gpu")
+    assert _on_cpu(cpu) and not _on_cpu(gpu)
+    assert _on_cpu(NamedSharding(Mesh(np.array(jax.devices("cpu")), ("dev",)), PartitionSpec()))
+    assert not _on_cpu(SimpleNamespace(mesh=SimpleNamespace(devices=np.array([cpu, gpu], dtype=object))))
+    seen, original = [], pool.trace
+    monkeypatch.setattr(pool, "trace", lambda *a, **k: seen.append(k.get("serial")) or original(*a, **k))
+    _field_line(initial_conditions=jnp.arange(6, dtype=float).reshape(2, 3))
+    assert seen == [True]
+
+
+def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch):
+    """The VMEC path takes the same width: on CPU devices one slot at a time, with the end states, fates and loss
+    times of the vmapped blocks up to lane rounding over a short trace."""
+    from pathlib import Path
+    from essos.dynamics import _compiled_solver
+    from essos.fields import Vmec
+    wout = Path(__file__).resolve().parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec = Vmec(str(wout), ntheta=8, nphi=8)
+    starts = jnp.array([[0.3, 0.1, 0.2], [0.6, 2.0, 1.0], [0.9, 4.0, 0.5]])
+    particles = Particles(initial_xyz=starts, initial_vparallel_over_v=jnp.array([0.4, -0.7, 0.1]))
+    seen, original = [], pool.trace
+
+    def run(serial):
+        def record(*a, **k):
+            seen.append(k.get("serial"))
+            return original(*a, **(k | {"serial": serial}))
+        monkeypatch.setattr(pool, "trace", record)
+        _compiled_solver.cache_clear()  # a cached solve would not reach the pool again
+        return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5,
+                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False)
+    blocks, one = run(False), run(True)
+    assert seen == [True, True]  # CPU placement asks for one slot at a time
+    np.testing.assert_array_equal(one.lost_times >= 0, blocks.lost_times >= 0)
+    # rtol 1e-8 per step: the lanes differ at rounding, which this short trace grows to about 2e-9 (measured)
+    np.testing.assert_allclose(one.trajectories, blocks.trajectories, rtol=1e-7, atol=1e-12)

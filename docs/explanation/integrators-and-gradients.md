@@ -36,7 +36,7 @@ mixes $s$ and $\theta$.
 | `FullOrbit_Boris` | Boris push | constant, at most `timestep`, shortened so a whole number of steps fits between saves |
 | `GuidingCenterAdaptative`, `FullOrbitAdaptative`, `FieldLineAdaptative`, `FieldLineArclength`, `FieldLineToroidal` | Dopri8 | PID controller, $p = 0.4$, $i = 0.3$, $d = 0$ |
 | `FullOrbitCollisions` | SPaRK | same PID controller, minimum step `timestep` |
-| `GuidingCenterCollisionsMuAdaptative` | SPaRK | PID controller, $p = 0.1$, $i = 0.3$, $d = 0$, steps between `timestep` and $10^{-4}$, clipped to land on the save times |
+| `GuidingCenterCollisionsMuAdaptative` | Dopri5 and collision kick | PID controller, $p = 0.4$, $i = 0.3$, $d = 0$, steps between `timestep` and $0.02/\nu$, clipped to land on the save times |
 
 The other PID settings are Diffrax's (safety 0.9, step factor between 0.2 and
 10). A step at the minimum is accepted whatever its error (`force_dtmin`), and
@@ -150,7 +150,7 @@ over the crossing step.
 |---|---|---|---|
 | `GuidingCenterCollisions` | collision split step | constant | 5 |
 | `GuidingCenterCollisionsMuFixed` | collision split step | constant | 5 |
-| `GuidingCenterCollisionsMuAdaptative` | `SPaRK` | adaptive, see above | 5 |
+| `GuidingCenterCollisionsMuAdaptative` | collision split step, Dopri5 | adaptive, see above | 5 |
 | `FullOrbitCollisions` | `SPaRK` | adaptive, see above | 6 |
 
 The collision split step of the constant-step models is a Heun step of
@@ -160,8 +160,8 @@ $\mu \ge 0$, $|\xi| \le 1$ and $v \ge 0$ and stays finite near rest, and it has 
 order 1 and strong order 1/2. `GuidingCenterCollisionsMuIto` is another name for
 `GuidingCenterCollisionsMuFixed`. The kick uses all five
 components of the Brownian path. The position carries no noise of its own.
-The adaptive guiding-centre model integrates the Stratonovich equations, with
-the noise-induced drift in the drift term.
+The adaptive guiding-centre model takes the same kick after an embedded Dopri5
+step, which sets the step size (see [](collisions.md)).
 
 With the speed and pitch noise $X_1 = g\,\partial_v$ and $X_2 = h\,\partial_\xi$, where
 $g = v\sqrt{\nu_\parallel}$ and $h = \sqrt{(1 - \xi^2)\nu_D}$, the Lie bracket is
@@ -189,7 +189,10 @@ marker's orbit for a fixed seed, or the gradient of a single orbit) converge
 as $\Delta t^{1/2}$; check them by halving `timestep`.
 
 The solver of each stochastic model is set
-by the model; `solver=` does not apply to them. The noise is a Diffrax
+by the model; `solver=` does not apply to them, except that
+`GuidingCenterCollisionsMuAdaptative` given `solver=diffrax.SPaRK()` (or another
+Diffrax SDE solver) integrates the Stratonovich equations with it, with the
+noise-induced drift in the drift term. The noise is a Diffrax
 `VirtualBrownianTree` on $[0, t_{\max}]$ with tolerance $\tfrac12$`timestep`
 and space-time-time Levy area, built from one key per particle
 (`particles.random_keys`). Results therefore do not depend on batching or on

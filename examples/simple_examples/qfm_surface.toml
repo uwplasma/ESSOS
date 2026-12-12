@@ -1,0 +1,13 @@
+# Inputs of qfm_surface.py: an axisymmetric field with circular flux surfaces about (R0, 0), and a perturbed
+# starting surface moved to the flux surface that encloses the volume of the circle of radius minor_radius.
+R0 = 1.5               # m
+minor_radius = 0.3     # m
+nfp = 2
+mpol = 2
+ntor = 1
+ntheta = 16
+nphi = 16
+max_iterations = 30
+# Starting Fourier coefficients, modes (m, n) in order (0,0), (0,1), (1,-1), (1,0), (1,1), (2,-1), (2,0), (2,1).
+rc = [1.55, 0.02, 0.01, 0.33, -0.015, 0.012, 0.02, 0.01]
+zs = [0.0, 0.01, -0.012, 0.27, 0.015, 0.01, -0.02, 0.01]

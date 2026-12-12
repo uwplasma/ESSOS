@@ -54,7 +54,7 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - points per chunk from the free device memory (at most 1 GiB, 200 bytes per point and coil node)
      - A smaller chunk to fit a large surface; ``0`` for all points at once
    * - ``ESSOS_XLA_CACHE``
-     - ``~/.cache/essos/xla``
+     - ``~/.cache/essos/xla`` with jaxlib 0.10 or later, off with older jaxlib
      - The filesystem is slow or small; empty disables it
    * - ``progress=False`` or ``ESSOS_PROGRESS=0``
      - a progress bar on long traces

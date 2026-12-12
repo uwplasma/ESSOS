@@ -36,7 +36,9 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize] or a [trace] table"),
+    (FIELD, "needs an [optimize], a [qfm] or a [trace] table"),
+    (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
+    (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
     (FIELD + "[traec]\n", "unknown table [traec] (did you mean trace?)"),
     (TRACE + "tme_s = 1e-5\n", "unknown key tme_s (did you mean time_s?)"),
@@ -559,3 +561,62 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     assert "lines_trace.npz (3 bytes)" in report
     assert "lines_poincare.png" not in report and "lines_summary.json" not in report
     assert "Stopped by an error after" in report and "figure failed" in err
+
+
+def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch, capsys):
+    """The qfm_surface_coils deck, reduced, through the command line: the surface it writes is the one
+    essos.surfaces.qfm_surface returns for the same start, volume and steps."""
+    import json
+
+    from essos.coils import Coils
+    from essos.fields import BiotSavart, Vmec
+    from essos.surfaces import SurfaceRZFourier, qfm_surface
+    case = _case("qfm_surface_coils.toml")
+    case["qfm"].update(ntheta=12, nphi=24, max_iterations=2)
+    case["field"] = {k: str(INPUTS / v) if isinstance(v, str) else v for k, v in case["field"].items()}
+    monkeypatch.chdir(tmp_path)
+    summary = run(case, ".", "case")["qfm"]
+    printed = capsys.readouterr().out
+    assert "[qfm] s = 0.9" in printed and "qfm: step 2, quadratic flux" in printed and "QFM search stopped" in printed
+    for name in ("qfm_surface.json", "qfm_input.vmec", "qfm_sections.png", "qfm_convergence.png", "summary.json"):
+        assert (tmp_path / f"case_{name}").stat().st_size > 0, name
+    assert summary["steps"] == 2 and summary["quadratic_flux_final"] < summary["quadratic_flux_initial"]
+    start = SurfaceRZFourier.from_vmec(Vmec(case["field"]["wout"]), s=0.9, ntheta=12, nphi=24, close=False)
+    surface, result = qfm_surface(BiotSavart(Coils.from_json(case["field"]["coils"])), start, maxiter=2)
+    written = json.loads((tmp_path / "case_qfm_surface.json").read_text())
+    np.testing.assert_allclose(written["rc"], np.asarray(surface.rc), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(written["zs"], np.asarray(surface.zs), rtol=1e-12, atol=1e-14)
+    assert summary["quadratic_flux_final"] == pytest.approx(result.quadratic_flux, rel=1e-10)
+    assert "&INDATA" in (tmp_path / "case_qfm_input.vmec").read_text()
+
+
+# Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
+# slow (each deck compiles its objective) and runs in the full suite.
+REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times=10),
+           "optimize": dict(max_evaluations=2, segments=16, order=2)}
+FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
+         "optimize": {"coils.json", "coils.png", "optimization.png"}}
+UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
+            WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+                                  ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
+
+
+@pytest.mark.parametrize("name", UNTESTED)
+def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path):
+    """Each deck, with its own settings except the sizes above, writes its files and figures and a summary."""
+    deck = WINDING_CASE if name == WINDING_CASE.stem else INPUTS / f"{name}.toml"
+    case = tomllib.loads(deck.read_text())
+    for table, keys in REDUCED.items():
+        lines = case.get(table, {}).get("model") == "field_line"
+        for key, value in keys.items():
+            if table in case and not (key in ("particles", "time_s") and (lines or "positions" in case[table])) \
+                    and not (key == "toroidal_turns" and not lines):
+                case[table][key] = value
+    case["output"] = dict(case.get("output", {}), directory=str(tmp_path), figures=True)
+    summary = run(case, deck.parent, "case")
+    expected = FILES["optimize"] if "optimize" in case else set()
+    if "trace" in case:
+        expected |= FILES["field_line" if case["trace"].get("model") == "field_line" else "particle"]
+    assert expected <= set(summary["files"]), sorted(summary["files"])
+    assert all((tmp_path / f"case_{file}").stat().st_size > 0 for file in summary["files"])
+    assert (tmp_path / "case_summary.json").is_file()

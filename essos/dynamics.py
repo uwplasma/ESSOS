@@ -1,6 +1,8 @@
 import contextlib
 import os
+import re
 import sys
+import warnings
 from typing import ClassVar
 import types
 import warnings
@@ -9,8 +11,14 @@ jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
 # within a process; maxtime and the save times are constants of it, so a new one compiles: about 4 s on a CPU and
 # 20 s on a GPU. XLA's persistent cache, keyed by the compiled program, serves it from disk in a rerun.
-# ESSOS_XLA_CACHE names the directory; an empty value disables it.
-_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla"))
+# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10:
+# older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes.
+def _jaxlib_reloads_cache():
+    import jaxlib.version
+    match = re.match(r"(\d+)\.(\d+)", jaxlib.version.__version__)
+    return bool(match) and (int(match[1]), int(match[2])) >= (0, 10)
+_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
+                            if _jaxlib_reloads_cache() else "")
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
@@ -37,7 +45,7 @@ from essos.plot import fix_matplotlib_3d
 from essos.poincare import _plot_sections
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
-from essos.boozer import _velocity_kick
+from essos.boozer import MAX_COLLISIONAL_STEP, _collisional_step_limit, _velocity_kick
 
 
 def _B_contravariant(field, points, t=0.0):
@@ -1131,6 +1139,51 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         return terms.terms[0].vf(t0, y0, args)
 
 
+class _AdaptiveCollisionSplitStep(_CollisionSplitStep):
+    """Collisionless guiding-centre step (Dopri5) followed by a collision kick at the new position. The embedded
+    error of the deterministic step controls the step size; ``_CollisionalSteps`` bounds it by the collision rate."""
+
+    def error_order(self, terms):
+        return 5
+
+    def step(self, terms, t0, t1, y0, args, solver_state, made_jump):
+        del solver_state
+        drift, kick = terms.terms
+        ode = diffrax.Dopri5()
+        y_gc, error, _, _, result = ode.step(drift, t0, t1, y0, args, ode.init(drift, t0, t1, y0, args), made_jump)
+        y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
+        return y1, error, dict(y0=y0, y1=y1), None, result
+
+
+class _CollisionalSteps(_EventSteps):
+    """Error-controlled steps of the deterministic part, held to nu h <= MAX_COLLISIONAL_STEP as in ``trace_boozer``
+    (the weak error of the collision kick is of order nu h), with nu the largest collision rate at the state the
+    next step starts from, and never below ``dtmin``, the resolution of the Brownian path."""
+    axis_regular: bool = eqx.field(static=True, default=False)
+    flag: bool = eqx.field(static=True, default=False)
+
+    def _limit(self, y, args):
+        # A step size only: no derivative flows through it (1/nu has none at zero density, nor v at rest).
+        y = jax.lax.stop_gradient(y)
+        state = y[:-1] if self.flag else y
+        native = _from_axis_regular(state) if self.axis_regular else state
+        field, particles, _, species, _ = args
+        points, m = native[:3], particles.mass
+        vpar, mu = SPEED_OF_LIGHT*native[3], SPEED_OF_LIGHT**2*m*jnp.abs(native[4])
+        v = jnp.sqrt(vpar**2 + 2.*mu*field.AbsB(points)/m)
+        limit = _collisional_step_limit(species, m, particles.charge, v, points)
+        return jnp.where(limit > self.dtmin, limit, self.dtmin)  # also at rest, where nu_D is infinite
+
+    def init(self, terms, t0, t1, y0, dt0, args, func, error_order):
+        t1, state = super().init(terms, t0, t1, y0, dt0, args, func, error_order)
+        return t0 + jnp.minimum(t1 - t0, self._limit(y0, args)), state
+
+    def adapt_step_size(self, t0, t1, y0, y1, args, *rest):
+        keep, next_t0, next_t1, jump, state, result = super().adapt_step_size(t0, t1, y0, y1, args, *rest)
+        next_t1 = next_t0 + jnp.minimum(next_t1 - next_t0, self._limit(jnp.where(keep, y1, y0), args))
+        return keep, next_t0, next_t1, jump, state, result
+
+
 class _SPaRKReflectingMu(diffrax.SPaRK):
     """SPaRK with mu reflected at zero after each step. mu = m v_perp^2/2B is the square of a radius in velocity space,
     so a step across mu = 0 is a step through v_perp = 0 and lands at |mu|: the symmetrized scheme for a square-root
@@ -1147,8 +1200,7 @@ class _SPaRKReflectingMu(diffrax.SPaRK):
 _SDE_MODELS = {
     'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
-    'GuidingCenterCollisionsMuAdaptative': (GuidingCenterCollisionsDriftMuStratonovich,
-                                            GuidingCenterCollisionsDiffusionMu, _SPaRKReflectingMu, 5),
+    'GuidingCenterCollisionsMuAdaptative': (_gc_rates_mu, _kick_mu, _AdaptiveCollisionSplitStep, 5),
 }
 # Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
 _POOL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FieldLineAdaptative', 'FieldLineArclength',
@@ -1266,6 +1318,12 @@ class _Static:
                 and all(map(same, self.leaves, other.leaves)))
 
 
+def _on_cpu(place):
+    """Whether ``place`` (a device, or a sharding over a mesh of devices) puts the slot pool on CPU devices only."""
+    devices = place.mesh.devices.flat if hasattr(place, "mesh") else [place]
+    return all(d.platform == "cpu" for d in devices)
+
+
 @lru_cache(maxsize=16)
 def _compiled_solver(static, place, pooled):
     """``jit(vmap(trajectory))`` (``pooled``: the slot pool) of every Tracing with the static part ``static`` and these devices."""
@@ -1276,7 +1334,8 @@ def _compiled_solver(static, place, pooled):
 
     def solve(y0, keys, arrays):
         if pooled:
-            return build(arrays)._pool_solve(y0, place.mesh if isinstance(place, NamedSharding) else None, build, arrays)
+            mesh = place.mesh if isinstance(place, NamedSharding) else None
+            return build(arrays)._pool_solve(y0, mesh, build, arrays, serial=_on_cpu(place))
         return vmap(build(arrays)._trajectory_function())(y0, keys)
     if isinstance(place, NamedSharding):
         every = NamedSharding(place.mesh, PartitionSpec())
@@ -1325,9 +1384,9 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
-    ``GuidingCenterCollisionsMuAdaptative`` never steps below ``timestep``, and at the default ``rtol`` every step
-    sits there, so it behaves as a fixed-step scheme at ``timestep`` and ``rtol`` has no effect; its step adapts
-    once ``rtol`` and ``atol`` approach the error of one stochastic step (about 1e-3 for a 1 keV electron).
+    ``GuidingCenterCollisionsMuAdaptative`` sets its step from the error of the collisionless part, holds it to
+    nu h <= 0.02 for the largest collision rate nu (as ``trace_boozer`` does), and never steps below ``timestep``;
+    ``solver=diffrax.SPaRK()`` selects instead a tolerance-only SPaRK solve of the Stratonovich equations.
 
     Particles are sharded over ``devices`` (default: the devices of this process, ``jax.local_devices()``, so that
     under ``jax.distributed`` each process traces its own particles).
@@ -1546,8 +1605,10 @@ class Tracing():
 
             
         if self._vmec_default:
-            return self._set_vmec_outputs(self.trace())
+            self._set_vmec_outputs(self.trace())
+            return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
         trajectories, events, end_time, end_state, self.failed = self._trace()
+        self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
@@ -1691,6 +1752,30 @@ class Tracing():
         trajectories, events, *_ = result
         return (trajectories, events) if self.stopping_criteria is not None else trajectories
 
+    def _warn_unresolved_collisions(self, trajectories):
+        """Warn when the adaptive mu model held steps at ``timestep`` with nu h above MAX_COLLISIONAL_STEP, judged at
+        the saved states: there the collision kick is not resolved."""
+        if (self.model != 'GuidingCenterCollisionsMuAdaptative' or self.solver is not None
+                or isinstance(trajectories, jax.core.Tracer)):
+            return
+        field, particles, _, species, _ = self.args
+        m = particles.mass
+
+        def nu_h(y):
+            vpar, mu = SPEED_OF_LIGHT*y[3], SPEED_OF_LIGHT**2*m*jnp.abs(y[4])
+            v = jnp.sqrt(vpar**2 + 2.*mu*field.AbsB(y[:3])/m)
+            return MAX_COLLISIONAL_STEP*self.timestep/_collisional_step_limit(species, m, particles.charge, v, y[:3])
+        states = jnp.asarray(trajectories)[..., :5]
+        ok = jnp.isfinite(states).all(-1)
+        values = lax.map(nu_h, jnp.where(ok[..., None], states, states[:, :1]).reshape(-1, 5), batch_size=4096)
+        values = np.where(np.asarray(ok), np.asarray(values).reshape(ok.shape), 0.0)
+        over = (values > MAX_COLLISIONAL_STEP*(1 + 1e-9)).any(-1)
+        if over.any():
+            warnings.warn(f"{self.model}: {int(over.sum())} of {len(over)} markers reached nu*timestep = "
+                          f"{values.max():.3g} at their saved states, above the {MAX_COLLISIONAL_STEP} limit; their steps "
+                          "were held at timestep there, so the collisions are not resolved. A shorter timestep "
+                          "resolves them.", stacklevel=3)
+
     def _trace(self):
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None
         n = len(y0)
@@ -1799,31 +1884,33 @@ class Tracing():
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
-    def _pool_solve(self, y0, mesh, build, arrays):
+    def _pool_solve(self, y0, mesh, build, arrays, serial=False):
         """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool.
 
-        The field and criteria come from ``build(arrays)`` on each device, as ``arrays`` are passed to the pool."""
+        The field and criteria come from ``build(arrays)`` on each device, as ``arrays`` are passed to the pool.
+        ``serial`` (CPU devices) steps the slots of a pool one at a time."""
         def rhs(t, y, arrays):
             tracing = build(arrays)
             return tracing.ODE_term.vector_field(t, y, tracing.args)
         rtol, atol = self._adaptive_tolerances()
         if self._vmec_default:
-            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays)
+            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays, serial)
 
         def values(t, y, arrays):
             tracing = build(arrays)
             return _margin(tracing.condition, t, y, tracing.args)[None]
         ys, t_end, y_end, hit, failed = pool.trace(
-            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,))
+            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,),
+            serial=serial)
         return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
-    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays):
+    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
         start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
         chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
         ys, t_end, end, hit, failed = pool.trace(
             rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
-            self.max_steps, mesh, tmax=self.maxtime, args=(arrays,))
+            self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
         failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
         crossed = (hit[:, 0] & ~failed) | start
@@ -1873,11 +1960,16 @@ class Tracing():
         dt0, model = self.timestep, self.model
         if model in _SDE_MODELS:
             drift, diffusion, solver, dim = _SDE_MODELS[model]
+            # An explicit SDE solver selects the tolerance-controlled solve of the Stratonovich equations instead.
+            tolerance_sde = model == 'GuidingCenterCollisionsMuAdaptative' and self.solver is not None
+            if tolerance_sde:
+                drift, diffusion = GuidingCenterCollisionsDriftMuStratonovich, GuidingCenterCollisionsDiffusionMu
+                solver = _SPaRKReflectingMu if type(self.solver) is diffrax.SPaRK else (lambda: self.solver)
             # A vmapped VMEC segment (the only caller with events) of an orbit that starts at maxtime
             # evaluates the path one step past it.
             bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
-            if solver is _CollisionSplitStep:
+            if not tolerance_sde and issubclass(solver, _CollisionSplitStep):
                 noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag)
             else:
                 noise = ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm)
@@ -1889,10 +1981,12 @@ class Tracing():
         controller = diffrax.ConstantStepSize()
         if model == 'GuidingCenterCollisionsMuAdaptative':
             rtol, atol = self._adaptive_tolerances(flag)
-            controller = ClipStepSizeController(
-                controller=_EventSteps(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol,
-                                       dtmin=dt0, dtmax=1.e-4, force_dtmin=True),
-                step_ts=self.times, store_rejected_steps=self.rejected_steps)
+            steps = (_EventSteps(pcoeff=0.1, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol, dtmin=dt0, dtmax=1.e-4,
+                                 force_dtmin=True) if tolerance_sde else
+                     _CollisionalSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0.0, rtol=rtol, atol=atol, dtmin=dt0,
+                                       force_dtmin=True, axis_regular=self._axis_regular, flag=flag))
+            controller = ClipStepSizeController(controller=steps, step_ts=self.times,
+                                                store_rejected_steps=self.rejected_steps)
         elif model in _ADAPTIVE_MODELS:
             rtol, atol = self._adaptive_tolerances(flag)
             controller = _EventSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0, rtol=rtol, atol=atol,

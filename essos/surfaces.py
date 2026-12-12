@@ -1,11 +1,13 @@
 import os
+import copy
 from functools import lru_cache, partial
 from operator import index
+from typing import NamedTuple
 import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.scipy.interpolate import RegularGridInterpolator
-from jax import tree_util, jit, vmap
+from jax import lax, tree_util, jit, vmap
 from jax.sharding import Mesh
 from solvax.autodiff import chunk_map
 from essos.plot import fix_matplotlib_3d
@@ -1065,3 +1067,85 @@ def signed_distance_from_surface_jax(xyz, surface):
     sign_of_interiorpoint = jnp.sign(jnp.sum((a_point_in_the_surface-gammas[0, :])*n[0, :]))
     signed_dists = mindist * sign_of_interiorpoint
     return signed_dists
+
+
+class QfmResult(NamedTuple):
+    """Outcome of ``qfm_surface``: ``quadratic_flux`` is the final objective, ``volume_error`` the relative
+    deviation of the enclosed volume from its target, ``iterations`` the optimizer iterations."""
+    quadratic_flux: float
+    volume_error: float
+    iterations: int
+    success: bool
+    message: str
+
+
+def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-20, ftol=1e-6, callback=None):
+    """Quadratic-flux-minimizing surface of ``field`` near ``surface``.
+
+    Minimizes ``SquaredFlux(surface, field, 'local') / area``, that is half the area average of
+    ``(B.n)^2 / |B|^2``, over the Fourier coefficients of a copy of ``surface`` with the enclosed volume held at
+    ``volume`` (default: that of ``surface``). The constraint is eliminated exactly: the coefficients are scaled
+    by ``(volume / V)^(1/3)``, with ``V`` the volume they enclose. The objective is a sum of squares of
+    one residual per grid point, minimized by Levenberg-Marquardt steps with the exact JAX Jacobian; the damping
+    also fixes the coefficients that do not change the surface (such as that of ``sin(0)`` in ``Z``).
+    Stops after ``maxiter`` iterations, when the objective is below ``tol``, or when a step lowers it by less than
+    ``ftol`` of its value. Needs float64 (``jax_enable_x64``).
+    ``surface`` is not changed. ``callback(iteration, quadratic_flux, volume_error)`` is called after each
+    iteration. Returns ``(optimized surface, QfmResult)``.
+    """
+    if not jax.config.jax_enable_x64:
+        raise ValueError('qfm_surface needs float64: call jax.config.update("jax_enable_x64", True) first')
+    surface = copy.copy(surface)
+    target = float(surface.volume if volume is None else volume)
+    x0 = jnp.asarray(surface.dofs)
+    weights = jax.grad(lambda v: _surface_mean(surface, v))(jnp.zeros(surface.gamma.shape[:2]))
+
+    def place(x):
+        surface.dofs = x
+        return x * (target / surface.volume) ** (1 / 3)
+
+    def residual(x):
+        surface.dofs = place(x)
+        B = B_on_surface(surface, field)
+        ratio = jnp.sum(B * surface.unitnormal, axis=2) / jnp.linalg.norm(B, axis=2)
+        return (jnp.sqrt(0.5 * weights * surface.area_element / surface.area) * 2 * jnp.pi * ratio).ravel()
+
+    def volume_error(x):
+        surface.dofs = place(x)
+        return surface.volume / target - 1.0
+
+    # One column of the Jacobian per coefficient, a few at a time: all at once a coil field holds one copy of its
+    # point-to-segment arrays per coefficient.
+    jacobian = lambda x: lax.map(lambda v: jax.jvp(residual, (x,), (v,))[1], jnp.eye(x.size), batch_size=8).T
+    residual_and_jacobian = jax.jit(lambda x: (residual(x), jacobian(x)))
+    volume_error = jax.jit(volume_error)
+    x, damping, iterations, message = x0, 1e-3, 0, "maximum iterations"
+    r, J = (np.asarray(v) for v in residual_and_jacobian(x))
+    for iterations in range(1, maxiter + 1):
+        cost = r @ r
+        if cost < tol:
+            message = "converged"
+            break
+        while True:
+            step = np.linalg.lstsq(np.vstack([J, np.sqrt(damping) * np.eye(x.size)]), np.concatenate([-r, np.zeros(x.size)]),
+                                   rcond=None)[0]
+            trial_r, trial_J = (np.asarray(v) for v in residual_and_jacobian(x + step))
+            if trial_r @ trial_r < cost:
+                stalled = trial_r @ trial_r > (1 - ftol) * cost
+                x, r, J, damping = x + step, trial_r, trial_J, max(damping / 10, 1e-24)
+                break
+            damping *= 10
+            if damping > 1e12:
+                message = "no step lowers the objective"
+                break
+        if message != "maximum iterations":
+            break
+        if stalled:
+            message = "no further decrease"
+            break
+        if callback is not None:
+            callback(iterations, float(r @ r), float(volume_error(x)))
+    error = float(volume_error(x))
+    surface.dofs = place(x)
+    steps = iterations - (message == "converged")  # the last pass only checked the objective
+    return surface, QfmResult(float(r @ r), abs(error), steps, message in ("converged", "no further decrease"), message)
