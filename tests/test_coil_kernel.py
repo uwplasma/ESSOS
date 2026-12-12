@@ -168,3 +168,22 @@ def test_the_pool_with_a_boundary_reports_a_blow_up_as_failed_and_not_lost():
                        False, boundary=SurfaceClassifier(surface, h=0.05), rtol=1e-8)
     assert tracing.failed.tolist() == [True, False] and tracing.nonfinite.tolist() == [True, False]
     assert np.isnan(np.asarray(tracing.lost_times)[0]) and int(tracing.total_particles_unresolved) == 1
+
+
+@pytest.mark.skipif(jax.default_backend() != "gpu", reason="needs a CUDA device")
+@pytest.mark.parametrize("model", ["GuidingCenterAdaptative", "FullOrbitAdaptative"])
+def test_the_compiled_kernel_agrees_with_the_slot_pool_on_a_gpu(monkeypatch, model):
+    """The CUDA kernel, not the interpreter, is selected and agrees with the pool to 1e-8 relative.
+
+    The tolerance and its reason are those of the interpreter comparison above.
+    """
+    monkeypatch.setattr(coil_kernel, "_INTERPRET", False)
+    start = np.array([[0.3, 0.1, 0.1], [0.2, -0.2, -0.1], [0.1, 0.3, 0.2]])
+    particles = _particles(start, [0.3, -0.6, 0.9])
+    if model == "FullOrbitAdaptative":
+        particles.to_full_orbit(_circle())
+    assert coil_kernel.unusable(jax.devices()[:1]) is None
+    kernel, reference = (_tracing(_circle(), particles, model, flag, devices=jax.devices()[:1]) for flag in (True, False))
+    a, b = np.asarray(kernel.trajectories), np.asarray(reference.trajectories)
+    scale = np.abs(b).max(axis=(0, 1))
+    np.testing.assert_allclose(a / scale, b / scale, rtol=0, atol=1e-8)
