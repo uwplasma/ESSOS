@@ -66,7 +66,14 @@ not read it.
 Beam birth markers
 ------------------
 
-For a monoenergetic beam, supply the positions of newly born ions and their
+Run ``essos examples/particle_tracing/neutral_beam.toml`` or customize
+``examples/particle_tracing/neutral_beam.py``. Both read the same prescribed
+births along a chord in the bundled Landreman-Paul QA equilibrium. Each row of
+``beam`` gives Cartesian position in metres, direction and birth rate in ions/s.
+To switch machines, change the wout and the birth rows together. Keep the
+equilibrium at its physical scale and match the ion energy, mass and charge.
+
+For a larger monoenergetic beam, supply the positions of newly born ions and their
 directions in the Cartesian frame of the unscaled equilibrium. Save a numeric
 NumPy archive with three arrays, for example
 ``np.savez("beam.npz", xyz_m=positions, direction=velocities, rate_s=rates)``.
@@ -81,7 +88,7 @@ Run one case per energy component.
     scale_to_aries_cs = false
 
     [trace]
-    beam_file = "beam.npz"
+    beam = "beam.npz"
     mass_amu = 1.007276
     charge_e = 1
     energy_eV = 20000
@@ -291,7 +298,7 @@ toroidal_turns          50                                          field lines:
 energy_eV               3.52e+06                              eV    kinetic energy
 mass_amu                4.00151                               amu   mass
 charge_e                2                                     e     charge
-beam_file               none                                        monoenergetic beam births (NPZ with xyz_m, direction and rate_s)
+beam                    none                                        monoenergetic births as rows of x, y, z, dx, dy, dz, rate_s or an NPZ path
 positions               none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
 pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
 seed                    42                                          seed of the random births, pitches and collisions

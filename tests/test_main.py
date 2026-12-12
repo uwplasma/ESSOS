@@ -12,6 +12,7 @@ from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
+BEAM_CASE = INPUTS.parent / "particle_tracing" / "neutral_beam.toml"
 WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
@@ -23,7 +24,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE, BEAM_CASE], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -573,7 +574,7 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
     B = np.asarray(jax.vmap(vmec.B)(q))
     np.savez("births.npz", xyz_m=np.vstack([xyz, xyz[0]*10]), direction=[B[0], -B[1], B[0]], rate_s=[1., 3., 2.])
     case = dict(field=dict(wout=str(WOUT), scale_to_aries_cs=False),
-                trace=dict(beam_file="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
+                trace=dict(beam="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
                            time_s=1e-9, saved_times=2), output=dict(figures=False))
     summary = run(case)["trace"]
     assert summary["launched_rate_s"] == 4 and summary["excluded_rate_s"] == 2
@@ -583,11 +584,13 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
         np.testing.assert_array_equal(out["rate_s"], [1., 3.])
         np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
     for key in ("s", "pitch", "birth", "particles"):
-        with pytest.raises(ValueError, match="beam_file sets"):
+        with pytest.raises(ValueError, match="beam sets"):
             check({**case, "trace": {**case["trace"], key: dict(s=.1, pitch=.5, birth="surface", particles=1)[key]}})
     np.savez("births.npz", xyz_m=xyz)
     with pytest.raises(ValueError, match="direction"):
         run(case)
+    with pytest.raises(ValueError, match="rows of"):
+        check({**case, "trace": {**case["trace"], "beam": [[1, 2, 3]]}})
     case["field"].pop("scale_to_aries_cs")
     with pytest.raises(ValueError, match="scale_to_aries_cs"):
         check(case)
