@@ -573,7 +573,7 @@ def _births(vmec, s, n, rng):
     return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
 
 
-def trace(o, species, vmec, coils, electric_field, out, folder="."):
+def trace(o, species, vmec, coils, electric_field, out):
     """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
     naming the failed orbits, or None."""
     import jax
@@ -595,7 +595,7 @@ def trace(o, species, vmec, coils, electric_field, out, folder="."):
 
         print("Mapping beam births into the equilibrium.")
         if isinstance(o["beam"], str):
-            data = np.load(Path(folder) / o["beam"], allow_pickle=False)
+            data = np.load(o["beam"], allow_pickle=False)
             if not isinstance(data, np.lib.npyio.NpzFile):
                 raise ValueError("beam must be a numeric NPZ archive")
             with data:
@@ -913,8 +913,10 @@ def run(parameters, folder=".", name="essos"):
                 out.summary["wall_time_s"]["qfm"] = time.perf_counter() - t
             if "trace" in parameters:
                 t = time.perf_counter()
-                failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                                files.get("electric_field"), out, folder)
+                options = settings("trace", parameters["trace"])
+                if isinstance(options.get("beam"), str):
+                    options["beam"] = str(Path(folder) / options["beam"])
+                failure = trace(options, parameters.get("species", []), vmec, coils, files.get("electric_field"), out)
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     except Exception:
         _written(out, failed=True)

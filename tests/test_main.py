@@ -601,11 +601,13 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
     q = jnp.array([[0.25, 1., 0.], [0.49, 2., 0.]])
     xyz = np.asarray(jax.vmap(vmec.to_xyz)(q))
     B = np.asarray(jax.vmap(vmec.B)(q))
-    np.savez("births.npz", xyz_m=np.vstack([xyz, xyz[0]*10]), direction=[B[0], -B[1], B[0]], rate_s=[1., 3., 2.])
+    folder = tmp_path / "inputs"
+    folder.mkdir()
+    np.savez(folder / "births.npz", xyz_m=np.vstack([xyz, xyz[0]*10]), direction=[B[0], -B[1], B[0]], rate_s=[1., 3., 2.])
     case = dict(field=dict(wout=str(WOUT), scale_to_aries_cs=False),
                 trace=dict(beam="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
                            time_s=1e-9, saved_times=2), output=dict(figures=False))
-    summary = run(case)["trace"]
+    summary = run(case, folder)["trace"]
     assert summary["launched_rate_s"] == 4 and summary["excluded_rate_s"] == 2
     assert summary["unresolved_rate_s"] == 0 and summary["weighted_loss_fraction"] == 0
     with np.load("essos_trace.npz") as out:
@@ -615,9 +617,9 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
     for key in ("s", "pitch", "birth", "particles"):
         with pytest.raises(ValueError, match="beam sets"):
             check({**case, "trace": {**case["trace"], key: dict(s=.1, pitch=.5, birth="surface", particles=1)[key]}})
-    np.savez("births.npz", xyz_m=xyz)
+    np.savez(folder / "births.npz", xyz_m=xyz)
     with pytest.raises(ValueError, match="direction"):
-        run(case)
+        run(case, folder)
     with pytest.raises(ValueError, match="rows of"):
         check({**case, "trace": {**case["trace"], "beam": [[1, 2, 3]]}})
     case["field"].pop("scale_to_aries_cs")
