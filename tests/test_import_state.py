@@ -27,7 +27,9 @@ DEFAULT = os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
     ("0.12.1", "", None),           # empty disables it
 ])
 def test_import_sets_float64_and_gates_the_compile_cache_on_jaxlib(version, setting, cache, tmp_path):
-    env = {k: v for k, v in os.environ.items() if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS")}
+    # A cache directory JAX already has (JAX_COMPILATION_CACHE_DIR, as CI sets) is left as it is.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS", "JAX_COMPILATION_CACHE_DIR")}
     env.update(JAX_PLATFORMS="cpu", ESSOS_CPU_DEVICES="2")
     named = str(tmp_path / "xla")
     if setting is not None:
