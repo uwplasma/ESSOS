@@ -5,6 +5,12 @@ minor radius a. ``qfm_surface`` starts from a shifted, elliptical, helically per
 enclosed volume, to the circle of that volume. The quadratic flux printed is half the area average of (B.n)^2/|B|^2.
 """
 import os
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -13,11 +19,10 @@ import numpy as np
 from essos.surfaces import SurfaceRZFourier, qfm_surface
 jax.config.update("jax_enable_x64", True)
 
-# Inputs
-R0 = 1.5          # m, major radius of the circular flux surfaces
-MINOR_RADIUS = 0.3  # m, sets the target volume 2 pi^2 R0 a^2
-NFP = 2
-MAX_ITERATIONS = 30
+# Inputs come from qfm_surface.toml next to this script.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "qfm_surface.toml"), "rb") as f:
+    deck = tomllib.load(f)
+R0, MINOR_RADIUS, NFP, MAX_ITERATIONS = deck["R0"], deck["minor_radius"], deck["nfp"], deck["max_iterations"]
 OUTPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qfm_surface.png")
 
 
@@ -29,12 +34,11 @@ class CircleField(eqx.Module):
         return jnp.array([B_R * c - B_phi * s, B_R * s + B_phi * c, B_Z])
 
 
-rc = jnp.array([R0 + 0.05, 0.02, 0.01, MINOR_RADIUS * 1.1, -0.015, 0.012, 0.02, 0.01])
-zs = jnp.array([0.0, 0.01, -0.012, MINOR_RADIUS * 0.9, 0.015, 0.01, -0.02, 0.01])
-start = SurfaceRZFourier(rc, zs, nfp=NFP, mpol=2, ntor=1, ntheta=16, nphi=16, close=False)
+start = SurfaceRZFourier(jnp.array(deck["rc"]), jnp.array(deck["zs"]), nfp=NFP, mpol=deck["mpol"], ntor=deck["ntor"],
+                         ntheta=deck["ntheta"], nphi=deck["nphi"], close=False)
 volume = 2 * np.pi**2 * R0 * MINOR_RADIUS**2
-print(f"QFM surface: R0={R0} m, a={MINOR_RADIUS} m, nfp={NFP}, mpol=2, ntor=1, target volume={volume:.6f} m^3, "
-      f"max iterations={MAX_ITERATIONS}")
+print(f"QFM surface: R0={R0} m, a={MINOR_RADIUS} m, nfp={NFP}, mpol={deck['mpol']}, ntor={deck['ntor']}, "
+      f"target volume={volume:.6f} m^3, max iterations={MAX_ITERATIONS}")
 surface, result = qfm_surface(CircleField(), start, volume, maxiter=MAX_ITERATIONS,
                               callback=lambda i, flux, error: print(f"iteration {i:3d}  quadratic flux {flux:.3e}  "
                                                                     f"volume error {error:.1e}"))
