@@ -48,7 +48,8 @@ print(f"Finished: {result.message}; quadratic flux {result.quadratic_flux:.3e}, 
 
 fig, ax = plt.subplots(figsize=(4, 4))
 for s, label in ((start, "start"), (surface, "QFM")):
-    ax.plot(s.gamma[0, :, 0], s.gamma[0, :, 2], label=label)
+    section = np.asarray(s.gamma[0])
+    ax.plot(*np.append(section, section[:1], axis=0)[:, [0, 2]].T, label=label)  # closed: the grid omits theta = 2 pi
 ax.add_patch(plt.Circle((R0, 0), MINOR_RADIUS, fill=False, ls="--", color="k", label="flux surface"))
 ax.set_aspect("equal"); ax.set_xlabel("R (m)"); ax.set_ylabel("Z (m)"); ax.legend()
 fig.savefig(OUTPUT, dpi=150, bbox_inches="tight")
