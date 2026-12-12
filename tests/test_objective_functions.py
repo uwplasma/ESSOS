@@ -503,6 +503,99 @@ def test_bdotn_constraint_gradient_is_zero_not_nan_when_satisfied(monkeypatch):
 
 
 
+def _circles(centers, radius, n_segments=64, plane="xy"):
+    """ESSOS curves of circles of ``radius`` about ``centers`` (x, y, z), in the xy or xz plane (no symmetry)."""
+    from essos.coils import Curves
+
+    dofs = np.zeros((len(centers), 3, 3))
+    dofs[:, :, 0] = centers
+    dofs[:, 0, 2] = radius                       # x = x0 + r cos(t)
+    dofs[:, 1 if plane == "xy" else 2, 1] = radius  # y or z = r sin(t)
+    return Curves(jnp.asarray(dofs), n_segments=n_segments, nfp=1, stellsym=False)
+
+
+def test_coil_coil_distances_of_coaxial_circles_are_their_spacing():
+    curves = _circles([(0.0, 0.0, 0.0), (0.0, 0.0, 0.3)], 1.0)
+    distances = objf.coil_coil_distances(curves)
+    assert distances.shape == (2, 64)
+    np.testing.assert_allclose(distances, 0.3, rtol=1e-12)
+    gradient = jax.grad(lambda dofs: jnp.min(objf.coil_coil_distances(curves.with_dofs(dofs))))(curves.dofs)
+    assert np.all(np.isfinite(gradient))
+
+
+def test_coil_self_distances_of_a_polygon_circle_are_one_chord():
+    curves = _circles([(0.0, 0.0, 0.0)], 1.0, n_segments=32)
+    np.testing.assert_allclose(objf.coil_self_distances(curves), 2 * np.sin(np.pi / 32), rtol=1e-12)
+
+
+def test_segment_distances_include_segment_interiors():
+    a = jnp.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])  # a closed two-point polygon: the x axis segment, twice
+    b = jnp.asarray([[0.0, -1.0, 0.5], [0.0, 1.0, 0.5]])  # crosses above its midpoint, no vertex nearby
+    np.testing.assert_allclose(objf.segment_distances(a, b), 0.5, rtol=1e-12)
+
+
+@pytest.mark.parametrize("scale", [1e-18, 1e-7, 1.0, 1e7])
+def test_segment_distances_scale_with_the_geometry(scale):
+    a = scale * jnp.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    b = scale * jnp.asarray([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    crossing = objf.segment_distances(a, b)
+    np.testing.assert_allclose(crossing / scale, 0.0, atol=1e-14)
+    np.testing.assert_allclose(objf.segment_distances(a, b.at[:, 2].set(0.5 * scale)) / scale, 0.5, rtol=1e-12)
+    np.testing.assert_allclose(objf.segment_distances(jnp.zeros_like(a), b) / scale, 0.0, atol=1e-14)
+
+
+def _line(scale, p, q):
+    return scale * jnp.asarray([p, q], dtype=float)
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+def test_segment_distances_special_configurations_scale_exactly(scale):
+    base = _line(1, [0, 0, 0], [2, 0, 0])
+    cases = [([1, -1, 0], [1, 1, 0], 0.0),  # crossing
+             ([2, 0, 0], [3, 1, 0], 0.0),  # touching at an endpoint
+             ([0.5, 1, 0], [1.5, 1, 0], 1.0),  # parallel, offset
+             ([0.5, 1, 0], [-1.5, 1, 0], 1.0),  # antiparallel, offset
+             ([1, 0, 0], [3, 0, 0], 0.0),  # collinear, overlapping
+             ([3, 0, 0], [5, 0, 0], 1.0)]  # collinear, separated
+    for p, q, expected in cases:
+        d = objf.segment_distances(scale * base, _line(scale, p, q))
+        assert np.all(np.isfinite(d))
+        np.testing.assert_allclose(d / scale, expected, atol=1e-12)
+
+
+def test_segment_distances_have_finite_gradients_for_parallel_and_collinear_segments():
+    base = _line(1, [0, 0, 0], [2, 0, 0])
+    for p, q in (([0.5, 1, 0], [1.5, 1, 0]), ([1, 0, 0], [3, 0, 0]), ([3, 0, 0], [5, 0, 0])):
+        other = _line(1, p, q)
+        loss = lambda a, b: jnp.sum(objf.segment_distances(a, b))
+        for g in jax.grad(loss, argnums=(0, 1))(base, other):
+            assert np.all(np.isfinite(g))
+
+
+def test_segment_distances_use_finite_ad_at_zero():
+    a = jnp.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    b = jnp.asarray([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    loss = lambda x: jnp.sum(objf.segment_distances(x, b))
+    np.testing.assert_array_equal(jax.jit(jax.grad(loss))(a), 0.0)
+
+
+def test_coil_surface_distances_of_a_poloidal_coil_are_its_clearance():
+    from essos.surfaces import surfacerzfourier_from_boundary
+
+    rbc, zbs = np.zeros((1, 2)), np.zeros((1, 2))
+    rbc[0], zbs[0, 1] = (3.0, 0.5), 0.5
+    surface = surfacerzfourier_from_boundary(jnp.asarray(rbc), jnp.asarray(zbs), 1, ntheta=64, nphi=64)
+    coil = _circles([(3.0, 0.0, 0.0)], 0.8, plane="xz")  # around the torus' cross-section at phi = 0
+    distances = np.asarray(objf.coil_surface_distances(coil, surface))
+    assert distances.shape == (1, 64)
+    assert np.all(distances >= 0.3 - 1e-12) and np.all(distances < 0.3 + 1e-2)
+
+
+def test_coil_mean_squared_curvature_of_a_circle():
+    np.testing.assert_allclose(objf.coil_mean_squared_curvature(_circles([(0.0, 0.0, 0.0)], 2.0)), 0.25,
+                               rtol=1e-10)
+
+
 # Frozen-orbit drift measure.
 
 R0, A, B0 = 5.0, 1.0, 5.0

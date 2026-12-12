@@ -312,6 +312,97 @@ def _symmetry_pairs(coils):
     keep = i != j
     return (i[keep], j[keep]), 0.5 * n / n_base
 
+def _n_base_coils(coils):
+    """Number of base coils in ``coils.gamma``, which lists them before their symmetry copies."""
+    copies = coils.nfp * (2 if coils.stellsym else 1)
+    return max(1, coils.gamma.shape[0] // copies)
+
+
+def segment_distances(a, b):
+    """Distances between every segment of the closed polygon ``a`` (n, 3) and of ``b`` (m, 3), shape (n, m).
+
+    Interior closest points are included. Parallel and nearly parallel segments use endpoint projections.
+    Distances apply to the sampled polylines. At zero distance the implementation returns a zero AD derivative.
+    """
+    u, v = jnp.roll(a, -1, axis=0) - a, jnp.roll(b, -1, axis=0) - b
+    w = a[:, None] - b[None, :]
+    aa = jnp.sum(u * u, axis=-1)[:, None]
+    bb = jnp.sum(v * v, axis=-1)[None, :]
+    a_safe = jnp.where(aa > 0, aa, 1.0)
+    b_safe = jnp.where(bb > 0, bb, 1.0)
+    uv = jnp.einsum("ik,jk->ij", u, v)
+    uw, vw = jnp.sum(u[:, None] * w, axis=-1), jnp.sum(v[None, :] * w, axis=-1)
+    den = aa * bb - uv * uv
+    skew = den > 1e-14 * aa * bb
+    safe = jnp.where(skew, den, 1.0)
+    s, t = (uv * vw - bb * uw) / safe, (aa * vw - uv * uw) / safe
+
+    def squared(s, t):
+        q = w + s[..., None] * u[:, None] - t[..., None] * v[None, :]
+        return jnp.sum(q * q, axis=-1)
+
+    interior = skew & (s >= 0) & (s <= 1) & (t >= 0) & (t <= 1)
+    candidates = [squared(jnp.zeros_like(uw), jnp.clip(vw / b_safe, 0, 1)),
+                  squared(jnp.ones_like(uw), jnp.clip((vw + uv) / b_safe, 0, 1)),
+                  squared(jnp.clip(-uw / a_safe, 0, 1), jnp.zeros_like(uw)),
+                  squared(jnp.clip((uv - uw) / a_safe, 0, 1), jnp.ones_like(uw)),
+                  jnp.where(interior, squared(s, t), jnp.inf)]
+    distance_squared = jnp.min(jnp.stack(candidates), axis=0)
+    at_zero = distance_squared == 0
+    return jnp.where(at_zero, 0.0, jnp.sqrt(jnp.where(at_zero, 1.0, distance_squared)))
+
+
+@jit
+def coil_coil_distances(coils):
+    """Distance from each base-coil segment to the nearest other coil, including symmetry copies.
+
+    Shape (base coils, segments). The minimum is the sampled coil-coil separation.
+    Coil pairs are mapped one at a time to bound memory.
+    """
+    gamma = coils.gamma
+    indices = jnp.arange(gamma.shape[0])
+
+    def from_base(b):
+        def to(j):
+            return jnp.where(j == b, jnp.inf, jnp.min(segment_distances(gamma[b], gamma[j]), axis=1))
+        return jnp.min(jax.lax.map(to, indices), axis=0)
+
+    return jax.lax.map(from_base, indices[:_n_base_coils(coils)])
+
+
+@jit
+def coil_self_distances(coils):
+    """Distance from each base-coil segment to its nonadjacent segments, shape (base coils, segments).
+
+    These values measure the sampled polyline and can miss intersections of the underlying Fourier curve.
+    """
+    gamma = coils.gamma[:_n_base_coils(coils)]
+    n = gamma.shape[1]
+    offset = jnp.abs(jnp.arange(n)[:, None] - jnp.arange(n)[None, :])
+    nonadjacent = jnp.minimum(offset, n - offset) > 1
+    return jax.lax.map(lambda p: jnp.min(jnp.where(nonadjacent, segment_distances(p, p), jnp.inf), axis=1), gamma)
+
+
+@jit
+def coil_surface_distances(coils, surface):
+    """Distance from each coil point (every symmetry copy) to the nearest point of ``surface.gamma``.
+
+    Shape (coils, points); its minimum is the coil-surface clearance.  Points are mapped one at a time to bound
+    memory, and derivatives flow to both the coils and the surface.
+    """
+    targets = surface.gamma.reshape(-1, 3)
+    points = coils.gamma.reshape(-1, 3)
+    distance = jax.lax.map(lambda p: jnp.sqrt(jnp.min(jnp.sum((p - targets) ** 2, axis=1)) + 1e-30), points)
+    return distance.reshape(coils.gamma.shape[:2])
+
+
+@jit
+def coil_mean_squared_curvature(coils):
+    """Arc-length mean of the squared curvature of every coil, shape (coils,)."""
+    speed = jnp.linalg.norm(coils.gamma_dash, axis=-1)
+    return jnp.sum(coils.curvature ** 2 * speed, axis=1) / jnp.sum(speed, axis=1)
+
+
 def compute_candidates(coils, min_separation):
     centers = coils.curves.curves[:, :, 0]
     a_n = coils.curves.curves[:, :, 2 : 2*coils.order+1 : 2]
