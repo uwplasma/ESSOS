@@ -63,6 +63,37 @@ Before anything runs, the case file is checked, and a violation names the table 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
 
+Beam birth markers
+------------------
+
+For a monoenergetic beam, supply the positions of newly born ions and their
+directions in the Cartesian frame of the unscaled equilibrium. Save a numeric
+NumPy archive with three arrays, for example
+``np.savez("beam.npz", xyz_m=positions, direction=velocities, rate_s=rates)``.
+The first two have shape (N, 3), with positions in metres. Only the direction of
+each velocity is used. The N nonnegative source rates are in ions per second.
+Run one case per energy component.
+
+.. code-block:: toml
+
+    [field]
+    wout = "wout.nc"
+    scale_to_aries_cs = false
+
+    [trace]
+    beam_file = "beam.npz"
+    mass_amu = 1.007276
+    charge_e = 1
+    energy_eV = 20000
+    time_s = 1e-6
+
+The trace file retains the zero-based input rows in ``beam_index`` and their
+original ``rate_s``. The summary separates excluded, launched and unresolved
+rates. ``weighted_loss_fraction`` divides lost rate by resolved launched rate,
+or is null if none resolved. The usual plots and ``loss_fraction`` count markers
+equally. A crossing measures orbit loss. Inferring wall heat or plasma heating
+requires additional modeling.
+
 Outputs
 -------
 
@@ -260,6 +291,7 @@ toroidal_turns          50                                          field lines:
 energy_eV               3.52e+06                              eV    kinetic energy
 mass_amu                4.00151                               amu   mass
 charge_e                2                                     e     charge
+beam_file               none                                        monoenergetic beam births (NPZ with xyz_m, direction and rate_s)
 positions               none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
 pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
 seed                    42                                          seed of the random births, pitches and collisions

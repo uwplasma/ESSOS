@@ -559,3 +559,63 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     assert "lines_trace.npz (3 bytes)" in report
     assert "lines_poincare.png" not in report and "lines_summary.json" not in report
     assert "Stopped by an error after" in report and "figure failed" in err
+
+
+def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
+    import jax
+    import jax.numpy as jnp
+    from essos.fields import Vmec
+
+    monkeypatch.chdir(tmp_path)
+    vmec = Vmec(str(WOUT))
+    q = jnp.array([[0.25, 1., 0.], [0.49, 2., 0.]])
+    xyz = np.asarray(jax.vmap(vmec.to_xyz)(q))
+    B = np.asarray(jax.vmap(vmec.B)(q))
+    np.savez("births.npz", xyz_m=np.vstack([xyz, xyz[0]*10]), direction=[B[0], -B[1], B[0]], rate_s=[1., 3., 2.])
+    case = dict(field=dict(wout=str(WOUT), scale_to_aries_cs=False),
+                trace=dict(beam_file="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
+                           time_s=1e-9, saved_times=2), output=dict(figures=False))
+    summary = run(case)["trace"]
+    assert summary["launched_rate_s"] == 4 and summary["excluded_rate_s"] == 2
+    assert summary["unresolved_rate_s"] == 0 and summary["weighted_loss_fraction"] == 0
+    with np.load("essos_trace.npz") as out:
+        np.testing.assert_array_equal(out["beam_index"], [0, 1])
+        np.testing.assert_array_equal(out["rate_s"], [1., 3.])
+        np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
+    for key in ("s", "pitch", "birth", "particles"):
+        with pytest.raises(ValueError, match="beam_file sets"):
+            check({**case, "trace": {**case["trace"], key: dict(s=.1, pitch=.5, birth="surface", particles=1)[key]}})
+    np.savez("births.npz", xyz_m=xyz)
+    with pytest.raises(ValueError, match="direction"):
+        run(case)
+    case["field"].pop("scale_to_aries_cs")
+    with pytest.raises(ValueError, match="scale_to_aries_cs"):
+        check(case)
+
+
+def test_bad_beam_inputs():
+    from essos.neutral_beam import beam_births
+    x = np.ones((1, 3))
+    for d, rate in ((x, [-1]), (x, [0]), (x, [np.nan]), (x*0, [1]), (x, [1, 2])):
+        with pytest.raises(ValueError):
+            beam_births(None, x, d, rate)
+
+
+def test_beam_excludes_outside_but_refuses_bad_interior_points():
+    import jax.numpy as jnp
+    from essos.neutral_beam import beam_births
+
+    class Field:
+        def boundary_distance(self, x):
+            return x[0]
+
+        def flux_coordinates(self, x):
+            return x, x[1]
+
+        def B(self, x):
+            return x[2] * jnp.array([1., 0., 0.])
+
+    for point, reason in (([-1., 0., 0.], "no positive-rate"), ([0., 0., 0.], "no positive-rate"),
+                          ([.2, 1., 1.], "cannot resolve"), ([.2, 0., 0.], "magnetic field")):
+        with pytest.raises(ValueError, match=reason):
+            beam_births(Field(), [point], [[1., 0., 0.]], [1.])
