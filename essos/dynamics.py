@@ -28,7 +28,6 @@ import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
 from essos import pool, tasks
-from essos.progress import Heartbeat, clock
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, Vmec
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -1526,7 +1525,7 @@ class Tracing():
             with jax.default_device(self.devices[0]):
                 return solve(_place_on_devices(y0, inputs), None if keys is None else _place_on_devices(keys, inputs))
 
-        beat = Heartbeat(self.model) if report else contextlib.nullcontext()
+        beat = tasks.Heartbeat(self.model) if report else contextlib.nullcontext()
         if batch >= n:
             if batch > n:
                 index = np.minimum(np.arange(batch), n - 1)
@@ -1536,7 +1535,7 @@ class Tracing():
                 if report:
                     jax.block_until_ready(result)
             if report:
-                beat.say(f"traced {n}/{n} particles in {clock(beat.elapsed)}, {clock(beat.compile_s)} of it compiling.")
+                beat.say(f"traced {n}/{n} particles in {tasks.clock(beat.elapsed)}, {tasks.clock(beat.compile_s)} of it compiling.")
             # Gather the sharded outputs once, so postprocessing can combine them with field arrays on the first device.
             if count > 1:
                 result = tree_util.tree_map(lambda x: device_put(x, self.devices[0]), result)
@@ -1553,7 +1552,7 @@ class Tracing():
                 result = run(y0[index], None if keys is None else keys[index])
                 results.append(tree_util.tree_map(lambda x: np.asarray(x)[:done], result))
                 if report and start == 0:
-                    beat.say(f"first batch finished ({done}/{n} particles) after {clock(beat.elapsed)}.")
+                    beat.say(f"first batch finished ({done}/{n} particles) after {tasks.clock(beat.elapsed)}.")
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 

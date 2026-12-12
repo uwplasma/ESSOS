@@ -19,7 +19,6 @@ s = 0.25 (normalized toroidal flux, 0 the axis, 1 the boundary) of a VMEC equili
 Tables and keys:
 
 """
-import inspect
 import math
 import sys
 import warnings
@@ -406,15 +405,15 @@ def optimize(o, vmec, out):
     import numpy as np
 
     from essos.objective_functions import optimize_coils_for_wout
-    from essos.progress import Heartbeat
+    from essos.tasks import Heartbeat
     print("Starting coil optimization. The first objective evaluation may compile.")
-    extra = {}
-    if "progress" in inspect.signature(optimize_coils_for_wout).parameters:
-        def extra_progress(iteration, evaluations, loss):
-            print(f"optimize: iteration {iteration}, {evaluations} evaluations, loss {loss:.6g}")
-        extra["progress"] = extra_progress
+
+    def progress(iteration, evaluations, loss):
+        print(f"optimize: iteration {iteration}, {evaluations} evaluations, loss {loss:.6g}")
+
     with Heartbeat("optimize"):
-        coils, summary = optimize_coils_for_wout(vmec, **o, **extra)
+        coils, summary = optimize_coils_for_wout(vmec, **o, progress=progress)
+    print(f"Optimizer stopped: {summary['message']}")
     history = summary.pop("history")
     coils.to_json(out.path("coils.json"))
     out.summary["optimize"] = summary
@@ -768,7 +767,7 @@ def run(parameters, folder=".", name="essos"):
 
     import essos
     from essos.coils import Coils
-    from essos.progress import clock
+    from essos.tasks import clock
     from essos.fields import ARIES_CS, Vmec
     device = jax.devices()[0]
     out.summary.update(versions={"essos": getattr(essos, "__version__", None) or _version(), "jax": jax.__version__,
