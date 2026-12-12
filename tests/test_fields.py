@@ -41,9 +41,21 @@ def test_biot_savart_coil_chunks_have_the_gradient_of_the_direct_sum():
         for got, ref in zip(jax.grad(loss, argnums=(0, 1, 2))(*args, chunk), reference):
             assert jnp.allclose(got, ref, rtol=1e-12, atol=1e-18)
 
-@pytest.mark.parametrize("n_coils, reference_chunk", [(12, 8), (16, 8), (17, 4)])
+@pytest.mark.parametrize("backend, n_coils, chunk, remaining", [
+    ("cpu", 8, None, []), ("cpu", 9, None, []), ("cpu", 10, None, []),
+    ("cpu", 11, None, [1]), ("cpu", 12, None, [1]), ("cpu", 16, None, [1]),
+    ("cpu", 17, None, [2]),
+    ("cpu", 10, 8, [1]), ("cpu", 11, 11, []), ("gpu", 11, None, []),
+])
+def test_biot_savart_coil_chunk_dispatch(monkeypatch, backend, n_coils, chunk, remaining):
+    # The first chunk is evaluated outside the scan.
+    monkeypatch.setattr(jax, "default_backend", lambda: backend)
+    gamma = jnp.ones((n_coils, 4, 3))
+    trace = jax.make_jaxpr(lambda g: _biot_savart(jnp.zeros(3), g, g, jnp.ones(n_coils), chunk))(gamma)
+    assert [eq.params["length"] for eq in trace.jaxpr.eqns if eq.primitive.name == "scan"] == remaining
+
+@pytest.mark.parametrize("n_coils, reference_chunk", [(9, 8), (10, 8), (11, 11), (17, 4)])
 def test_biot_savart_default_coil_chunk_matches_other_chunks_in_value_jvp_and_vjp(n_coils, reference_chunk):
-    # On CPU 12 and 16 coils are one step by default against two steps of 8; 17 coils are three steps of 8 against five of 4.
     keys = random.split(random.PRNGKey(1), 3)
     args = (random.uniform(keys[0], (n_coils, 16, 3), minval=-1.0, maxval=1.0),
             random.uniform(keys[1], (n_coils, 16, 3)), random.uniform(keys[2], (n_coils,), minval=0.5, maxval=1.5))
@@ -51,9 +63,11 @@ def test_biot_savart_default_coil_chunk_matches_other_chunks_in_value_jvp_and_vj
     field = lambda chunk: lambda *a: _biot_savart(point, *a, chunk)
     scale = float(jnp.max(jnp.abs(field(None)(*args))))
     np.testing.assert_allclose(field(None)(*args), field(reference_chunk)(*args), rtol=1e-13, atol=1e-14 * scale)
-    tangents = tuple(jnp.ones_like(a) for a in args)
-    np.testing.assert_allclose(jax.jvp(field(None), args, tangents)[1], jax.jvp(field(reference_chunk), args, tangents)[1],
-                               rtol=1e-12, atol=1e-13 * scale)
+    for i in range(len(args)):
+        tangents = tuple(jnp.ones_like(a) if i == j else jnp.zeros_like(a) for j, a in enumerate(args))
+        np.testing.assert_allclose(jax.jvp(field(None), args, tangents)[1],
+                                   jax.jvp(field(reference_chunk), args, tangents)[1],
+                                   rtol=1e-12, atol=1e-13 * scale)
     loss = lambda chunk: lambda *a: jnp.sum(field(chunk)(*a) ** 2)
     for got, ref in zip(jax.grad(loss(None), argnums=(0, 1, 2))(*args), jax.grad(loss(reference_chunk), argnums=(0, 1, 2))(*args)):
         np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-13 * float(jnp.max(jnp.abs(ref))))
