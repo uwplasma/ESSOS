@@ -1,6 +1,7 @@
 import contextlib
 import os
 import sys
+import warnings
 from typing import ClassVar
 import types
 import jax
@@ -36,7 +37,7 @@ from essos.plot import fix_matplotlib_3d
 from essos.poincare import _plot_sections
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
-from essos.boozer import _collisional_step_limit, _velocity_kick
+from essos.boozer import MAX_COLLISIONAL_STEP, _collisional_step_limit, _velocity_kick
 
 
 
@@ -1368,8 +1369,10 @@ class Tracing():
 
             
         if self._vmec_default:
-            return self._set_vmec_outputs(self.trace())
+            self._set_vmec_outputs(self.trace())
+            return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
         trajectories, events, end_time, end_state, self.failed = self._trace()
+        self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
@@ -1491,6 +1494,30 @@ class Tracing():
             return result
         trajectories, events, *_ = result
         return (trajectories, events) if self.stopping_criteria is not None else trajectories
+
+    def _warn_unresolved_collisions(self, trajectories):
+        """Warn when the adaptive mu model held steps at ``timestep`` with nu h above MAX_COLLISIONAL_STEP, judged at
+        the saved states: there the collision kick is not resolved."""
+        if (self.model != 'GuidingCenterCollisionsMuAdaptative' or self.solver is not None
+                or isinstance(trajectories, jax.core.Tracer)):
+            return
+        field, particles, _, species, _ = self.args
+        m = particles.mass
+
+        def nu_h(y):
+            vpar, mu = SPEED_OF_LIGHT*y[3], SPEED_OF_LIGHT**2*m*jnp.abs(y[4])
+            v = jnp.sqrt(vpar**2 + 2.*mu*field.AbsB(y[:3])/m)
+            return MAX_COLLISIONAL_STEP*self.timestep/_collisional_step_limit(species, m, particles.charge, v, y[:3])
+        states = jnp.asarray(trajectories)[..., :5]
+        ok = jnp.isfinite(states).all(-1)
+        values = lax.map(nu_h, jnp.where(ok[..., None], states, states[:, :1]).reshape(-1, 5), batch_size=4096)
+        values = np.where(np.asarray(ok), np.asarray(values).reshape(ok.shape), 0.0)
+        over = (values > MAX_COLLISIONAL_STEP*(1 + 1e-9)).any(-1)
+        if over.any():
+            warnings.warn(f"{self.model}: {int(over.sum())} of {len(over)} markers reached nu*timestep = "
+                          f"{values.max():.3g} at their saved states, above the {MAX_COLLISIONAL_STEP} limit; their steps "
+                          "were held at timestep there, so the collisions are not resolved. A shorter timestep "
+                          "resolves them.", stacklevel=3)
 
     def _trace(self):
         y0, keys = self.initial_conditions, self.particles.random_keys if self.particles else None

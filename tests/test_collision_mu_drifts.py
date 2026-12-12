@@ -721,10 +721,15 @@ def _electron_on_heavy_ions(n, density=1e20, xi0=0.6):
 
 def test_adaptive_mu_model_without_collisions_keeps_speed_and_pitch():
     """At zero bath density every rate is zero: the step limit is infinite and the kick changes nothing, so in the
-    uniform field v_par and mu keep their start values and the guiding centre moves by v_par t along B."""
+    uniform field v_par and mu keep their start values and the guiding centre moves by v_par t along B, with no
+    warning about unresolved collisions."""
+    import warnings
     species, particles = _electron_on_heavy_ions(4, density=0.0)
     T = 1e-6
-    y, tr = _adaptive_mu_trace(species, particles, T)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        y, tr = _adaptive_mu_trace(species, particles, T)
+    assert not [w for w in caught if "not resolved" in str(w.message)]
     y0 = np.asarray(tr.initial_conditions)
     assert np.isfinite(y).all()
     np.testing.assert_allclose(y[:, 3:], y0[:, 3:], rtol=1e-12)
@@ -734,10 +739,21 @@ def test_adaptive_mu_model_without_collisions_keeps_speed_and_pitch():
 def test_adaptive_mu_model_steps_at_timestep_when_collisions_are_unresolved():
     """At 1e26 m^-3 a step of timestep = 1e-8 s is about 1.8 deflection times, far above the 0.02 limit: every step
     sits at timestep, the floor, and the markers stay finite with mu >= 0. Over 2e-7 s the drag, nu_s t = 2e-3, and
-    the energy scattering on the ions keep every speed within 2% of the start."""
+    the energy scattering on the ions keep every speed within 2% of the start. The run warns once, naming every
+    marker and the largest nu*timestep: at least nu * 1e-8 at the start speed, and within 10% of it."""
     import diffrax
+    from essos.dynamics import _collision_rates
     species, particles = _electron_on_heavy_ions(64, density=1e26)
-    y, tr = _adaptive_mu_trace(species, particles, 2e-7)
+    with pytest.warns(UserWarning, match="not resolved") as caught:
+        y, tr = _adaptive_mu_trace(species, particles, 2e-7)
+    message = [str(w.message) for w in caught if "not resolved" in str(w.message)]
+    assert len(message) == 1 and "64 of 64 markers" in message[0]
+
+    class Electron:
+        mass, charge = particles.mass, -Q
+    nu = max(abs(float(r)) for r in _collision_rates(float(particles.total_speed), X0, Electron, species)[:3])
+    largest = float(message[0].split("nu*timestep = ")[1].split(" ")[0])
+    assert nu * 1e-8 * (1 - 1e-3) <= largest <= nu * 1e-8 * 1.1  # the start state is saved; v falls by under 2%
     from essos.constants import ELECTRON_MASS
     v = np.sqrt((y[:, 3] * SPEED_OF_LIGHT)**2 + 2 * y[:, 4] * SPEED_OF_LIGHT**2 * B0)
     assert np.isfinite(y).all() and (y[:, 4] >= 0).all()
