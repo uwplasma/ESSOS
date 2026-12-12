@@ -79,3 +79,25 @@ def test_without_a_writable_cache_directory_traces_compile_every_run(tmp_path):
 def test_a_cache_directory_jax_already_has_is_kept(tmp_path):
     env = _clean_env(tmp_path) | {"JAX_COMPILATION_CACHE_DIR": str(tmp_path / "jax")}
     assert _import_state(env)[0]["cache"] == str(tmp_path / "jax")
+
+
+@pytest.mark.parametrize("platform, name, variable, parts", [
+    ("linux", "posix", None, (".cache",)),
+    ("darwin", "posix", None, ("Library", "Caches")),
+    ("win32", "nt", "LOCALAPPDATA", ("local",)),
+])
+def test_the_user_cache_directory_of_each_platform(platform, name, variable, parts, tmp_path, monkeypatch):
+    """The platform rule, with the platform faked (Windows is not run in CI): macOS ~/Library/Caches, Windows
+    %LOCALAPPDATA%, others $XDG_CACHE_HOME or ~/.cache; essos/xla inside, created."""
+    import essos.dynamics as dynamics
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setattr(dynamics.sys, "platform", platform)
+    monkeypatch.setattr(dynamics.os, "name", name)
+    if variable:
+        monkeypatch.setenv(variable, str(tmp_path / "local"))
+    expected = os.path.join(str(tmp_path), *parts, "essos", "xla")
+    assert dynamics._user_cache_dir() == expected and os.path.isdir(expected)
+    if variable:  # no LOCALAPPDATA: no cache directory
+        monkeypatch.delenv(variable)
+        assert dynamics._user_cache_dir() is None
