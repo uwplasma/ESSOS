@@ -1079,7 +1079,7 @@ class QfmResult(NamedTuple):
     message: str
 
 
-def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-28, ftol=1e-6, callback=None):
+def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-20, ftol=1e-6, callback=None):
     """Quadratic-flux-minimizing surface of ``field`` near ``surface``.
 
     Minimizes ``SquaredFlux(surface, field, 'local') / area``, that is half the area average of

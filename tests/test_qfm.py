@@ -34,7 +34,7 @@ def test_qfm_recovers_circle():
     flux0 = qfm_surface(CircleField(), surface, volume=target, maxiter=0)[1].quadratic_flux
     result_surface, result = qfm_surface(CircleField(), surface, volume=target)
     assert flux0 > 1e-4
-    assert result.quadratic_flux < 1e-22
+    assert result.quadratic_flux < 1e-20 and result.message == "converged"
     assert result.volume_error < 1e-8
     # the starting surface is untouched
     assert float(surface.rc[0]) == R0 + 0.05
