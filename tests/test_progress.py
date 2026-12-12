@@ -1,4 +1,4 @@
-"""Progress reporting: the heartbeat of a long wait, the quiet default of library calls, and what the command line
+"""Progress reporting: the heartbeat of a long wait, explicit quiet mode for library calls, and what the command line
 prints at the start and the end of a case."""
 import io
 import time
@@ -36,7 +36,7 @@ def test_heartbeat_reports_elapsed_time_and_compilations_and_nothing_for_a_short
     assert quiet.getvalue() == ""
 
 
-def test_library_tracing_is_quiet_unless_asked(capsys, monkeypatch):
+def test_library_tracing_respects_the_progress_flag(capsys, monkeypatch):
     """Tracing(progress=False) writes nothing to stdout or stderr; progress=True names the model and reports the end."""
     from essos.coils import Coils
     from essos.dynamics import Tracing
@@ -92,3 +92,26 @@ def test_settings_name_only_the_keys_of_the_chosen_model_and_birth_mode(capsys):
     echo(volume, "cpu x1", {"directory": "."})
     trace = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  [trace] "))
     assert " birth_density_exponent = 5" in trace and " s = " not in trace and "toroidal_turns" not in trace
+
+
+def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, capsys):
+    """A reused output prefix may still have an old figure and summary from the preceding run."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "lines.toml").write_text(f'[field]\ncoils = "{COILS}"\n[trace]\nmodel = "field_line"\n'
+                                          'positions = [[1.25, 0, 0]]\n')
+    for name in ("lines_poincare.png", "lines_summary.json"):
+        (tmp_path / name).write_text("old")
+
+    def fail(*args):
+        out = args[-1]
+        Path(out.path("trace.npz")).write_bytes(b"new")
+        out.path("poincare.png")
+        raise RuntimeError("figure failed")
+
+    monkeypatch.setattr("essos.__main__.trace", fail)
+    assert main(["lines.toml"]) == 1
+    out, err = capsys.readouterr()
+    report = out.split("Wrote:")[-1]
+    assert "lines_trace.npz (3 bytes)" in report
+    assert "lines_poincare.png" not in report and "lines_summary.json" not in report
+    assert "Stopped by an error after" in report and "figure failed" in err

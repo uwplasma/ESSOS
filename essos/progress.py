@@ -1,6 +1,6 @@
 """Progress lines for long waits, on standard error: how long the wait has lasted and each long XLA compilation.
 
-Library calls print nothing unless asked (``Tracing(progress=True)``, the command line); this module only formats and
+Tracing reports progress by default. This module only formats and
 times what the caller chose to report.
 """
 import sys

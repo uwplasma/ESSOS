@@ -311,15 +311,24 @@ STYLE = {"savefig.dpi": 160, "font.size": 9, "axes.titlesize": 9, "legend.fontsi
 COLORS = {"confined": "tab:blue", "lost": "tab:red", "failed": "0.55"}
 
 
+def _file_stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 class Outputs:
     """Files of one run, named ``<stem>_<name>``, and the summary that lists them."""
 
     def __init__(self, stem, settings):
         self.stem, self.settings, self.summary = stem, settings, {"files": {}}
+        self.before = {}
 
     def path(self, name):
+        path = Path(f"{self.stem}_{name}")
+        if path not in self.before:
+            self.before[path] = _file_stamp(path) if path.is_file() else None
         self.summary["files"][name] = None
-        return f"{self.stem}_{name}"
+        return str(path)
 
     def figure(self, name, fig):
         import matplotlib.pyplot as plt
@@ -789,7 +798,7 @@ def run(parameters, folder=".", name="essos"):
                                 files.get("electric_field"), out)
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     except Exception:
-        _written(out)
+        _written(out, failed=True)
         print(f"Stopped by an error after {clock(time.perf_counter() - started)}.")
         raise
     out.write_summary()
@@ -800,15 +809,15 @@ def run(parameters, folder=".", name="essos"):
     return out.summary
 
 
-def _written(out):
-    """List every file of the run on disk, with its absolute path and size, the summary last."""
-    names = [*out.summary["files"], "summary.json"]
-    paths = [Path(f"{out.stem}_{name}") for name in names]
-    if any(p.is_file() for p in paths):
+def _written(out, failed=False):
+    """On error, exclude old files whose paths were requested but never written."""
+    paths = [p for p, old in out.before.items() if p.is_file() and (not failed or _file_stamp(p) != old)]
+    if not failed:
+        paths.append(Path(f"{out.stem}_summary.json"))
+    if paths:
         print("Wrote:")
         for p in paths:
-            if p.is_file():
-                print(f"  {p.resolve()} ({p.stat().st_size} bytes)")
+            print(f"  {p.resolve()} ({p.stat().st_size} bytes)")
 
 
 def _version():
