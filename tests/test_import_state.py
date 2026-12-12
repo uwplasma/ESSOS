@@ -14,7 +14,28 @@ import essos, essos.dynamics
 print(json.dumps(dict(x64=jax.config.jax_enable_x64, cache=jax.config.jax_compilation_cache_dir,
                       devices=jax.config.jax_num_cpu_devices, environ=dict(os.environ) == before)))
 """
-DEFAULT = os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
+DEFAULT = "default"  # essos/xla in the user cache directory of a fresh home
+
+
+def _user_cache(home):
+    return os.path.join(home, *(("Library", "Caches") if sys.platform == "darwin" else (".cache",)), "essos", "xla")
+
+
+def _import_state(env, version="0.12.1"):
+    out = subprocess.run([sys.executable, "-c", CODE.format(version=version)], env=env, capture_output=True,
+                         text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout.strip().splitlines()[-1]), out.stderr
+
+
+def _clean_env(tmp_path):
+    """The test's environment without cache settings, with a fresh home: JAX_COMPILATION_CACHE_DIR (as CI sets) is
+    one a user would have chosen, and is left as it is by ESSOS, so it is removed here."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS", "JAX_COMPILATION_CACHE_DIR", "XDG_CACHE_HOME")}
+    env.update(JAX_PLATFORMS="cpu", ESSOS_CPU_DEVICES="2", HOME=str(tmp_path / "home"))
+    (tmp_path / "home").mkdir(exist_ok=True)
+    return env
 
 
 @pytest.mark.parametrize("version, setting, cache", [
@@ -27,15 +48,34 @@ DEFAULT = os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
     ("0.12.1", "", None),           # empty disables it
 ])
 def test_import_sets_float64_and_gates_the_compile_cache_on_jaxlib(version, setting, cache, tmp_path):
-    # A cache directory JAX already has (JAX_COMPILATION_CACHE_DIR, as CI sets) is left as it is.
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS", "JAX_COMPILATION_CACHE_DIR")}
-    env.update(JAX_PLATFORMS="cpu", ESSOS_CPU_DEVICES="2")
-    named = str(tmp_path / "xla")
+    env, named = _clean_env(tmp_path), str(tmp_path / "xla")
     if setting is not None:
         env["ESSOS_XLA_CACHE"] = named if setting == "named" else setting
-    out = subprocess.run([sys.executable, "-c", CODE.format(version=version)], env=env, capture_output=True,
-                         text=True, timeout=300)
-    assert out.returncode == 0, out.stderr[-2000:]
-    state = json.loads(out.stdout.strip().splitlines()[-1])
-    assert state == dict(x64=True, cache=named if cache == "named" else cache, devices=2, environ=True)
+    state, _ = _import_state(env, version)
+    expected = {"named": named, DEFAULT: _user_cache(env["HOME"])}.get(cache, cache)
+    assert state == dict(x64=True, cache=expected, devices=2, environ=True)
+
+
+@pytest.mark.skipif(sys.platform == "darwin" or os.name == "nt", reason="XDG_CACHE_HOME is the Linux convention")
+def test_the_default_cache_follows_xdg_cache_home(tmp_path):
+    env = _clean_env(tmp_path) | {"XDG_CACHE_HOME": str(tmp_path / "xdg")}
+    assert _import_state(env)[0]["cache"] == str(tmp_path / "xdg" / "essos" / "xla")
+    env["XDG_CACHE_HOME"] = "relative/dir"  # the XDG rule: a relative value is ignored
+    assert _import_state(env)[0]["cache"] == _user_cache(env["HOME"])
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="permissions do not bind the superuser")
+def test_without_a_writable_cache_directory_traces_compile_every_run(tmp_path):
+    env = _clean_env(tmp_path) | {"XDG_CACHE_HOME": str(tmp_path / "home" / "xdg")}
+    os.chmod(tmp_path / "home", 0o500)  # neither the home's cache directory nor XDG_CACHE_HOME can be created
+    try:
+        state, err = _import_state(env)
+    finally:
+        os.chmod(tmp_path / "home", 0o700)
+    assert state["cache"] is None and "no writable user cache directory" in err
+
+
+def test_a_cache_directory_jax_already_has_is_kept(tmp_path):
+    env = _clean_env(tmp_path) | {"JAX_COMPILATION_CACHE_DIR": str(tmp_path / "jax")}
+    assert _import_state(env)[0]["cache"] == str(tmp_path / "jax")
