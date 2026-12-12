@@ -394,6 +394,31 @@ def B_on_axis(dofs):
 print(B_on_axis(coils.dofs), jax.grad(B_on_axis)(coils.dofs).shape)
 ```
 
+### Boundary optimization against alpha losses
+
+`objective_functions.loss_particle_frozen_drift` is a differentiable proxy for
+the loss of fusion alphas in a VMEC field. Guiding centres are traced for
+5e-5 s without a gradient; the outward drift ds/dt is re-evaluated at the saved
+states with the live field, so the gradient reaches the tables of
+`Vmec.from_arrays` and, through them, the boundary of a
+[VMEX](https://github.com/uwplasma/vmex) equilibrium. It is the gradient of the
+drift at frozen orbits, not the derivative of the retraced loss.
+[`optimize_alpha_loss_boundary.py`](examples/particle_tracing/optimize_alpha_loss_boundary.py)
+uses it in a staged recipe at aspect ratio 6 and min iota >= 0.42, with no
+quasisymmetry term: minimise the log of the effective ripple eps_eff^(3/2) at
+s = 0.25, 0.5, 0.75, then the frozen-orbit drift on fresh alphas at every
+iteration, then keep the iterate with the lowest loss on an independent alpha
+sample. On six two- to four-period starts (2000 alphas born at s = 0.5, 3.5 MeV,
+ARIES-CS size, two independent samples) the loss within 1e-3 s drops from
+25-39 % to 5.5-13.9 %; each stage alone gives 12-25 %.
+
+The gain is smaller at 1e-2 s (10-22 % lost), because orbits that leave late
+fall outside a 5e-5 s window. Without the selection step one start ends at
+20-22 % instead of 6.6-8.2 %, and three of the six final shapes have an
+elongation of 5.7-6.5. The checks use one guiding-centre tracer, vacuum fields
+and one birth surface. The example needs `pip install vmex neo-jax`
+(neo-jax >= 1.2.0) and runs in minutes on a laptop CPU at its default sizes.
+
 ### CPUs, GPUs and several nodes
 
 ESSOS asks JAX for one device per CPU core and shards particles over every CPU
