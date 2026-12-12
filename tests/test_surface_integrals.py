@@ -304,3 +304,34 @@ def test_module_field_with_array_leaves_on_several_devices():
     out = subprocess.run([sys.executable, "-c", MODULE_FIELD_ON_DEVICES], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def test_surface_free_dofs_hold_frozen_modes_and_match_the_torus_volume_gradient():
+    R0, a = 1.5, 0.3
+    surface = SurfaceRZFourier(rc=jnp.array([R0, a]), zs=jnp.array([0., a]), nfp=1, mpol=1, ntor=0)
+    assert surface.dof_names == ("rc(0,0)", "rc(1,0)", "zs(0,0)", "zs(1,0)")
+    start, rebuild = surface.free_dofs("rc(0,0)", "zs(0,0)")
+    np.testing.assert_array_equal(start, [R0, 0.])
+    moved = rebuild(start + jnp.array([0.1, 0.2]))
+    np.testing.assert_allclose(moved.rc, [R0 + 0.1, a])
+    np.testing.assert_allclose(moved.zs, [0.2, a])
+    np.testing.assert_array_equal(surface.rc, [R0, a])
+    # Volume of the circular torus is 2 pi^2 R0 a^2: d/dR0 = 2 pi^2 a^2, and a vertical shift changes nothing.
+    grad = jax.grad(lambda values: rebuild(values).volume)(start)
+    np.testing.assert_allclose(grad, [2 * np.pi**2 * a**2, 0.], atol=1e-10, rtol=1e-10)
+    with pytest.raises(ValueError, match="unknown surface DOF"):
+        surface.free_dofs("rc(2,0)")
+    with pytest.raises(ValueError, match="must be unique"):
+        surface.free_dofs("rc(0,0)", "rc(0,0)")
+
+
+def test_free_surface_dofs_example(tmp_path):
+    import runpy
+    from pathlib import Path
+    example = Path(__file__).resolve().parents[1] / "examples" / "simple_examples" / "free_surface_dofs.py"
+    case = runpy.run_path(str(example))
+    try:
+        np.testing.assert_allclose(case["fitted"].rc, [1.8, 0.3], rtol=1e-6)
+        np.testing.assert_allclose(case["fitted"].zs, [0., 0.3])
+    finally:
+        case["OUTPUT"].unlink(missing_ok=True)
