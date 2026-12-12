@@ -36,6 +36,18 @@ $\phi$, and one with `close=False` a midpoint rule; in both the field is assumed
 stellarator symmetric, so the mean over a half period equals the mean over the
 torus.
 
+## Quadratic-flux-minimizing surfaces
+
+`qfm_surface(field, surface, volume=None)` moves the Fourier coefficients of a copy of `surface`, at fixed
+enclosed volume (default: that of `surface`), to minimize `SquaredFlux(surface, field, 'local')` divided by the
+area, half the area average of $(\mathbf B\cdot\mathbf n)^2/\lvert\mathbf B\rvert^2$. Where the field has a
+flux surface near `surface`, the result lies on it. The coefficients are scaled by $(V_\mathrm{target}/V)^{1/3}$, which
+satisfies the volume constraint exactly, and the sum of squares of one residual per grid point is minimized by
+Levenberg-Marquardt steps with the exact JAX Jacobian. It returns the surface and a `QfmResult` with the
+final quadratic flux, the relative volume error and the iteration count. The idea of optimizing a surface
+against the coil field follows the proposal in pull request 27 by 1caria.
+`examples/simple_examples/qfm_surface.py` runs it on an axisymmetric field with circular flux surfaces.
+
 ## Geometry
 
 | Function | Penalty |
