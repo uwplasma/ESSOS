@@ -75,6 +75,10 @@ def test_optically_thin_cells_use_interpolated_rates():
     "changes, message",
     [
         ({"steps": 1.5}, "steps"),
+        ({"steps": 0}, "steps"),
+        ({"length_m": 0}, "length_m"),
+        ({"origins_m": [np.nan, 0, 0]}, "origins_m"),
+        ({"ion_birth_m_inv": [1e308, 0], "other_removal_m_inv": [1e308, 0]}, "total removal"),
         ({"power_W": -1}, "power_W"),
         ({"energy_eV": 0}, "energy_eV"),
         ({"direction": [0, 0, 0]}, "direction"),
