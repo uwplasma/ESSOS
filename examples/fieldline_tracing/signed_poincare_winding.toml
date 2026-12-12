@@ -1,0 +1,18 @@
+# Plot the Poincare sections of the Landreman-Paul QA equilibrium.
+[field]
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = false  # use the same equilibrium dimensions as the Python example
+
+[trace]
+model = "field_line"
+# Positions are (s, theta, phi); the angles are in radians.
+positions = [
+    [0.10, 0.0, 0.017], [0.25, 0.0, 0.017], [0.40, 0.0, 0.017],
+    [0.55, 0.0, 0.017], [0.70, 0.0, 0.017], [0.85, 0.0, 0.017],
+]
+toroidal_turns = 512
+saved_times = 20480
+tolerance = 1e-9
+
+[output]
+directory = "signed_poincare_cli"
