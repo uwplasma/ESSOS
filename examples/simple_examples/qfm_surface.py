@@ -38,6 +38,11 @@ print(f"QFM surface: R0={R0} m, a={MINOR_RADIUS} m, nfp={NFP}, mpol=2, ntor=1, t
 surface, result = qfm_surface(CircleField(), start, volume, maxiter=MAX_ITERATIONS,
                               callback=lambda i, flux, error: print(f"iteration {i:3d}  quadratic flux {flux:.3e}  "
                                                                     f"volume error {error:.1e}", flush=True))
+R, Z = np.asarray(surface.gamma[0, :, 0]), np.asarray(surface.gamma[0, :, 2])
+centre_R, centre_Z, c = np.linalg.lstsq(np.stack([2 * R, 2 * Z, np.ones_like(R)], 1), R**2 + Z**2, rcond=None)[0]
+radius = np.sqrt(c + centre_R**2 + centre_Z**2)
+print(f"Section at phi = 0: centre ({centre_R:.12f}, {centre_Z:.1e}) m, radius {radius:.12f} m; "
+      f"flux surface: centre ({R0}, 0), radius {MINOR_RADIUS}", flush=True)
 print(f"Finished: {result.message}; quadratic flux {result.quadratic_flux:.3e}, volume error {result.volume_error:.1e}, "
       f"{result.iterations} iterations", flush=True)
 

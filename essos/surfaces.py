@@ -1144,4 +1144,5 @@ def qfm_surface(field, surface, volume=None, *, maxiter=50, tol=1e-20, ftol=1e-6
             callback(iterations, float(r @ r), float(volume_error(x)))
     error = float(volume_error(x))
     surface.dofs = place(x)
-    return surface, QfmResult(float(r @ r), abs(error), iterations, message in ("converged", "no further decrease"), message)
+    steps = iterations - (message == "converged")  # the last pass only checked the objective
+    return surface, QfmResult(float(r @ r), abs(error), steps, message in ("converged", "no further decrease"), message)
