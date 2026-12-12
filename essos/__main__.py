@@ -520,10 +520,6 @@ def trace(o, species, vmec, coils, electric_field, out):
                               **{name: o[key] * getattr(constants, unit) for key, (name, unit) in PARTICLES.items()})
         particles.random_keys = jax.random.split(jax.random.key(o["seed"]), n)
         if species:
-            import diffrax
-            if tuple(map(int, diffrax.__version__.split(".")[:3])) < (0, 7, 1):
-                # diffrax 0.7.0, the last release for Python 3.10, returns non-finite states for these SDEs.
-                raise ImportError("collisions need diffrax>=0.7.1, which needs Python>=3.11")
             from essos.background_species import BackgroundSpecies
             grid = next((t["s"] for t in species if "s" in t), None)
 

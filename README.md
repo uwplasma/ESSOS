@@ -32,8 +32,7 @@ pip install .
 python -m essos.doctor     # machine, installed stack, devices and a short self-test
 ```
 
-The clone also holds the examples and their input files. Python 3.10 or later;
-the full-orbit collision model needs 3.11. Four features need an extra:
+The clone also holds the examples and their input files. Four features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
