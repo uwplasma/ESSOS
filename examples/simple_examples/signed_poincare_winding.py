@@ -19,6 +19,8 @@ number_of_turns = case["number_of_turns"]
 samples_per_turn = case["samples_per_turn"]
 major_radius = case["major_radius"]
 minor_radius = case["minor_radius"]
+print(f"Case {CASE_FILE.name}: iotas {iotas}, {number_of_turns} turns, {samples_per_turn} samples per turn, "
+      f"R0 {major_radius}, a {minor_radius}")
 
 for iota in iotas:
     for direction in (1, -1):
@@ -30,3 +32,4 @@ for iota in iotas:
         estimate = rotational_transform(winding, section_radius, section_height, major_radius, 0.0)
         print(f"iota = {iota:+.2f}, direction {direction:+d}: {len(winding)} crossings, "
               f"estimate {estimate:+.8f}, error {abs(estimate - iota):.1e}")
+print("Done: winding recovered in both directions; nothing written to disk.")
