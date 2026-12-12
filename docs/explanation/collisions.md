@@ -260,26 +260,29 @@ Stratonovich and Ito drifts above remain the equations of
 `GuidingCenterCollisionsMuAdaptative` and of the public drift and diffusion
 functions.
 
-**Adaptive steps.** `GuidingCenterCollisionsMuAdaptative` takes the step of
-`GuidingCenterCollisionsMuFixed` with an embedded Dopri5 step for the
-collisionless part, whose error estimate sets the step under a PID controller
+**Adaptive steps.** `GuidingCenterCollisionsMuAdaptative` takes an embedded Dopri5
+step of the collisionless part followed by the collision kick of
+`GuidingCenterCollisionsMuFixed`; the Dopri5 error estimate sets the step under a PID controller
 ($p = 0.4$, $i = 0.3$) with `rtol` and `atol`. The step is also held to
 $\nu h \le 0.02$, with $\nu$ the largest of $|\nu_D|$, $|\nu_s|$ and $|\nu_\parallel|$
 at the state the step starts from, and is never shorter than `timestep`, the
 resolution of the Brownian path. This is the limit `trace_boozer` uses for its
 adaptive steps, and both take it from `_collisional_step_limit` in
-`essos/boozer.py`. The weak error of the collision kick grows as $\nu h$: a
-Maxwellian in a bath at the same temperature (1 keV electrons in electrons,
-16000 markers, averaged from $4/\nu_s$ to $8/\nu_s$ at thermal speed) gave $\langle m v^2/2\rangle/T = 1.5012$, 1.5042, 1.5113, 1.5239 and
-1.5588 ($\pm 0.006$) at a limit of 0.005, 0.02, 0.05, 0.1 and 0.2, a relative heating of about $0.2\,c$ for a limit $c$, so about 0.4% at 0.02,
-one standard error of that test.
+`essos/boozer.py`. The weak error of the collision kick grows as $\nu h$. In
+runs made outside the test suite, a Maxwellian in a bath at the same
+temperature (1 keV electrons in electrons, 16000 markers, averaged from
+$4/\nu_s$ to $8/\nu_s$) gave $\langle m v^2/2\rangle/T = 1.5012$, 1.5042,
+1.5113, 1.5239 and 1.5588 ($\pm 0.006$) at a limit of 0.005, 0.02, 0.05, 0.1
+and 0.2: a relative heating of about $0.2\,c$ for a limit $c$, so about 0.4%
+at 0.02, one standard error of those runs. The test suite checks the limit of
+0.02 only.
 For a 1 keV electron on cold heavy ions over $\nu_D t = 0.5$ (64000
 markers) the Lorentz moments $\langle P_1\rangle = 0.3650 \pm 0.0018$ and
 $\langle P_2\rangle = 0.0104 \pm 0.0018$ match $0.3639$ and $0.0089$
-(Helander and Sigmar 2002) at every limit from 0.005 to 0.2, and the speed
+(Helander and Sigmar 2002) at each of these limits, and the speed
 stays fixed. One marker takes 27 steps there instead of 5000. The limit bounds
 the collision error only; the orbit error is set by `rtol`. Passing
-`solver=diffrax.SPaRK()` restores the earlier solve of the Stratonovich
+`solver=diffrax.SPaRK()` selects instead a solve of the Stratonovich
 equations with SPaRK under a tolerance-only controller (steps between
 `timestep` and $10^{-4}$), at whose default `rtol` every step sits at
 `timestep`.

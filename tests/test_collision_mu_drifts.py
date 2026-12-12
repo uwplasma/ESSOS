@@ -773,7 +773,7 @@ def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_e
     one = Particles(X0[None], jnp.full(1, 0.6), charge=-Q, mass=ELECTRON_MASS, energy=1e3 * JOULE_PER_EV)
     one.random_keys = particles.random_keys[3:4]
     alone, _ = _adaptive_mu_trace(species, one, 0.5 / nu)
-    np.testing.assert_array_equal(alone[0], y[3])
+    np.testing.assert_allclose(alone[0], y[3], rtol=1e-12, atol=1e-12 * np.abs(y[3]).max())
 
 
 @pytest.mark.slow

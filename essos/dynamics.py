@@ -944,6 +944,8 @@ class _CollisionalSteps(_EventSteps):
     flag: bool = eqx.field(static=True, default=False)
 
     def _limit(self, y, args):
+        # A step size only: no derivative flows through it (1/nu has none at zero density, nor v at rest).
+        y = jax.lax.stop_gradient(y)
         state = y[:-1] if self.flag else y
         native = _from_axis_regular(state) if self.axis_regular else state
         field, particles, _, species, _ = args
