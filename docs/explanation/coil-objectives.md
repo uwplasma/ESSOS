@@ -49,6 +49,8 @@ poloidal angle leaves the surface where it is, but is represented only approxima
 modes beyond those the surface needs, the steps can creep along such a change (a circle about a helical axis, nfp 1,
 mpol 2: quadratic flux 3e-16 after 100 steps, the surface within 1.4e-7 m). One more poloidal mode avoids it.
 `examples/simple_examples/qfm_surface.py` runs it on an axisymmetric field with circular flux surfaces.
+From the command line, a `[qfm]` table runs it for a coil set; `examples/input_files/qfm_surface_coils.toml` does so
+for the QH coils, and the keys and output files are on the command-line page.
 
 ## Geometry
 

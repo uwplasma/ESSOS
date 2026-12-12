@@ -45,8 +45,11 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]`` or a ``[trace]`` table;
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
+  table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
+- ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
+  most 1;
 - ``scale_to_aries_cs = true`` and ``electric_field`` need ``wout`` and no ``coils``; ``electric_field`` also does not
   go with ``[optimize]``;
 - ``[[species]]`` needs a ``[trace]`` table, and every species with an ``s`` grid uses the same grid; a list-valued
@@ -77,6 +80,11 @@ run writes the summary, and the other files that its tables ask for:
     :doc:`reference/file-formats` page.
 ``case_trace.npz``
     Only with ``[trace]``: compressed NumPy arrays, listed below.
+``case_qfm_surface.json``
+    Only with ``[qfm]``: the quadratic-flux-minimizing surface, ``nfp``, ``mpol``, ``ntor``, the mode numbers ``xm``
+    and ``xn`` and the coefficients ``rc`` and ``zs`` in m, as in a wout, and ``volume_m3``.
+``case_qfm_input.vmec``
+    Only with ``[qfm]``: the same surface as the boundary of a vacuum VMEC input (``SurfaceRZFourier.to_vmec``).
 
 A trace in which some orbits fail still writes the summary, ``trace.npz`` and the figures, and then ends with exit
 code 1 and a message that names the failed particles.
@@ -90,7 +98,7 @@ code 1 and a message that names the failed particles.
 ``device``
     The first JAX device and the device count, for example ``cpu x14``.
 ``wall_time_s``
-    ``optimize`` and ``trace``, for the tables that ran.
+    ``optimize``, ``qfm`` and ``trace``, for the tables that ran.
 ``aries_cs_scaling``
     Only when the wout was scaled: ``volavgB_T`` and ``minor_radius_m`` before scaling, and the factors ``b_scale`` and
     ``r_scale``.
@@ -100,6 +108,10 @@ code 1 and a message that names the failed particles.
     ``max_abs_B_dot_n_over_B``, ``on_axis_B_T``, per-coil lists ``lengths_m``, ``max_curvatures_per_m``,
     ``currents_A``, ``max_forces_per_m``, ``net_forces_N`` and ``net_torques_N_m``, the smallest distances
     ``min_coil_coil_distance_m`` and ``min_coil_boundary_distance_m``, and ``linking_number``.
+``qfm``
+    Only with ``[qfm]``: ``s``, ``volume_m3``, ``quadratic_flux_initial`` and ``quadratic_flux_final`` (half the area
+    mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
+    ``max_abs_B_dot_n_over_B`` on the QFM surface.
 ``trace``
     Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
     ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
@@ -141,6 +153,8 @@ example, 4 lines of 10000 saved points, takes 0.5 MB.
 
 ``figures = true`` (the default) adds PNG figures at 160 dpi. With ``[optimize]``: ``coils`` (the coils over the
 boundary coloured by ``B.n/|B|``) and ``optimization`` (each weighted loss term against the L-BFGS-B iteration). With
+``[qfm]``: ``qfm_sections`` (the start and QFM surfaces at three toroidal angles in a field period) and
+``qfm_convergence`` (the quadratic flux against the step). With
 ``[trace]`` for particles: ``orbits`` (radial position against time and a top view, lost orbits in red), ``losses``
 (lost percentage against log time, only with a boundary) and ``energy`` (the energy against time with collisions,
 otherwise ``|E/E_0 - 1|``). With field lines: ``poincare`` (sections at three toroidal angles in a field period, with
@@ -178,6 +192,8 @@ The case files are in ``examples/input_files``.
     Alphas slowing down on electrons, deuterium and tritium with radial profiles.
 ``full_orbit_protons.toml``
     Protons with their gyration in a coil field; ``model = "guiding_center"`` gives the comparison.
+``qfm_surface_coils.toml``
+    The quadratic-flux-minimizing surface of the QH coils, started on the ``s = 0.9`` surface of their equilibrium.
 
 Defaults
 --------
