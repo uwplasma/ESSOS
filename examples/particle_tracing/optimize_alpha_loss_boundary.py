@@ -54,6 +54,8 @@ N_DRIFT, WINDOW, SAVED = case["n_drift"], case["window"], case["saved"]
 N_JUDGE, TMAX = case["n_judge"], case["tmax"]
 A_REF, B_REF = case["a_ref"], case["b_ref"]
 DECK = case["deck"]
+print(f"Case {CASE_FILE.name}: aspect {ASPECT}, min iota {IOTA_MIN}, modes {MODES}, iterations {ITERATIONS}, "
+      f"{N_DRIFT} drift alphas, {N_JUDGE} judge alphas, loss horizon {TMAX} s")
 
 
 def essos_field(state, runtime):
@@ -137,6 +139,7 @@ with tempfile.NamedTemporaryFile("w", suffix=".input") as deck:
     deck.write(DECK)
     deck.flush()
     inp = vj.VmecInput.from_file(deck.name).change_resolution(mpol=5, ntor=5, ntheta=16, nzeta=14)
+print("Solving the seed equilibrium (the first solve includes compilation)")
 reference = opt.solve_equilibrium(inp)
 FULL = {}
 
@@ -201,14 +204,17 @@ def reduce_ripple(mode, x, iterations):
 problem(eps_loss, MODES[0], None)
 x = descend(MODES[0], eps_loss, FULL[eps_loss].x0, 0, 0, 1)[-1]  # restore the constraints
 start = x
+print("Stage 1: reduce eps_eff^(3/2) with SLSQP")
 for mode in MODES:  # stage 1
     x = reduce_ripple(mode, x, ITERATIONS[0])
 ripple = x
 candidates = []
+print("Stage 2: descend the frozen-orbit drift loss")
 for mode in MODES:  # stage 2
     candidates += descend(mode, drift_loss, x, ITERATIONS[1], STEP, DECAY)[1:]
     x = candidates[-1]
 deck = lambda x: FULL[eps_loss].input_from_x(x)
+print(f"Stage 3: score {len(candidates)} candidates on an independent alpha sample")
 scores = [lost_fraction(deck(c), 303) for c in candidates]  # stage 3
 final = candidates[int(np.argmin(scores))]
 for name, x in (("start", start), ("after eps_eff", ripple), ("after drift and selection", final)):
@@ -216,3 +222,4 @@ for name, x in (("start", start), ("after eps_eff", ripple), ("after drift and s
     print(f"{name}: aspect {float(opt.aspect_ratio(equilibrium.state, equilibrium.runtime)):.3f}, min iota "
           f"{float(opt.min_abs_iota(equilibrium.state, equilibrium.runtime)):.3f}, {100 * lost_fraction(deck(x), 101):.1f} % "
           f"of {N_JUDGE} alphas lost within {TMAX} s")
+print("Done: three boundaries compared; nothing written to disk.")
