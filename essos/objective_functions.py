@@ -722,7 +722,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                             max_net_force_N=None, max_net_torque_N_m=None, conductor_radius_m=None,
                             length_weight=1.0, curvature_weight=1.0, coil_distance_weight=1.0,
                             surface_distance_weight=1.0, arclength_weight=0.0, force_weight=0.0,
-                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=200):
+                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=200, progress=None):
     """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
 
     ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
@@ -738,6 +738,10 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     gradient. Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2,
     length 3 pi times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and
     with the magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
+
+    If provided, ``progress(iteration, evaluations, loss)`` receives the initial point (iteration zero) and
+    each accepted step. Evaluations include line search trials. The summary records the optimizer's
+    ``success`` flag and stop ``message``.
 
     ``summary`` holds ``inputs`` with every default resolved, ``evaluations`` and ``iterations``, the objective at the
     start and end (``loss_initial``, ``loss_final``, ``loss_terms_final``), the figures of merit of
@@ -806,16 +810,25 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
         t = terms(loss.dofs_to_pytree(x)["field"], surface, torus)
         return jnp.sum(t), t
 
-    value_and_grad, last = jax.jit(jax.value_and_grad(total, has_aux=True)), {}
+    value_and_grad = jax.jit(jax.value_and_grad(total, has_aux=True))
+    history, evaluations = [], 0
+    last = None
 
-    def fun(x):  # the terms of the last evaluation are those of the accepted point when the callback runs
-        (value, last["terms"]), grad = value_and_grad(jnp.asarray(x))
+    def record(_):
+        history.append(np.asarray(last))
+        if progress is not None:
+            progress(len(history) - 1, evaluations, float(history[-1].sum()))
+
+    def fun(x):
+        nonlocal evaluations, last
+        (value, last), grad = value_and_grad(jnp.asarray(x))
+        evaluations += 1
+        if evaluations == 1:
+            record(x)
         return float(value), np.asarray(grad)
 
-    fun(loss.starting_dofs)
-    history = [np.asarray(last["terms"])]
     result = minimize(fun, loss.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": max_evaluations},
-                      callback=lambda x: history.append(np.asarray(last["terms"])))
+                      callback=record)
     if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
         raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
                            f"{result.message}")
@@ -834,6 +847,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                    "arclength_weight": arclength_weight, "force_weight": force_weight,
                    "net_force_weight": net_force_weight, "net_torque_weight": net_torque_weight,
                    "max_evaluations": max_evaluations},
+        "success": bool(result.success), "message": str(result.message),
         "evaluations": int(result.nfev), "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
         "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
         **coil_summary(coils, vmec, radius), "history": history}

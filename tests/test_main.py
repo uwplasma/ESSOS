@@ -338,8 +338,14 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
     keys = dict(coils_per_half_period=1, order=1, segments=12, max_evaluations=3)
     summary = run(tomllib.loads(FIELD + "scale_to_aries_cs = false\n\n[optimize]\ncoils_per_half_period = 1\norder = 1\nsegments = 12\n"
                                 "max_evaluations = 3\n\n[output]\nfigures = false\n"), ".", "case")["optimize"]
-    coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), **keys)
+    rows = []
+    coils, again = optimize_coils_for_wout(Vmec(str(WOUT)), progress=lambda *row: rows.append(row), **keys)
     history = again.pop("history")
+    assert [i for i, _, _ in rows] == list(range(len(history)))
+    assert rows[0][1] == 1 and rows[-1][1] <= again["evaluations"]
+    assert np.all(np.diff([n for _, n, _ in rows]) > 0)
+    np.testing.assert_allclose([loss for _, _, loss in rows], history.sum(axis=1))
+    assert isinstance(again["success"], bool) and again["message"]
     assert history.shape == (again["iterations"] + 1, 9) and set(again) == set(summary)
     assert again["loss_final"] == summary["loss_final"] and again["inputs"] == summary["inputs"]
     assert again["inputs"]["max_curvature_per_m"] == pytest.approx(5 / float(Vmec(str(WOUT)).rmnc[-1, 0]))
