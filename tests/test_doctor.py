@@ -81,8 +81,13 @@ def test_report_says_a_first_gpu_run_compiles(monkeypatch):
     assert "First GPU run: each new trace shape compiles once" in text and "FAILED on gpu:0" in text and not ok
 
 
-@pytest.mark.parametrize("directory, note", [("", "compile again (ESSOS_XLA_CACHE is empty)"),
-                                             ("/nonexistent-root/cache", "compile again (cache not writable)")])
-def test_rerun_note_follows_the_cache_state(directory, note, tmp_path):
+@pytest.mark.parametrize("directory, setting, note", [
+    ("", "", "compile again (ESSOS_XLA_CACHE is empty)"),
+    ("", None, "compile again (jaxlib < 0.10; ESSOS_XLA_CACHE=<directory> turns it on)"),
+    ("/nonexistent-root/cache", None, "compile again (cache not writable)")])
+def test_rerun_note_follows_the_cache_state(directory, setting, note, tmp_path, monkeypatch):
+    monkeypatch.delenv("ESSOS_XLA_CACHE", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("ESSOS_XLA_CACHE", setting)
     assert doctor._rerun_note(directory).endswith(note)
     assert doctor._rerun_note(str(tmp_path)) == "reruns read the compile cache"
