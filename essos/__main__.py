@@ -91,6 +91,9 @@ KINDS = {
              and all(_number(x) and 0 <= x <= 1 for x in v) and all(a < b for a, b in zip(v, v[1:]))),
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
+    "beam": ("an NPZ path or rows of [x, y, z, dx, dy, dz, rate_s]",
+             lambda v: bool(v.strip()) if isinstance(v, str) else isinstance(v, list) and bool(v)
+             and all(isinstance(row, list) and len(row) == 7 and all(map(_number, row)) for row in v)),
     "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
     "model": ('"guiding_center", "full_orbit" or "field_line"',
               lambda v: v in ("guiding_center", "full_orbit", "field_line")),
@@ -161,6 +164,7 @@ SCHEMA = {
         "energy_eV": Key("positive", Library("Particles", "energy", "ONE_EV"), "eV", "kinetic energy"),
         "mass_amu": Key("positive", Library("Particles", "mass", "ATOMIC_MASS_UNIT"), "amu", "mass"),
         "charge_e": Key("nonzero", Library("Particles", "charge", "ELEMENTARY_CHARGE"), "e", "charge"),
+        "beam": Key("beam", None, "", "monoenergetic births as rows of x, y, z, dx, dy, dz, rate_s or an NPZ path"),
         "positions": Key("points", None, "m", "start points instead: x, y, z, or s, theta, phi in a wout field"),
         "pitch": Key("pitch", Derived("random in [-1, 1)"), "", "v_parallel / v, one value or one per particle"),
         "seed": Key("integer", 42, "", "seed of the random births, pitches and collisions"),
@@ -304,6 +308,17 @@ def check(parameters, folder="."):
         raise ValueError("field lines take no [[species]] or electric_field")
     if model == "full_orbit" and "coils" not in field and "optimize" not in parameters:
         raise ValueError('[trace] model "full_orbit" needs coils: [field] coils or an [optimize] table')
+    if "beam" in trace:
+        if model != "guiding_center" or "wout" not in field or "coils" in field or "optimize" in parameters:
+            raise ValueError("[trace] beam needs guiding_center in a wout without coils")
+        if field.get("scale_to_aries_cs", True):
+            raise ValueError("[trace] beam needs [field] scale_to_aries_cs = false for physical positions")
+        if not {"energy_eV", "mass_amu", "charge_e"} <= trace.keys():
+            raise ValueError("[trace] beam needs energy_eV, mass_amu and charge_e")
+        if trace.keys() & {"positions", "pitch", "particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}:
+            raise ValueError("[trace] beam sets the starts, pitches and particle count")
+        if isinstance(trace["beam"], str) and not (Path(folder) / trace["beam"]).is_file():
+            raise ValueError(f"[trace] beam: no file {Path(folder) / trace['beam']}")
     if trace.get("birth") == "volume" and "s" in trace:
         raise ValueError('[trace] s: not used by birth = "volume"')
     if "positions" in trace and ("particles" in trace or "s" in trace or "birth" in trace):
@@ -571,9 +586,29 @@ def trace(o, species, vmec, coils, electric_field, out):
 
     field = vmec if coils is None else BiotSavart(coils)
     lines, rng = o["model"] == "field_line", np.random.default_rng(o["seed"])
-    n = len(o["positions"]) if "positions" in o else o["particles"]
-    print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.")
-    if "positions" in o:
+    beam = "beam" in o
+    if not beam:
+        n = len(o["positions"]) if "positions" in o else o["particles"]
+        print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.")
+    if beam:
+        from essos.neutral_beam import beam_births
+
+        print("Mapping beam births into the equilibrium.")
+        if isinstance(o["beam"], str):
+            data = np.load(o["beam"], allow_pickle=False)
+            if not isinstance(data, np.lib.npyio.NpzFile):
+                raise ValueError("beam must be a numeric NPZ archive")
+            with data:
+                if not {"xyz_m", "direction", "rate_s"} <= set(data.files):
+                    raise ValueError("beam needs xyz_m, direction and rate_s arrays")
+                xyz, direction, rates = data["xyz_m"], data["direction"], data["rate_s"]
+        else:
+            rows = np.asarray(o["beam"], dtype=float)
+            xyz, direction, rates = rows[:, :3], rows[:, 3:6], rows[:, 6]
+        start, born_pitch, rate, index = beam_births(vmec, xyz, direction, rates)
+        n = len(start)
+        print(f"Tracing {n} of {len(rates)} beam births, {rate.sum():.6g} ions/s.")
+    elif "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
     elif o.get("birth") == "volume":
         from essos.dynamics import sample_births
@@ -602,7 +637,7 @@ def trace(o, species, vmec, coils, electric_field, out):
         tracing = Tracing(field=field, model=model, initial_conditions=jnp.asarray(start), maxtime=maxtime, **kwargs)
     else:
         pitch = (np.broadcast_to(o["pitch"], n) if "pitch" in o
-                 else born_pitch if o.get("birth") == "volume" else rng.uniform(-1, 1, n))
+                 else born_pitch if beam or o.get("birth") == "volume" else rng.uniform(-1, 1, n))
         particles = Particles(initial_xyz=jnp.asarray(start), initial_vparallel_over_v=jnp.asarray(pitch, dtype=float),
                               field=field if o["model"] == "full_orbit" else None,
                               **{name: o[key] * getattr(constants, unit) for key, (name, unit) in PARTICLES.items()})
@@ -646,6 +681,13 @@ def trace(o, species, vmec, coils, electric_field, out):
         summary.update(lost=int(lost.sum()), loss_fraction=float(saved["loss_fractions"][-1]))
     failed = saved["failed"]
     summary["unresolved"] = int(failed.sum())
+    if beam:
+        saved.update(beam_index=index, rate_s=rate)
+        resolved = rate[~failed].sum()
+        summary.update(launched_rate_s=float(rate.sum()), excluded_rate_s=float(np.delete(np.asarray(rates, float), index).sum()),
+                       unresolved_rate_s=float(rate[failed].sum()),
+                       weighted_loss_fraction=float(rate[lost].sum()/resolved) if resolved else None)
+        print(f"Beam losses: {rate[lost].sum():.6g} of {resolved:.6g} resolved ions/s.")
     if not lines:
         saved["pitch"] = np.asarray(pitch, dtype=float)
         # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
@@ -802,7 +844,7 @@ def _unused(trace):
     lines, given = trace["model"] == "field_line", "positions" in trace
     unused = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
               "charge_e", "pitch", "seed"} if lines else {"toroidal_turns"}
-    if given:
+    if given or "beam" in trace:
         unused |= {"particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}
     elif not lines and trace.get("birth") == "volume":
         unused |= {"s"}
@@ -871,8 +913,10 @@ def run(parameters, folder=".", name="essos"):
                 out.summary["wall_time_s"]["qfm"] = time.perf_counter() - t
             if "trace" in parameters:
                 t = time.perf_counter()
-                failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                                files.get("electric_field"), out)
+                options = settings("trace", parameters["trace"])
+                if isinstance(options.get("beam"), str):
+                    options["beam"] = str(Path(folder) / options["beam"])
+                failure = trace(options, parameters.get("species", []), vmec, coils, files.get("electric_field"), out)
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     except Exception:
         _written(out, failed=True)
