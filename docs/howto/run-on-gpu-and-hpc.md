@@ -29,8 +29,8 @@ inputs use a nondefault dtype. Tracing progress goes to stderr, starting with
 the selected backend. Set `progress=False` or
 `ESSOS_PROGRESS=0` to suppress it.
 
-On CPU devices the pool steps the orbits of a coil-field trace one at a time; on a
-GPU, and for VMEC traces, it steps them in vmapped blocks. The two widths give the
+On CPU devices the pool steps its orbits one at a time; on a GPU it steps them in
+vmapped blocks. The two widths give the
 same orbits up to the rounding of the vector lanes, which a long, phase-sensitive
 orbit can amplify: see the tolerance note of `trace_alphas_vmec.toml` on the
 command-line page.

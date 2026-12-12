@@ -324,6 +324,7 @@ def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
     assert hit[:, 0].all() and len(np.unique(np.asarray(te))) == n  # every orbit ends on its event, each at its own time
     np.testing.assert_allclose(te1, te, rtol=1e-12, atol=0)
     np.testing.assert_allclose(ye1, ye, rtol=1e-10, atol=1e-12)
+    np.testing.assert_array_equal(np.isfinite(ys1), np.isfinite(ys))  # the same saves, and none after an event
     np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-10, atol=1e-12)
 
 
@@ -340,3 +341,30 @@ def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
     monkeypatch.setattr(pool, "trace", lambda *a, **k: seen.append(k.get("serial")) or original(*a, **k))
     _field_line(initial_conditions=jnp.arange(6, dtype=float).reshape(2, 3))
     assert seen == [True]
+
+
+def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch):
+    """The VMEC path takes the same width: on CPU devices one slot at a time, with the end states, fates and loss
+    times of the vmapped blocks up to lane rounding over a short trace."""
+    from pathlib import Path
+    from essos.dynamics import _compiled_solver
+    from essos.fields import Vmec
+    wout = Path(__file__).resolve().parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec = Vmec(str(wout), ntheta=8, nphi=8)
+    starts = jnp.array([[0.3, 0.1, 0.2], [0.6, 2.0, 1.0], [0.9, 4.0, 0.5]])
+    particles = Particles(initial_xyz=starts, initial_vparallel_over_v=jnp.array([0.4, -0.7, 0.1]))
+    seen, original = [], pool.trace
+
+    def run(serial):
+        def record(*a, **k):
+            seen.append(k.get("serial"))
+            return original(*a, **(k | {"serial": serial}))
+        monkeypatch.setattr(pool, "trace", record)
+        _compiled_solver.cache_clear()  # a cached solve would not reach the pool again
+        return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5,
+                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False)
+    blocks, one = run(False), run(True)
+    assert seen == [True, True]  # CPU placement asks for one slot at a time
+    np.testing.assert_array_equal(one.lost_times >= 0, blocks.lost_times >= 0)
+    # rtol 1e-8 per step: the lanes differ at rounding, which this short trace grows to about 2e-9 (measured)
+    np.testing.assert_allclose(one.trajectories, blocks.trajectories, rtol=1e-7, atol=1e-12)
