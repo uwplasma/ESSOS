@@ -221,6 +221,12 @@ The case files are in ``examples/input_files``.
     The same in a DESC equilibrium file (``wout`` also takes a DESC ``.h5`` output or a GVEC ``*_State_*.dat`` file).
 ``trace_alphas_volume_births.toml``
     Alphas born over the volume with the D-T fusion source instead of on one surface.
+``trace_alphas_coils_vmec_boundary.toml``
+    Alphas in the field of the QH coils, born on the VMEC surface at ``s = 0.5`` and lost at the outer VMEC boundary.
+``trace_alphas_electric_field.toml``
+    Alphas in a VMEC field with a radial electric field ``Er(rho)`` read from an HDF5 file.
+``trace_alphas_gvec.toml``
+    Alphas in a GVEC state of the Landreman-Paul QA equilibrium, scaled to ARIES-CS size.
 ``optimize_coils_1_normal_field.toml`` to ``optimize_coils_4_net_loads.toml``
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
