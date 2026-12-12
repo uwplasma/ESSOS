@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from essos.__main__ import main
+from essos.__main__ import echo, main
 from essos.progress import Heartbeat, clock
 
 COILS = Path(__file__).parent.parent / "examples" / "input_files" / "ESSOS_biot_savart_LandremanPaulQA.json"
@@ -57,7 +57,7 @@ def test_library_tracing_is_quiet_unless_asked(capsys, monkeypatch):
 
 
 def test_command_line_echoes_settings_first_and_lists_every_file_last(tmp_path, monkeypatch, capsys):
-    """Before any work, the resolved settings with defaults (the model, the seed, the device); at the end, every file
+    """Before any work, the resolved settings the run uses, with defaults, and the device; at the end, every file
     written as an existing absolute path with its size, then the final status."""
     monkeypatch.delenv("ESSOS_PROGRESS", raising=False)
     (tmp_path / "coils.json").write_bytes(COILS.read_bytes())
@@ -69,7 +69,8 @@ def test_command_line_echoes_settings_first_and_lists_every_file_last(tmp_path, 
     lines = out.splitlines()
     assert lines[0].startswith("ESSOS case on cpu") and lines[0].endswith("settings with the defaults filled in:")
     trace = next(line for line in lines if line.startswith("  [trace] "))
-    assert 'model = "field_line"' in trace and "seed = " in trace and "toroidal_turns = 2" in trace
+    assert 'model = "field_line"' in trace and "toroidal_turns = 2" in trace
+    assert not any(f" {k} = " in trace for k in ("seed", "s", "birth", "time_s", "energy_eV", "pitch"))
     assert lines.index(trace) < lines.index("Loading magnetic field inputs.")
     wrote = lines[lines.index("Wrote:") + 1:-1]
     paths = [Path(line.strip().rsplit(" (", 1)[0]) for line in wrote]
@@ -77,3 +78,17 @@ def test_command_line_echoes_settings_first_and_lists_every_file_last(tmp_path, 
     assert {p.name for p in paths} >= {"lines_trace.npz", "lines_poincare.png", "lines_summary.json"}
     assert lines[-1].startswith("Finished in ")
     assert "traced 1/1 particles" in err and np.load(tmp_path / "lines_trace.npz")["trajectories"].shape[0] == 1
+
+
+def test_settings_name_only_the_keys_of_the_chosen_model_and_birth_mode(capsys):
+    """A guiding-centre trace born on a surface reads s, the particle keys and the seed, not the field-line turns or
+    the volume-birth profile; volume births read their profile, not s."""
+    surface = {"field": {"wout": "w.nc"}, "trace": {"model": "guiding_center", "particles": 4}}
+    echo(surface, "cpu x1", {"directory": "."})
+    trace = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  [trace] "))
+    assert all(f" {k} = " in trace for k in ("s", "particles", "time_s", "energy_eV", "seed", "timestep_s", "birth"))
+    assert not any(f" {k} = " in trace for k in ("toroidal_turns", "birth_density_exponent", "birth_temperature_keV"))
+    volume = {"field": {"wout": "w.nc"}, "trace": {"model": "guiding_center", "birth": "volume"}}
+    echo(volume, "cpu x1", {"directory": "."})
+    trace = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("  [trace] "))
+    assert " birth_density_exponent = 5" in trace and " s = " not in trace and "toroidal_turns" not in trace

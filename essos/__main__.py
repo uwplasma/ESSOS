@@ -142,7 +142,8 @@ SCHEMA = {
         "net_torque_weight": Key("weight", Library("optimize_coils_for_wout", "net_torque_weight"), "",
                                  "weight of the net torque penalty"),
         "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
-                               "L-BFGS-B evaluations of the objective and its gradient"),
+                               "L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search "
+                               "can end past it"),
     },
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
@@ -714,12 +715,28 @@ def _show(value):
     return f'"{value}"' if isinstance(value, str) else str(value)
 
 
+def _unused(trace):
+    """Keys of the resolved ``[trace]`` table that this run does not read: those of the other model and birth mode."""
+    lines, given = trace["model"] == "field_line", "positions" in trace
+    unused = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
+              "charge_e", "pitch", "seed"} if lines else {"toroidal_turns"}
+    if given:
+        unused |= {"particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}
+    elif not lines and trace.get("birth") == "volume":
+        unused |= {"s"}
+    elif not lines:
+        unused |= {"birth_density_exponent", "birth_temperature_keV"}
+    return unused
+
+
 def echo(parameters, device, output):
-    """Print the settings of the run, defaults filled in, before any work starts."""
+    """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
     for table in ("field", "optimize", "trace"):
         if table in parameters:
             values = settings(table, parameters[table])
+            if table == "trace":
+                values = {k: v for k, v in values.items() if k not in _unused(values)}
             print(f"  [{table}] " + ", ".join(f"{k} = {_show(v)}" for k, v in values.items()))
     for table in parameters.get("species", []):
         print("  [[species]] " + ", ".join(f"{k} = {_show(v)}" for k, v in table.items()))

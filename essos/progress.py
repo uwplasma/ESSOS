@@ -21,7 +21,7 @@ def _on_duration(event, duration, *args, **kwargs):
                 beat.compile_s += duration
                 beat.compiles += 1
         if beat is not None and duration >= beat.min_compile_s:
-            beat.say(f"compiled in {duration:.1f} s")
+            beat.say(f"compiled in {duration:.1f} s, ending {clock(beat.elapsed)} into the wait")
 
 
 def clock(seconds):
@@ -36,8 +36,9 @@ def clock(seconds):
 
 class Heartbeat:
     """``with Heartbeat("tracing"):`` writes ``tracing: 1 min 20 s elapsed`` every ``every`` seconds of the wait, with
-    the compilation time so far, and ``tracing: compiled in 41.2 s`` when an XLA compilation of at least
-    ``min_compile_s`` ends inside it. A wait shorter than ``every`` without such a compilation prints nothing.
+    the compilation time so far, and ``tracing: compiled in 41.2 s, ending 47 s into the wait`` when an XLA
+    compilation of at least ``min_compile_s`` ends inside it. JAX reports a compilation only when it ends, after the
+    tracing and lowering that precede it, so the line follows any beat that fell during the compilation. A wait shorter than ``every`` without such a compilation prints nothing.
     ``elapsed``, ``compile_s`` and ``compiles`` are kept after the block."""
 
     def __init__(self, label, every=20.0, min_compile_s=1.0, stream=None):
