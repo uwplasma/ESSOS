@@ -181,7 +181,7 @@ The case files are in ``examples/input_files``.
 ``trace_alphas_volume_births.toml``
     Alphas born over the volume with the D-T fusion source instead of on one surface.
 ``trace_alphas_coils_vmec_boundary.toml``
-    Alphas in the field of the QH coils, born on and lost at the boundary of the equilibrium the coils were made for.
+    Alphas in the field of the QH coils, born on the VMEC surface at ``s = 0.5`` and lost at the outer VMEC boundary.
 ``trace_alphas_electric_field.toml``
     Alphas in a VMEC field with a radial electric field ``Er(rho)`` read from an HDF5 file.
 ``trace_alphas_gvec.toml``
