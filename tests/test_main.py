@@ -608,6 +608,7 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
                 trace=dict(beam="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
                            time_s=1e-9, saved_times=2), output=dict(figures=False))
     summary = run(case, folder)["trace"]
+    assert not {"particles", "s", "pitch", "birth"} & summary["inputs"].keys()
     assert summary["launched_rate_s"] == 4 and summary["excluded_rate_s"] == 2
     assert summary["unresolved_rate_s"] == 0 and summary["weighted_loss_fraction"] == 0
     with np.load("essos_trace.npz") as out:
@@ -639,6 +640,15 @@ def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
     case["field"].pop("scale_to_aries_cs")
     with pytest.raises(ValueError, match="scale_to_aries_cs"):
         check(case)
+
+
+def test_beam_losses_use_only_resolved_source_rates():
+    from essos.__main__ import _beam_losses
+
+    rates = np.array([1., 3., 9.])
+    stats = _beam_losses(rates, np.array([False, True, False]), np.array([False, False, True]))
+    assert stats == dict(launched_rate_s=13., unresolved_rate_s=9., weighted_loss_fraction=0.75)
+    assert _beam_losses(rates, np.zeros(3, bool), np.ones(3, bool))["weighted_loss_fraction"] is None
 
 
 def test_bad_beam_inputs():

@@ -573,6 +573,13 @@ def _births(vmec, s, n, rng):
     return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
 
 
+def _beam_losses(rate, lost, failed):
+    """Normalize only over resolved births, keeping failures visible in the power balance."""
+    resolved = rate[~failed].sum()
+    return dict(launched_rate_s=float(rate.sum()), unresolved_rate_s=float(rate[failed].sum()),
+                weighted_loss_fraction=float(rate[lost].sum() / resolved) if resolved else None)
+
+
 def trace(o, species, vmec, coils, electric_field, out):
     """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
     naming the failed orbits, or None."""
@@ -682,12 +689,11 @@ def trace(o, species, vmec, coils, electric_field, out):
     failed = saved["failed"]
     summary["unresolved"] = int(failed.sum())
     if beam:
+        for key in _unused(o):
+            summary["inputs"].pop(key, None)
         saved.update(beam_index=index, rate_s=rate)
-        resolved = rate[~failed].sum()
-        summary.update(launched_rate_s=float(rate.sum()), excluded_rate_s=float(np.delete(np.asarray(rates, float), index).sum()),
-                       unresolved_rate_s=float(rate[failed].sum()),
-                       weighted_loss_fraction=float(rate[lost].sum()/resolved) if resolved else None)
-        print(f"Beam losses: {rate[lost].sum():.6g} of {resolved:.6g} resolved ions/s.")
+        summary.update(_beam_losses(rate, lost, failed), excluded_rate_s=float(np.delete(np.asarray(rates, float), index).sum()))
+        print(f"Beam losses: {rate[lost].sum():.6g} of {rate[~failed].sum():.6g} resolved ions/s.")
     if not lines:
         saved["pitch"] = np.asarray(pitch, dtype=float)
         # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
@@ -844,6 +850,8 @@ def _unused(trace):
     lines, given = trace["model"] == "field_line", "positions" in trace
     unused = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
               "charge_e", "pitch", "seed"} if lines else {"toroidal_turns"}
+    if "beam" in trace:
+        unused.add("pitch")
     if given or "beam" in trace:
         unused |= {"particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}
     elif not lines and trace.get("birth") == "volume":
