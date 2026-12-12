@@ -1,0 +1,22 @@
+# Coils optimized for the reactor-scale QA boundary with explicit length, curvature and distance limits, then
+# 3.52 MeV alphas born on the surface s = 0.25 and traced in their field; an orbit that crosses the equilibrium
+# boundary is lost.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
+
+[optimize]
+coils_per_half_period = 3
+order = 3
+segments = 40
+max_length_m = 45.0
+max_curvature_per_m = 0.4
+min_coil_distance_m = 1.0
+min_surface_distance_m = 2.5
+max_evaluations = 60
+
+[trace]
+s = 0.25
+particles = 16
+time_s = 1e-5
+tolerance = 1e-7

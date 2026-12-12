@@ -1,4 +1,7 @@
+import os
+import subprocess
 import sys
+
 import pytest
 from pathlib import Path
 import jax
@@ -107,16 +110,15 @@ class MockField:
 
     def to_xyz(self, points):
         return points
-    
-class MockElectricField:
-    def E_covariant(self, points):
-        return jnp.array([0.0, 0.0, 0.0])
 
 
 def test_arclength_fieldline_has_unit_speed_without_changing_direction():
     class ScaledField(MockField):
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
+
+        def AbsB(self, points):
+            return 5.0
 
     derivative = FieldLineArclength(0.0, jnp.zeros(3), ScaledField())
     assert jnp.allclose(derivative, jnp.array([0.6, 0.8, 0.0]))
@@ -129,12 +131,29 @@ def test_arclength_fieldline_has_unit_speed_without_changing_direction():
         tracing.trajectories[0, -1], jnp.array([1.2, 1.6, 0.0]))
 
 
+def test_arclength_in_flux_coordinates_follows_the_metric_norm():
+    """dx^i/dl = B^i/|B| is a unit step in space: mapped to Cartesian by the Jacobian of to_xyz it has length 1. In the
+    QA reactor field at (s, theta, phi) = (0.5, 1, 0.3) a 10 um trace advances phi by B^phi/|B| = 0.0823 per metre
+    (the coordinate norm of B^i gave 0.915)."""
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    point = jnp.array([0.5, 1.0, 0.3])
+    step = FieldLineArclength(0.0, point, vmec)
+    assert float(jnp.linalg.norm(jax.jacfwd(vmec.to_xyz)(point) @ step)) == pytest.approx(1.0, rel=1e-10)
+    line = trace_field_lines(vmec, point[None], length=1e-5, samples=2, tolerance=1e-10, progress=False, label=None)
+    assert float(line.trajectories[0, -1, 2] - point[2]) / 1e-5 == pytest.approx(float(step[2]), rel=1e-4)
+    gradient = jax.grad(lambda p: FieldLineArclength(0.0, p, vmec)[2])(point)
+    assert bool(jnp.all(jnp.isfinite(gradient)))
+
+
 def test_tracing_is_differentiable_in_its_initial_conditions():
     """Tracing inside jax.grad, as in the coil-optimization losses, must not move
     traced initial conditions to the host."""
     class ScaledField(MockField):
         def B_contravariant(self, points):
             return jnp.array([3.0, 4.0, 0.0])
+
+        def AbsB(self, points):
+            return 5.0
 
     def end_x(x0):
         tracing = Tracing(field=ScaledField(), model="FieldLineArclength", initial_conditions=x0,
@@ -305,7 +324,8 @@ def field():
 
 @pytest.fixture
 def electric_field():
-    return MockElectricField()
+    from essos.electric_field import Electric_field_zero
+    return Electric_field_zero()
 
 def test_particles_initialization(particles):
     assert particles.nparticles == 10
@@ -364,13 +384,38 @@ def test_vmec_axis_events_cover_every_guiding_center_stepper():
         "GuidingCenter",
         "GuidingCenterAdaptative",
         "GuidingCenterCollisions",
-        "GuidingCenterCollisionsMuIto",
         "GuidingCenterCollisionsMuFixed",
         "GuidingCenterCollisionsMuAdaptative",
     }
     assert "FullOrbit" not in _VMEC_GUIDING_CENTER_MODELS
     assert "FullOrbitAdaptative" not in _VMEC_GUIDING_CENTER_MODELS
     assert "FullOrbit_Boris" not in _VMEC_GUIDING_CENTER_MODELS
+
+
+def test_per_component_tolerances_are_honoured_or_rejected():
+    """A tolerance per state component used to fail on the extra entry of the failure flag. With B = x_hat a field line is
+    x = x0 + t exactly, whatever the steps."""
+    def steps(atol, rtol=1e-6, model="FieldLineAdaptative"):
+        tracing = Tracing(field=MockField(), model=model, initial_conditions=jnp.array([[1., 2., 3.]]), maxtime=1.,
+                          timestep=1e-3, times_to_trace=3, rtol=rtol, atol=atol, max_steps=10_000)
+        assert not tracing.failed.any()
+        np.testing.assert_allclose(tracing.trajectories[0, -1], [2., 2., 3.], rtol=1e-6)
+
+    steps(jnp.array([1e-6, 1e-6, 1e-6]))
+    steps(1e-6, rtol=jnp.array([1e-6, 1e-6, 1e-6]))
+    with pytest.raises(ValueError, match=r"atol must be a scalar or have one entry per state component \(3 for FieldLineAdaptative\), got shape \(4,\)"):
+        steps(jnp.ones(4))
+    # the array reaches the controller with the flag's entry appended (the largest)
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((1, 3)), maxtime=1.,
+                      atol=jnp.array([1e-9, 1e-6, 1e-3]))
+    np.testing.assert_array_equal(tracing._adaptive_tolerances(flag=True)[1], [1e-9, 1e-6, 1e-3, 1e-3])
+    np.testing.assert_array_equal(tracing._adaptive_tolerances(flag=True)[0], [1e-8] * 4)
+    # guiding centers: x, y, z, v_parallel
+    kwargs = dict(field=MockField(), model="GuidingCenterAdaptative", particles=Particles(jnp.array([[1., 0., 0.]])),
+                  maxtime=1e-6, times_to_trace=3)
+    scalar = Tracing(**kwargs, atol=1e-8).trajectories
+    array = Tracing(**kwargs, atol=jnp.array([1e-8, 1e-8, 1e-8, 1e-8])).trajectories
+    np.testing.assert_allclose(array, scalar, rtol=1e-6)
 
 
 def test_levelset_stopping_criterion_stops_and_fills_field_line():
@@ -391,6 +436,9 @@ def test_levelset_stopping_criterion_stops_and_fills_field_line():
     assert jnp.isfinite(tracing.trajectories).all()
     assert jnp.max(tracing.trajectories[0, :, 0]) <= 1.7 + 1e-8
     assert jnp.allclose(tracing.trajectories[0, -1], tracing.trajectories[0, -2])
+    raw_trajectories, event_mask = tracing.trace()
+    assert raw_trajectories.shape == tracing.trajectories.shape
+    np.testing.assert_array_equal(event_mask, tracing.event_mask)
 
 
 def test_poincare_plot_unwraps_toroidal_crossings_and_accepts_line_colors():
@@ -464,6 +512,39 @@ def test_surface_classifier_signed_distance_for_circular_torus():
         SurfaceClassifier(surface, h=0.1, padding=0.0)
 
 
+def test_joining_particle_sets_concatenates_and_requires_matching_species():
+    a = Particles(initial_xyz=jnp.zeros((2, 3)), initial_vparallel_over_v=jnp.array([0.1, 0.2]))
+    b = Particles(initial_xyz=jnp.ones((3, 3)), initial_vparallel_over_v=jnp.array([0.3, 0.4, 0.5]))
+    both = a.join(b)
+    assert both.nparticles == 5 and both.energy == a.energy and both.charge == a.charge
+    np.testing.assert_allclose(both.initial_vparallel_over_v, [0.1, 0.2, 0.3, 0.4, 0.5])
+    np.testing.assert_allclose(both.initial_xyz[2:], 1.0)
+    for other in (Particles(initial_xyz=jnp.ones((1, 3)), charge=-1.0 * a.charge),
+                  Particles(initial_xyz=jnp.ones((1, 3)), mass=2 * a.mass),
+                  Particles(initial_xyz=jnp.ones((1, 3)), energy=2 * a.energy)):
+        with pytest.raises(AssertionError):
+            a.join(other)
+    with pytest.raises(AssertionError, match="non-Particles"):
+        a.join(object())
+
+
+def test_surface_classifier_tabulates_half_a_period_of_a_symmetric_surface():
+    import types
+    surface = SurfaceRZFourier.from_wout_file(str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
+                                                  / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"), ntheta=32, nphi=64)
+    half = SurfaceClassifier(surface, h=0.2)
+    full = SurfaceClassifier(types.SimpleNamespace(gamma=surface.gamma, unitnormal=surface.unitnormal), h=0.2)
+    assert (half.stellsym, half.period, full.stellsym, full.period) == (True, np.pi, False, 2 * np.pi)
+    assert half.dist.values.shape[1] * 3 < full.dist.values.shape[1]
+    rng = np.random.default_rng(0)
+    r, phi, z = rng.uniform(8.5, 12.5, 2000), rng.uniform(0, 2 * np.pi, 2000), rng.uniform(-2.3, 2.3, 2000)
+    xyz = jnp.array(np.c_[r * np.cos(phi), r * np.sin(phi), z])
+    a, b = jax.vmap(half.evaluate_xyz)(xyz), jax.vmap(full.evaluate_xyz)(xyz)
+    np.testing.assert_array_equal(jnp.sign(a)[jnp.abs(b) > 0.4], jnp.sign(b)[jnp.abs(b) > 0.4])
+    assert float(jnp.median(jnp.abs(a - b))) < 0.01  # both interpolate the same distance on grids of equal spacing
+    np.testing.assert_allclose(jax.vmap(half.evaluate_xyz)(xyz * jnp.array([1., -1., -1.])), a, atol=1e-12)
+
+
 def test_vmec_fieldline_uses_the_lcfs_event():
     tracing = Tracing(
         field=MockVmec(), model="FieldLineArclength",
@@ -484,7 +565,199 @@ def _near_axis_particles():
     return Particles(initial_xyz=xyz, initial_vparallel_over_v=jnp.array([0.9, 0.9, 0.9, -0.9, 0.9]))
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
+class _LinearPotential:
+    """Electrostatic potential Phi(s) = PHI0 s, PHI0 = 100 kV; E_covariant = -grad Phi = (-PHI0, 0, 0) in V."""
+    PHI0 = 1e5
+
+    def E_covariant(self, points):
+        return jnp.array([-self.PHI0, 0.0, 0.0])
+
+
+class _QuadraticPotential:
+    """Electrostatic potential Phi(x) = PHI0 |x|^2 / (1 m^2), PHI0 = 100 V; E = -grad Phi = -2 PHI0 x in V/m."""
+    PHI0 = 100.0
+
+    def E_covariant(self, points):
+        return -2 * self.PHI0 * points
+
+
+def _alphas_at_s03(n=4):
+    xyz = jnp.array([[0.3] * n, jnp.linspace(0, 2 * jnp.pi, n, endpoint=False), jnp.zeros(n)]).T
+    return Particles(initial_xyz=xyz, initial_vparallel_over_v=jnp.linspace(-0.8, 0.8, n))
+
+
+@pytest.mark.parametrize("model, tol", [("GuidingCenter", None), ("GuidingCenterAdaptative", 1e-10)])
+def test_guiding_center_conserves_kinetic_plus_potential_energy(model, tol):
+    """With mu fixed, dx/dt = v_par b + B x F / (q B.B*), dv_par/dt = -B* . F |B| / (m B.B*), F = mu grad|B|
+    + m v_par^2 kappa + q grad Phi conserve W = m v_par^2 / 2 + mu |B| + q Phi exactly (B.kappa = 0,
+    curl b = tau b + b x kappa). Holding the kinetic energy fixed instead drifts W by q dPhi.
+    5 keV protons in the QA coil field (Biot-Savart, exact derivatives), 1e-5 s; Dopri8 at a fixed 1e-8 s
+    step or at rtol = atol = 1e-10. Analytic result: W constant; tolerance 1e-8 relative (plan step E4)."""
+    from essos.coils import Coils
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import BiotSavart
+    field = BiotSavart(Coils.from_json(str(Path(WOUT_QA).parent / "ESSOS_biot_savart_LandremanPaulQA.json")))
+    xyz = jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02], [1.25, -0.05, 0.0], [1.22, 0.0, -0.03]])
+    particles = Particles(initial_xyz=xyz, mass=PROTON_MASS, charge=ELEMENTARY_CHARGE, energy=5000 * ONE_EV,
+                          initial_vparallel_over_v=jnp.linspace(-0.8, 0.8, 4), field=field)
+    tracing = Tracing(field=field, electric_field=_QuadraticPotential(), model=model, particles=particles,
+                      maxtime=1e-5, timestep=1e-8, times_to_trace=11, rtol=tol, atol=tol)
+    q_phi = particles.charge * _QuadraticPotential.PHI0 * np.sum(np.asarray(tracing.trajectories[:, :, :3])**2, axis=-1)
+    total = np.asarray(tracing.energy()) + q_phi
+    assert np.max(np.abs(q_phi - q_phi[:, :1])) > 1e-2 * particles.energy  # the kinetic energy does change
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-8
+
+
+def test_zero_valued_user_electric_field_gives_mu_state():
+    """Any electric-field object but Electric_field_zero selects the state (x, v_par, mu); at E = 0 the positions agree
+    with those of Electric_field_zero to rounding (QA coil field, W exact; fixed 1e-8 s Dopri8 step, 1e-6 s)."""
+    from essos.coils import Coils
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import BiotSavart
+    field = BiotSavart(Coils.from_json(str(Path(WOUT_QA).parent / "ESSOS_biot_savart_LandremanPaulQA.json")))
+    particles = Particles(initial_xyz=jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02]]), mass=PROTON_MASS,
+                          charge=ELEMENTARY_CHARGE, energy=5000 * ONE_EV, initial_vparallel_over_v=jnp.array([-0.5, 0.5]), field=field)
+    kwargs = {"field": field, "model": "GuidingCenter", "particles": particles, "maxtime": 1e-6, "timestep": 1e-8,
+              "times_to_trace": 3}
+    zero = Tracing(**kwargs).trajectories
+    user = Tracing(electric_field=type("ZeroField", (), {"E_covariant": lambda self, x: 0 * x})(), **kwargs).trajectories
+    assert zero.shape == (2, 3, 4) and user.shape == (2, 3, 5)
+    np.testing.assert_allclose(user[:, :, :4], zero, rtol=1e-12, atol=1e-12)
+
+
+def test_electric_field_flux_reads_er_and_maps_to_s():
+    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), zero on the axis; the bundled Er.h5."""
+    pytest.importorskip("h5py")
+    from essos.electric_field import Electric_field_flux
+    vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    efield = Electric_field_flux(str(Path(WOUT_QA).parent / "Er.h5"), vmec)
+    rho, Er = np.asarray(efield.rho), np.asarray(efield.Er)
+    E_s = [float(efield.E_covariant(jnp.array([r**2, 0.3, 0.1]))[0]) for r in rho[[0, 10, 40]]]
+    np.testing.assert_allclose(E_s, [0.0, *(Er[[10, 40]] * vmec.Aminor_p / (2 * rho[[10, 40]]))], rtol=1e-12)
+    # left='extrapolate' is JAX's extension of np.interp: linear below the first sample; above the last, the edge value.
+    s_grid, E_grid = np.asarray(efield.rho) ** 2, np.asarray(efield.Es)
+    below = E_grid[0] - 0.01 * (E_grid[1] - E_grid[0]) / (s_grid[1] - s_grid[0])
+    got = [float(efield.E_covariant(jnp.array([s, 0.3, 0.1]))[0]) for s in (-0.01, 1.2)]
+    np.testing.assert_allclose(got, [below, E_grid[-1]], rtol=1e-12)
+
+
+def test_vmec_guiding_center_energy_with_electric_potential():
+    """In the QA reactor VMEC field, 3.5 MeV alphas, Phi(s) = 100 kV s, 2e-5 s, rtol = atol = 1e-10, W + q Phi is
+    conserved to the 1e-8 gate of plan step E4 (W drifted by 4.4e-4 with the kinetic energy held fixed). It needs
+    |B|^2 = B_cov.B^contra: with |B| from bmnc and B_cov from the filtered bsub tables it was 6.6e-6."""
+    particles = _alphas_at_s03()
+    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), electric_field=_LinearPotential(),
+                      model="GuidingCenterAdaptative", particles=particles, maxtime=2e-5, timestep=1e-8,
+                      times_to_trace=11, rtol=1e-10, atol=1e-10)
+    s = np.asarray(tracing.trajectories[:, :, 0])
+    total = np.asarray(tracing.energy()) + particles.charge * _LinearPotential.PHI0 * s
+    assert (tracing.status == 0).all()
+    assert particles.charge * _LinearPotential.PHI0 * np.max(np.abs(s - s[:, :1])) > 1e-3 * particles.energy
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-8
+
+
+WOUT_ARIES = str(Path(WOUT_QA).parent / "wout_n3are_R7.75B5.7.nc")
+
+
+@pytest.mark.parametrize("wout", [WOUT_QA, WOUT_ARIES])
+@pytest.mark.parametrize("tol, bound", [(None, 3e-8), (1e-10, 1e-8), (1e-12, 1e-10)])
+def test_vmec_guiding_center_energy_follows_the_tolerance(wout, tol, bound):
+    """With mu fixed the guiding-centre equations conserve W = m v_par^2/2 + mu |B| exactly (B.kappa = 0 and
+    |B|^2 = B_cov.B^contra), so the error is the integrator's and falls with rtol. Two passing (v_par/v = +-0.9) and two
+    trapped (0.1, -0.2) 3.5 MeV alphas at s = 0.3, 2e-5 s. With |B| from bmnc and B_cov from the bsub tables the error
+    was 1.2e-6 to 5.7e-6 at both tolerances in QA and ARIES-CS; with the consistent field the study measured 3.3e-10
+    and 2.9e-10 at rtol 1e-10, 7.4e-12 and 2.5e-12 at 1e-12. At the default rtol = atol = 1e-8 it is 1.6e-8 and
+    3.8e-9 (5.2e-8 and 4.2e-8 at the former 1e-7)."""
+    particles = Particles(initial_xyz=jnp.array([[0.3, 0.0, 0.0], [0.3, 1.0, 0.5], [0.3, 0.0, 0.0], [0.3, 2.0, 0.3]]),
+                          initial_vparallel_over_v=jnp.array([0.9, -0.9, 0.1, -0.2]))
+    tracing = Tracing(field=Vmec(wout, ntheta=8, nphi=8), model="GuidingCenterAdaptative", particles=particles,
+                      maxtime=2e-5, timestep=1e-9, times_to_trace=21, **({} if tol is None else dict(rtol=tol, atol=tol)))
+    assert (tracing.status == 0).all()
+    assert np.max(np.abs(np.asarray(tracing.energy()) / particles.energy - 1)) < bound
+
+
+# (s, theta, phi, v_par [m/s]) at 1e-6 s of the two alphas of test_guiding_center_without_electric_field_is_unchanged,
+# with |B| and B_cov from the R, Z metric and the bsup tables (they moved by 5e-4 from ac3168b, which used bmnc and bsub)
+REFERENCE = np.array([[2.9661877452006663e-01, 5.9175596565161053e+00, -8.3959818501394701e-01, -1.0411716042920845e+07],
+                      [2.9540396060593832e-01, 3.4463446720162714e+00, 9.0889653987391072e-01, 1.0438723057837857e+07]])
+
+
+def test_guiding_center_without_electric_field_is_unchanged():
+    """Regression: with no electric field the traced state is (x, v_par), as before, and the values match the pinned
+    REFERENCE (fixed 1e-8 s Dopri8 step, 1e-6 s) to 1e-11 relative, i.e. to rounding."""
+    from essos.electric_field import Electric_field_zero
+    kwargs = {"field": Vmec(WOUT_QA, ntheta=8, nphi=8), "model": "GuidingCenter", "particles": _alphas_at_s03(2),
+              "maxtime": 1e-6, "timestep": 1e-8, "times_to_trace": 2}
+    default = Tracing(**kwargs).trajectories
+    zero = Tracing(electric_field=Electric_field_zero(), **kwargs).trajectories
+    assert default.shape == (2, 2, 4)
+    np.testing.assert_array_equal(default, zero)
+    np.testing.assert_allclose(default[:, -1], REFERENCE, rtol=1e-11)
+
+
+def test_step_at_dtmin_is_kept_although_t0_plus_dtmin_minus_t0_exceeds_dtmin():
+    """diffrax 0.7.0 rejected such a step forever (with force_dtmin, until max_steps); 0.7.1 and later accept it after
+    one retry. The collisional adaptive models run with dtmin = timestep and meet it whenever the error exceeds the
+    tolerance there."""
+    from essos.dynamics import _EventSteps
+
+    dtmin = 1e-8
+    t0 = next(t for t in np.linspace(1e-6, 1e-4, 4001) if (t + dtmin) - t > dtmin)
+    controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True, pcoeff=0.1, icoeff=0.3, dcoeff=0.0)
+    y0, y1 = jnp.ones(3), 1.1 * jnp.ones(3)
+    t1 = t0 + dtmin
+    state = controller.init(None, t0, t1, y0, dtmin, None, None, 5)[1]
+    for attempt in range(1, 4):  # the error is far above the tolerance: only the dtmin rule can keep the step
+        keep, t0_next, t1_next, _, state, _ = controller.adapt_step_size(t0, t1, y0, y1, None, jnp.ones(3), 5, state)
+        if keep:
+            break
+        t0, t1 = t0_next, t1_next
+    assert keep and attempt <= 2
+    assert float(t1_next - t0_next) == pytest.approx(dtmin, rel=1e-9)
+
+
+
+def test_step_at_dtmin_is_kept_with_the_two_tuple_state_of_diffrax_0_7_0(monkeypatch):
+    """The parent controller of diffrax 0.7.0 returns a two-tuple state and rejects the step at dtmin."""
+    from diffrax import RESULTS, PIDController
+    from essos.dynamics import _EventSteps
+
+    dtmin = 1e-8
+    t0 = next(t for t in np.linspace(1e-6, 1e-4, 4001) if (t + dtmin) - t > dtmin)
+    t1 = t0 + dtmin  # t1 - t0 exceeds dtmin by the rounding of t0
+    monkeypatch.setattr(PIDController, "adapt_step_size",
+                        lambda self, t0, t1, *a: (jnp.array(False), t0, t1, False, (1.0, 1.0), RESULTS.successful))
+    controller = _EventSteps(rtol=1e-8, atol=1e-8, dtmin=dtmin, force_dtmin=True)
+    keep, t0_next, t1_next, *_ = controller.adapt_step_size(t0, t1, jnp.ones(3), jnp.ones(3), None, None, 5, (1.0, 1.0))
+    assert keep and t0_next == t1 and t1_next == pytest.approx(t1 + (t1 - t0))
+
+def test_orbit_that_closes_on_a_singularity_stops_the_batch_early():
+    """dx/dt = x^2 blows up at t = 1/x0 (x = x0 / (1 - x0 t)), the finite-time singularity a guiding center meets at a
+    coil filament. The step size shrinks with the distance to it until time cannot resolve the step. That orbit used
+    to reject steps until max_steps and hold every particle of the batch; now it fails within a few hundred steps and
+    the others of the batch are untouched."""
+    import diffrax
+    from essos.dynamics import _EventSteps
+
+    def solve(x0, singular):
+        rhs = lambda t, y, args: jnp.where(singular, y**2, -y)
+        return diffrax.diffeqsolve(
+            diffrax.ODETerm(rhs), diffrax.Dopri8(), 0.0, 2.0, 1e-3, x0,
+            stepsize_controller=_EventSteps(rtol=1e-8, atol=1e-8, pcoeff=0.4, icoeff=0.3, dcoeff=0),
+            max_steps=100_000, throw=False, saveat=diffrax.SaveAt(t1=True))
+
+    x0 = jnp.linspace(0.5, 1.5, 8)
+    healthy = jax.vmap(solve)(x0, jnp.zeros(8, bool))
+    mixed = jax.vmap(solve)(jnp.append(x0, 1.0), jnp.append(jnp.zeros(8, bool), True))
+    steps = mixed.stats["num_steps"]
+    ok, stalled = mixed.result == diffrax.RESULTS.successful, mixed.result == diffrax.RESULTS.dt_min_reached
+    assert ok[:8].all() and stalled[8]
+    assert int(steps.max()) < 1000
+    assert float(mixed.ts[8][0]) == pytest.approx(1.0, abs=1e-9)  # the blow-up time 1 / x0
+    np.testing.assert_array_equal(mixed.ys[:8], healthy.ys)
+    np.testing.assert_allclose(healthy.ys[:, 0], x0 * np.exp(-2.0), rtol=1e-6)
+
+
 def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature():
     """Without the noise-induced drift sigma_ik d_j sigma_jk / 2 a thermal
     ensemble heated to <E> ~ 1.35 (3T/2) within two slowing-down times."""
@@ -506,12 +779,26 @@ def test_full_orbit_collisions_keep_a_maxwellian_at_the_background_temperature()
     assert np.all(np.abs(energy.mean(axis=0) - 1) < 4 * error)
 
 
+@pytest.mark.parametrize("coordinates, model", [("cartesian", "GuidingCenterCollisions"), ("near-axis", "GuidingCenterCollisions"),
+                                               ("vmec", "FullOrbitCollisions")])
+def test_species_profiles_on_s_are_rejected_where_the_first_coordinate_is_not_s(coordinates, model):
+    """With a radial_grid the profile is read at points[0], which is s only for a guiding centre in a VMEC or MRX field;
+    elsewhere it is x or r in metres (density 0 at 1 m for profiles on s in [0, 1]), so Tracing refuses it."""
+    field = _UniformField((0., 0., 1.), magnitude=1e-3)
+    field.coordinates = coordinates
+    profile = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([[1e18, 0.]]), jnp.array([[1e3, 1e3]]),
+                                radial_grid=jnp.array([0., 1.]))
+    with pytest.raises(ValueError, match="first coordinate is s"):
+        Tracing(field=field, model=model, species=profile, initial_conditions=jnp.zeros((1, 5)), maxtime=1e-7)
+
+
 def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
-    """The orbit born at s = 1e-7 used to stop at once, at s <= axis_threshold = 1e-6."""
+    """The orbit born at s = 1e-7 used to stop at once, at s <= axis_threshold = 1e-6. Over 4e-5 s every orbit ends at
+    least 8 times above its closest pass (measured 12.6 to 739); energy 4.9e-9 with |B|^2 = B_cov.B^contra."""
     monkeypatch.delenv("ESSOS_PROGRESS")  # default progress must not break the vmapped segment loop
     particles = _near_axis_particles()
     tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterAdaptative",
-                      particles=particles, maxtime=2e-5, timestep=1e-9, times_to_trace=200,
+                      particles=particles, maxtime=4e-5, timestep=1e-9, times_to_trace=400,
                       atol=1e-9, rtol=1e-9)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any() and not tracing.boundary_hits.any()
@@ -519,7 +806,7 @@ def test_vmec_guiding_centers_cross_the_magnetic_axis(monkeypatch):
     assert (s.min(axis=1) < 1e-3).all()
     assert (s[:, -1] > 1.5 * s.min(axis=1)).all()
     assert jnp.all((tracing.trajectories[:, :, 1] >= 0) & (tracing.trajectories[:, :, 1] < 2 * jnp.pi))
-    assert jnp.abs(tracing.energy() / particles.energy - 1).max() < 1e-5
+    assert jnp.abs(tracing.energy() / particles.energy - 1).max() < 1e-7
 
 
 def test_vmec_guiding_center_condition_sees_flux_coordinates():
@@ -540,13 +827,20 @@ def test_vmec_collisional_guiding_centers_cross_the_magnetic_axis(model):
     species = BackgroundSpecies(number_species=2, mass_array=jnp.array([ELECTRON_MASS / PROTON_MASS, 2.0]),
                                 charge_array=jnp.array([-1.0, 1.0]), n_array=jnp.array([1e20, 1e20]),
                                 T_array=jnp.array([1e4, 1e4]))
-    tracing = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=_near_axis_particles(),
-                      maxtime=2e-5, timestep=1e-8, times_to_trace=100, species=species)
+    field = Vmec(WOUT_QA, ntheta=8, nphi=8)
+    kwargs = dict(field=field, particles=_near_axis_particles(), maxtime=2e-5, timestep=1e-8, times_to_trace=100)
+    tracing = Tracing(model=model, species=species, **kwargs)
     s = tracing.trajectories[:, :, 0]
     assert not tracing.axis_hits.any()
     assert jnp.isfinite(tracing.trajectories).all()
     assert (s.min(axis=1) < 2e-3).all()
-    assert (s[:, -1] > 1.5 * s.min(axis=1)).all()
+    # Collisions slow 3.5 MeV alphas over about 0.1 s, so over 2e-5 s the orbit is the collisionless one: in the
+    # axis-regular coordinates sqrt(s) (cos theta, sin theta) it stays within 1e-3 of GuidingCenter.
+    reference = Tracing(model="GuidingCenter", **kwargs).trajectories
+
+    def chart(y):
+        return jnp.sqrt(y[..., 0]) * jnp.stack([jnp.cos(y[..., 1]), jnp.sin(y[..., 1])])
+    assert jnp.abs(chart(tracing.trajectories) - chart(reference)).max() < 1e-3
 
 
 def test_tracing_initialization(field, particles,electric_field):
@@ -618,6 +912,7 @@ def test_tracing_trace_collisions_ito(field, particles,electric_field):
     assert species.mass.shape == (2,)
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
+    assert tracing.model == 'GuidingCenterCollisionsMuFixed'  # another name for the same split step
 
 def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     x = jnp.linspace(1, 2, particles.nparticles)
@@ -639,10 +934,6 @@ def test_tracing_trace_collisions_adaptative(field, particles,electric_field):
     assert species.charge.shape == (2,)
     assert trajectories.shape == (particles.nparticles, 200, 5)
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_tracing_max_steps_is_configurable_and_bounded():
     """The Diffrax ceiling used to be 1e10, so a trace that could not finish ran
     until the process was killed rather than returning."""
@@ -656,6 +947,12 @@ def test_tracing_max_steps_is_configurable_and_bounded():
     source = inspect.getsource(Tracing)
     assert "max_steps=10000000000" not in source
     assert source.count("max_steps=self.max_steps") == 1  # every solve goes through Tracing._solve
+
+    # An adaptive solve cut short by max_steps is reported as failed, not as a finished orbit.
+    tracing = Tracing(field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.zeros((2, 3)),
+                      maxtime=1., timestep=1e-3, times_to_trace=3, max_steps=2, progress=False)
+    assert tracing.failed.tolist() == [True, True] and int(tracing.total_particles_unresolved) == 2
+    assert (tracing.rtol, tracing.atol) == (1e-8, 1e-8)  # atol follows rtol by default
 
 
 
@@ -674,7 +971,6 @@ class _UniformField:
         return xyz
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
 @pytest.mark.parametrize("stop", [False, True])
 def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypatch, stop):
     """FullOrbitCollisions passed a four-element args tuple to drift and
@@ -708,7 +1004,6 @@ def test_full_orbit_collisions_traces_with_solver_tolerances_and_stops(monkeypat
         np.testing.assert_array_equal(trace.trajectories[0, -1], trace.trajectories[0, -2])
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="needs diffrax>=0.7.1 (Python>=3.11)")
 def test_tracing_pytree_round_trip_and_jit():
     """Unflatten re-ran __init__ with times as times_to_trace, passed both
     condition and stopping_criteria, and dropped species and boundary."""
@@ -837,6 +1132,108 @@ def test_mu_collision_stratonovich_correction_matches_noise_derivative(v, xi):
         np.testing.assert_allclose(drift, expected, rtol=1e-5, atol=1e-8 * float(jnp.abs(expected).max()))
 
 
+
+class _UniformParallelE:
+    """E = (0, 0, E0) V/m, parallel to the field of _MuField."""
+
+    def __init__(self, E0):
+        self.E0 = E0
+
+    def E_covariant(self, x):
+        return jnp.array([0.0, 0.0, 1.0]) * self.E0
+
+
+def _absent_bath():
+    return BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([0.]), jnp.array([1e3]))
+
+
+@pytest.mark.parametrize("xi", [0.6, 0.0, 1.0, -1.0])
+def test_speed_pitch_guiding_center_gains_the_work_of_a_parallel_electric_field(xi):
+    """Without collisions, a guiding centre in uniform B with E parallel to B has dv_par/dt = qE/m and constant
+    v_perp, so dv/dt = qE xi/m and dxi/dt = qE (1 - xi^2)/(m v), zero at |xi| = 1 (5.2 keV proton,
+    v = 1e6 m/s, E = 1 kV/m). Analytic result; tolerance 1e-12 relative."""
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    q, m, v, E0 = 1.602176634e-19, PROTON_MASS, 1e6, 1e3
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        drift = lambda E0, y: GuidingCenterCollisionsDrift(
+            0., y, (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0))
+        y = jnp.array([1., 0., 0., v, xi])
+        rates = drift(E0, y)
+        np.testing.assert_allclose(rates[3], q * E0 * xi / m, rtol=1e-12, atol=1e-12 * q * E0 / m)
+        np.testing.assert_allclose(rates[4], q * E0 * (1 - xi**2) / (m * v), rtol=1e-12, atol=1e-12 * q * E0 / (m * v))
+        # d(dv/dt)/dE = q xi/m in forward and reverse mode
+        tangent = jax.jvp(lambda E: drift(E, y)[3], (E0,), (1.0,))[1]
+        np.testing.assert_allclose([tangent, jax.grad(lambda E: drift(E, y)[3])(E0)], q * xi / m, rtol=1e-12,
+                                   atol=1e-12 * q / m)
+
+
+def _circular_tokamak(xyz):
+    """B = B0 R0/R phi_hat + B0 r/(q0 R) theta_hat about the circle R = R0, z = 0 (B0 = 2 T, R0 = 1.2 m, q0 = 2).
+    R B_theta does not depend on theta, so div B = 0. xyz has shape (n, 3)."""
+    x, y, z = xyz[..., 0], xyz[..., 1], xyz[..., 2]
+    R = jnp.sqrt(x**2 + y**2)
+    toroidal = 2.0 * 1.2 / R
+    poloidal = 2.0 / (2.0 * R)  # B_theta / r
+    B_R, B_z = -poloidal * z, poloidal * (R - 1.2)
+    return jnp.stack([(B_R * x - toroidal * y) / R, (B_R * y + toroidal * x) / R, B_z], axis=-1)
+
+
+
+def test_speed_pitch_rates_take_their_limit_at_rest():
+    """At v = 0 the (v, xi) rates are 0/0. With E parallel to a uniform B, dv/dt -> q E xi/m as v -> 0, the rate at
+    1e-6 m/s; the code returns that limit at v = 0 (1e-12 relative), a zero pitch rate, and finite derivatives."""
+    from essos.dynamics import _gc_rates_speed_pitch
+    q, m, E0, xi = 1.602176634e-19, PROTON_MASS, 1e3, 0.6
+    particles = type("P", (), {"mass": m, "charge": q})()
+    with _enable_x64()():
+        args = (_MuField(), particles, _UniformParallelE(E0), _absent_bath(), 1.0)
+        rates = lambda v: _gc_rates_speed_pitch(0., jnp.array([1., 0., 0., v, xi]), args)
+        np.testing.assert_allclose(rates(0.)[3], q * E0 * xi / m, rtol=1e-12)
+        np.testing.assert_allclose(rates(0.)[3], rates(1e-6)[3], rtol=1e-12)
+        assert rates(0.)[4] == 0.0
+        assert np.all(np.isfinite(jax.jacfwd(rates)(0.))) and np.all(np.isfinite(jax.jacrev(rates)(0.)))
+
+@pytest.mark.slow
+def test_speed_pitch_guiding_center_conserves_kinetic_plus_potential_energy():
+    """The collisionless (v, xi) rates are the mu-fixed guiding-centre equations written in speed and pitch, so
+    W = m v^2/2 + q Phi is constant (Cary and Brizard 2009). 5 keV protons in a circular tokamak field with
+    Phi = 10 kV |x|^2 / m^2, empty bath, Dopri8 at a fixed 1e-8 s step for 1e-6 s, whose truncation
+    error at this step is below rounding. Analytic result: W constant; tolerance 1e-12 relative, and 1e-10 for the
+    reverse-mode derivative dW/dv0 = m v0."""
+    import diffrax
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import GuidingCenterCollisionsDrift
+    from essos.fields import ExternalField
+    potential = type("Potential", (_QuadraticPotential,), {"PHI0": 1e4})()
+    particles = type("P", (), {"mass": PROTON_MASS, "charge": ELEMENTARY_CHARGE})()
+    args = (ExternalField(_circular_tokamak), particles, potential, _absent_bath(), 1.0)
+    v0 = float(np.sqrt(2 * 5000 * ELEMENTARY_CHARGE / PROTON_MASS))
+    xyz = jnp.array([[1.23, 0.0, 0.0], [1.2, 0.05, 0.02], [1.25, -0.05, 0.0], [1.22, 0.0, -0.03]])
+    y0 = jnp.concatenate([xyz, jnp.full((4, 1), v0), jnp.linspace(-0.8, 0.8, 4)[:, None]], axis=1)
+
+    def energy(y):
+        return 0.5 * PROTON_MASS * y[..., 3]**2 + ELEMENTARY_CHARGE * potential.PHI0 * jnp.sum(y[..., :3]**2, -1)
+
+    def solve(y):
+        saveat = diffrax.SaveAt(ts=jnp.linspace(0, 1e-6, 11))
+        return diffrax.diffeqsolve(diffrax.ODETerm(GuidingCenterCollisionsDrift), diffrax.Dopri8(), 0., 1e-6, 1e-8, y,
+                                   args=args, saveat=saveat, max_steps=101).ys
+
+    def final_energy(v, y):
+        ys = solve(y.at[3].set(v))
+        return energy(ys[-1]), ys
+
+    (_, ys), slope = jax.jit(jax.vmap(jax.value_and_grad(final_energy, has_aux=True)))(y0[:, 3], y0)
+    work = np.asarray(0.5 * PROTON_MASS * (ys[..., 3]**2 - ys[..., :1, 3]**2))
+    total = np.asarray(energy(ys))
+    assert np.max(np.abs(work)) > 1e-2 * 0.5 * PROTON_MASS * v0**2  # the kinetic energy does change
+    assert np.max(np.abs(total / total[:, :1] - 1)) < 1e-12
+    assert np.all(np.abs(np.asarray(ys[..., 4])) <= 1)
+    # W(t) = W(0) = m v0^2/2 + q Phi(x0), so dW(t)/dv0 = m v0
+    np.testing.assert_allclose(slope, PROTON_MASS * v0, rtol=1e-10)
+
+
 def _legacy_positive_charge_start(field, xyz, vpar, total_speed, mass, charge, phase):
     """The pre-fix construction, correct for a positive charge and B not along z."""
     b = field.B_contravariant(xyz) / jnp.linalg.norm(field.B_contravariant(xyz))
@@ -930,6 +1327,114 @@ def test_connection_length_flags_outside_seeds_and_step_exhaustion():
     assert jnp.all(jnp.isnan(result["lengths"])) and not jnp.any(result["hit"])
 
 
+def test_connection_length_on_two_devices_matches_one_device_and_chunks_match_to_the_tolerance(monkeypatch):
+    devices = jax.devices()
+    if len(devices) < 2:
+        pytest.skip("needs two devices")
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [12.0, 0.0, 0.0], [0.3, 0.3, 0.1], [1.0, 0.0, 1.5]])
+    trace = lambda **kwargs: connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2,  # noqa: E731
+                                               max_length=20.0, **kwargs)
+    constraints = []
+    constrain = jax.lax.with_sharding_constraint
+    monkeypatch.setattr(jax.lax, "with_sharding_constraint",
+                        lambda x, s: constraints.append((x.shape, s.mesh.devices.tolist(), tuple(s.spec))) or constrain(x, s))
+    one = trace(devices=devices[:1])
+    # Each seed follows the same steps on either device, so the results differ only by the rounding of the CPU
+    # kernels for another batch size: eps |L| = 4e-15 per step for lengths up to max_length = 20, summed over the
+    # steps. macOS arm64 gives identical results and Linux x86 with jax 0.10.2 7e-15.
+    two = trace(devices=devices[:2])
+    for key in ("lengths", "strike_points"):
+        np.testing.assert_allclose(two[key], one[key], rtol=0, atol=1e-12)
+    # A chunk is a different batch, which can change the accepted steps and the event iterations, so the results agree
+    # to the solver tolerance (1e-8) rather than to rounding: 3e-13 in lengths and 5e-12 in strike points with jax
+    # 0.12.1 on macOS arm64.
+    for kwargs in ({"devices": devices[:2], "chunk_size": 3}, {"devices": devices[:1], "chunk_size": 2}):
+        result = trace(**kwargs)
+        for key in ("lengths", "strike_points"):
+            np.testing.assert_allclose(result[key], one[key], rtol=0, atol=1e-8)
+        assert (result["hit"] == one["hit"]).all()
+        assert result["lengths"].devices() == {devices[0]}
+    assert (two["hit"] == one["hit"]).all() and two["lengths"].devices() == {devices[0]}
+    # 5 seeds in chunks of at most 3 over 2 devices: 2 chunks of 4 (3 padded seeds), each chunk over both devices
+    assert constraints == [((2, 4, 3), list(devices[:2]), (None, "dev"))]
+    with pytest.raises(ValueError, match="chunk_size"):
+        trace(chunk_size=0)
+
+
+def test_connection_length_in_chunks_differentiates_to_the_closed_form():
+    # forward length (1 - z) |B| / pitch, so d/dz = -|B| / pitch for seeds that hit the wall
+    pitch, seeds = 0.5, jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.6], [0.3, 0.3, 0.1]])
+    loss = lambda z: jnp.sum(connection_length(  # noqa: E731
+        HelicalSlabField(pitch), seeds.at[:, 2].set(z), lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+        chunk_size=2)["lengths"][:, 0])
+    np.testing.assert_allclose(jax.grad(loss)(seeds[:, 2]), -jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch,
+                               rtol=1e-5)  # the adaptive steps differentiate to about 1e-6
+
+
+@jax.tree_util.register_pytree_node_class
+class PytreeHelicalSlabField(HelicalSlabField):
+    def tree_flatten(self):
+        return (self.pitch,), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        return cls(*children)
+
+
+class SlabWall:
+    def __init__(self, height):
+        self.height = height
+
+    def evaluate_xyz(self, xyz):
+        return self.height**2 - xyz[2] ** 2
+
+
+def test_connection_length_sees_fields_and_walls_changed_in_place():
+    seeds = jnp.array([[1.0, 0.0, 0.2], [0.0, 0.5, -0.3]])
+    lengths = lambda field, wall: connection_length(field, seeds, wall, max_length=20.0)["lengths"]  # noqa: E731
+    expected = lambda pitch, height: (  # noqa: E731
+        (height - seeds[:, 2]) * jnp.hypot(jnp.hypot(seeds[:, 0], seeds[:, 1]), pitch) / pitch)
+    field, wall = HelicalSlabField(0.5), SlabWall(1.0)
+    for pitch, height in ((0.5, 1.0), (0.25, 1.0), (0.25, 0.5)):  # a plain field and wall, compiled on every call
+        field.pitch, wall.height = pitch, height
+        np.testing.assert_allclose(lengths(field, wall)[:, 0], expected(pitch, height), rtol=1e-7)
+    field = PytreeHelicalSlabField(jnp.array(0.5))  # pytree field and closure-free wall: compiled once, pitch traced
+    for pitch in (0.5, 0.25):
+        field.pitch = jnp.array(pitch)
+        np.testing.assert_allclose(lengths(field, lambda xyz: 1.0 - xyz[2] ** 2)[:, 0], expected(pitch, 1.0), rtol=1e-7)
+
+
+def _summed_lengths(z, chunk):
+    seeds = jnp.stack([jnp.linspace(0.2, 1.0, 16), jnp.linspace(1.0, 0.2, 16), z], axis=1)
+    return jnp.sum(connection_length(HelicalSlabField(0.5), seeds, lambda xyz: 1.0 - xyz[2] ** 2, max_length=20.0,
+                                     chunk_size=chunk)["lengths"])
+
+
+def test_connection_length_chunks_bound_reverse_mode_memory():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    temp = lambda chunk: jax.jit(jax.grad(_summed_lengths), static_argnums=1).lower(  # noqa: E731
+        z, chunk).compile().memory_analysis().temp_size_in_bytes
+    assert temp(2) < temp(None) / 4
+
+
+def test_connection_length_gradients_in_one_batch_and_in_chunks_agree_to_rounding():
+    z = jnp.linspace(-0.5, 0.5, 16)
+    grads = [jax.grad(_summed_lengths)(z, chunk) for chunk in (None, 5)]
+    # The summed lengths are 2 |B| / pitch for every seed, so the exact gradient is zero and each computed one is the
+    # difference of two terms of size |B| / pitch < 2.3. Under grad every call runs on one device, and 16 seeds in
+    # one batch or in chunks of 4 differ only in the rounding of the CPU kernels: eps |B| / pitch = 5e-16 per step,
+    # summed over the steps. Linux x86 with jax 0.10.2 gives 5e-14 to 1.3e-13 for tolerances 1e-6 to 1e-10;
+    # macOS arm64 gives identical gradients.
+    np.testing.assert_allclose(grads[1], grads[0], rtol=0, atol=1e-12)
+
+
+def test_trace_field_lines_in_batches_matches_one_batch():
+    seeds = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.3, 0.1]])
+    lines = [trace_field_lines(MockField(), seeds, length=1.0, samples=11, progress=False, label=None,
+                               particle_batch_size=size).trajectories for size in (None, 2)]
+    np.testing.assert_allclose(lines[1], lines[0], rtol=1e-12)
+
+
 class _UniformCartesianField:
     def __init__(self, direction, magnitude=1.0):
         direction = jnp.asarray(direction, dtype=float)
@@ -976,6 +1481,26 @@ def test_boris_integrates_the_whole_requested_time_span():
     rho = v_perp * period / (2 * np.pi)
     excursion = jnp.linalg.norm(trajectory[:, :2] - trajectory[:1, :2], axis=1)
     assert float(jnp.max(excursion)) <= 2.0 * rho * (1 + 1e-6)
+
+
+def test_boris_gyrates_at_the_cyclotron_frequency_in_the_sense_of_the_charge():
+    """Uniform B z, proton at v_perp x0: v(t) = v_perp (cos W t, -sin W t), x(t) = rho (sin W t, cos W t - 1) with
+    W = q B / m. Read at 7.3 gyro-periods, so that a wrong frequency (charge x2 or x0.5) or rotation sense (charge sign)
+    is off by order one. The Boris rotation angle per step is 2 arctan(W dt / 2), a phase lag of (W dt)^3 / 12 per step
+    (tan of half the angle is W dt / 2; Birdsall & Langdon, Plasma Physics via Computer Simulation, 1991, ch. 4): 3.8e-3 of v_perp after 1460 steps."""
+    from essos.dynamics import Particles, Tracing
+
+    mass, charge, v_perp = 1.6726e-27, 1.602e-19, 3.0e5
+    omega = charge / mass
+    steps, maxtime = 1460, 7.3 * 2 * np.pi / omega
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), mass=mass, charge=charge, initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.asarray([[v_perp, 0.0, 2.0e5]]))
+    end = Tracing(field=_UniformCartesianField((0.0, 0.0, 1.0), magnitude=1.0), particles=particles, model="FullOrbit_Boris",
+                  maxtime=maxtime, timestep=maxtime / steps, times_to_trace=2).trajectories[0, -1]
+    phase, lag = omega * maxtime, steps * (omega * maxtime / steps) ** 3 / 12
+    np.testing.assert_allclose(end[3:5], v_perp * np.array([np.cos(phase), -np.sin(phase)]), rtol=0, atol=1.5 * lag * v_perp)
+    rho = v_perp / omega
+    np.testing.assert_allclose(end[:2], rho * np.array([np.sin(phase), np.cos(phase) - 1]), rtol=0, atol=0.03 * rho)
 
 
 def test_boris_honours_stopping_criteria_with_an_event_mask():
@@ -1126,6 +1651,7 @@ STRIKING = ([[0.9732, 2.2941, 5.0876], [0.9821, 0.6628, 3.5216], [0.9554, 0.7221
             [-0.9872, 0.5453, 0.747, -0.8145])
 
 
+@pytest.mark.slow
 def test_wall_given_as_a_gap_or_a_surface():
     from essos.surfaces import SurfaceRZFourier
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
@@ -1164,6 +1690,7 @@ def test_vmec_orbits_continue_outside_and_strike_the_wall_exactly():
         assert jnp.isfinite(tracing.trajectories_xyz[i][region >= 0]).all()
 
 
+@pytest.mark.slow
 def test_vmec_orbits_that_come_back_inside_return_to_flux_coordinates():
     xyz, vpar = [[0.9037, 1.2536, 3.6827]], [0.9639]
     tracing = _exterior_tracing(xyz, vpar, maxtime=5e-6)
@@ -1201,9 +1728,11 @@ def test_vmec_non_finite_steps_are_reported():
     assert failed.any() and jnp.all(tracing.status[failed] == 4)
     assert jnp.all(tracing.failure_times[failed] >= tracing.lcfs_times[failed])
     assert jnp.isinf(tracing.failure_times[~failed]).all()
-    # a failed orbit is neither lost nor confined: the aggregates say so instead of counting it
+    # a failed orbit is neither lost nor confined: fractions are over the orbits resolved at each time
     assert tracing.total_particles_unresolved == failed.sum() and jnp.isnan(tracing.lost_times[failed]).all()
-    assert jnp.isnan(tracing.loss_fractions).all() and jnp.isnan(tracing.total_particles_lost)
+    resolved = len(failed) - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0)
+    lost = (tracing.lost_times[:, None] >= 0) & (tracing.lost_times[:, None] <= tracing.times)
+    assert jnp.allclose(tracing.loss_fractions, jnp.sum(lost, axis=0) / resolved, equal_nan=True)
 
 
 def test_vmec_wall_already_crossed_at_the_exit_point_is_a_hit_at_the_exit_time():
@@ -1216,6 +1745,7 @@ def _toroidal_source(xyz, params):
     return jnp.stack([-params[0] * xyz[:, 1] / R2, params[0] * xyz[:, 0] / R2, params[1] + 0 * R2], 1)
 
 
+@pytest.mark.slow
 def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and_field_parameters():
     """A strike, an orbit that re-enters twice and one that never leaves: jax.jvp, jax.grad and jit agree with finite differences."""
     import diffrax
@@ -1247,6 +1777,7 @@ def test_vmec_wall_trace_differentiates_in_both_modes_with_respect_to_launch_and
     np.testing.assert_allclose(grad_s @ ds + grad_p @ dparams, forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_orbit_crossing_radial_nodes():
     """The orbit starts inside the last two half-grid nodes of the radial interpolation and crosses them on its way out: with
     a second derivative that jumps there, the forward and reverse programs take different steps and disagree at 1e-8."""
@@ -1268,6 +1799,7 @@ def test_vmec_launch_derivative_of_the_exit_time_is_dual_in_both_modes_for_an_or
     np.testing.assert_allclose(reverse, forward, rtol=1e-9)
 
 
+@pytest.mark.slow
 def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_modes():
     """Orbits stopped by a non-finite exterior field contribute exactly zero to the gradient, as in forward mode."""
     import diffrax
@@ -1290,6 +1822,7 @@ def test_vmec_non_finite_exterior_field_has_a_finite_masked_gradient_in_both_mod
     np.testing.assert_allclose(reverse[1], forward, rtol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_reverse_mode():
     """Saves of orbits that are not in a segment must not put NaN partials into the VMEC coefficient gradients."""
     import diffrax
@@ -1315,14 +1848,17 @@ def test_vmec_wall_trace_gradient_with_respect_to_the_surface_is_finite_in_rever
     assert jnp.isfinite(jax.grad(objective)(1.0))
 
 
+@pytest.mark.slow
 def test_vmec_lcfs_crossing_time_gradient_stays_finite_near_a_grazing_orbit():
-    """Trapped protons whose radial excursion just reaches the LCFS (pitch 0.0755940631) cross, graze or stay inside.
+    """Trapped protons whose radial excursion just reaches the LCFS (pitch 0.0757233) cross, graze or stay inside.
+    Regression values: the pitch is 1.3e-4 above the critical pitch found by bisection, 0.0756919 (the same offset
+    as before the field became consistent), and 2.310564e-5 s is the crossing time traced with it.
 
     Every pitch from -1e-6 up crosses, at the time the orbit reaches the surface whatever the margin (a shallow excursion
     through the LCFS inside one step is not skipped); the gradients are finite."""
     from essos.constants import ELEMENTARY_CHARGE
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
-    pitch = jnp.concatenate([jnp.zeros(1), 0.0755940631 + jnp.array([-1e-6, 1e-12, 1e-9, 1e-7, 1e-5, 1e-3, 0.2])])
+    pitch = jnp.concatenate([jnp.zeros(1), 0.0757233 + jnp.array([-1e-6, 1e-12, 1e-9, 1e-7, 1e-5, 1e-3, 0.2])])
 
     def crossing_times(s):
         xyz = jnp.stack([s, jnp.full_like(s, 0.3), jnp.full_like(s, 0.2)], 1)
@@ -1335,7 +1871,7 @@ def test_vmec_lcfs_crossing_time_gradient_stays_finite_near_a_grazing_orbit():
     s = jnp.full(8, 0.9)
     times, gradient = crossing_times(s), jax.grad(objective)(s)
     assert jnp.isinf(times[0]) and jnp.isfinite(times[1:]).all() and jnp.isfinite(gradient).all()
-    np.testing.assert_allclose(times[2:4], 2.306765e-5, rtol=1e-5)
+    np.testing.assert_allclose(times[2:4], 2.310564e-5, rtol=1e-5)
     h = jnp.zeros(8).at[-1].set(1e-6)
     np.testing.assert_allclose(gradient[-1], (objective(s + h) - objective(s - h)) / 2e-6, rtol=1e-4)
 
@@ -1376,12 +1912,14 @@ def test_full_orbit_collision_noise_is_parallel_plus_perpendicular():
     np.testing.assert_allclose(block, speed * (jnp.sqrt(nu_par) * P + jnp.sqrt(nu_D) * (jnp.eye(3) - P)), rtol=1e-12)
 
 
-def test_collisional_guiding_center_v_perp_uses_speed_and_pitch():
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_collisional_guiding_center_launch_energy_and_v_perp(model):
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = _near_axis_particles()
-    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterCollisions", particles=particles,
+    trace = Tracing(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model=model, particles=particles,
                     maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
     np.testing.assert_allclose(trace.v_perp()[:, 0], particles.initial_vperpendicular, rtol=1e-10)
+    np.testing.assert_allclose(trace.energy()[:, 0], particles.energy, rtol=1e-10)
 
 
 def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
@@ -1391,12 +1929,35 @@ def test_mu_collision_models_accept_coils_as_the_field(monkeypatch):
     coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
     species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
     particles = Particles([[1.05, 0., 0.]], [.5])
-    monkeypatch.setattr(Tracing, "trace", lambda self: jnp.zeros((1, 2, 5)))  # only the setup is tested
+    monkeypatch.setattr(Tracing, "_trace", lambda self: (
+        jnp.zeros((1, 2, 5)), jnp.array([False]), self.times[-1:],
+        jnp.zeros((1, 5)), jnp.array([False]),
+    ))  # only the setup is tested
     trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles,
                     maxtime=1e-9, timestep=1e-10, times_to_trace=2, species=species)
     B = BiotSavart(coils).AbsB(particles.initial_xyz[0])
     mu = particles.initial_vperpendicular[0]**2 / (2 * B * SPEED_OF_LIGHT**2)
     np.testing.assert_allclose(trace.initial_conditions[0, 4], mu, rtol=1e-6)
+
+
+def test_collision_losses_between_saves_report_the_crossing_state():
+    """Saves after a stop are infinite; the energy and position of a loss are those of the root-found crossing."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    coils = Coils(CreateEquallySpacedCurves(1, 1, 1.0, 0.4, 8, 1, False), [1e6])
+    species = BackgroundSpecies(1, jnp.array([1.]), jnp.array([1.]), jnp.array([1e18]), jnp.array([1e3]))
+    particles = Particles([[1.05, 0., 0.], [1.05, 0., 0.]], [.9, -.9])
+
+    class Slab:  # |y| < 0.02
+        def evaluate_xyz(self, xyz):
+            return 0.02 - jnp.abs(xyz[1])
+
+    trace = Tracing(field=coils, model="GuidingCenterCollisionsMuFixed", particles=particles, maxtime=4e-9,
+                    timestep=1e-10, times_to_trace=2, species=species, progress=False,
+                    condition=lambda t, y, args, **kwargs: Slab().evaluate_xyz(y[:3]))
+    fractions, count, times, energies, positions = trace.loss_fraction(Slab())
+    assert int(count) == 2 and jnp.all((times > 0) & (times < trace.times[1]))
+    np.testing.assert_allclose(jnp.abs(positions[:, 1]), 0.02, atol=1e-9)
+    np.testing.assert_allclose(energies, particles.energy, rtol=1e-2)  # 1 keV background, a few ns
 
 
 def test_loss_fraction_of_analytic_gyro_orbits():
@@ -1410,6 +1971,7 @@ def test_loss_fraction_of_analytic_gyro_orbits():
         (jnp.cos(times), jnp.sin(times), 0.0 * times), axis=-1)
     tracing = Tracing.__new__(Tracing)
     tracing.times, tracing.trajectories, tracing.model = times, xyz, "Lorentz"
+    tracing.failed, tracing.failure_times = jnp.zeros(4, bool), jnp.full(4, jnp.inf)
 
     fractions, n_lost, lost_times = tracing.loss_fraction(Sphere())
     # d=0.85 only reaches 0.95 < 1 and stays confined; d=1.5 starts outside
@@ -1444,8 +2006,8 @@ def test_vmec_tracings_share_one_compiled_solve():
     from essos.fields import VMEC_WOUT_ARRAYS
 
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
-    scaled = Vmec.from_arrays(vmec.nfp, vmec.ns, *(getattr(vmec, n) * (1.1 if n == 'bmnc' else 1) for n in VMEC_WOUT_ARRAYS),
-                              ntheta=8, nphi=8)  # same shapes, 10% stronger |B|
+    scaled = Vmec.from_arrays(vmec.nfp, vmec.ns, *(getattr(vmec, n) * (1.1 if n in ('bsupumnc', 'bsupvmnc') else 1)
+                                                   for n in VMEC_WOUT_ARRAYS), ntheta=8, nphi=8)  # same shapes, 10% stronger |B|
     compiles = []
     jax.monitoring.register_event_duration_secs_listener(
         lambda event, duration, **kw: compiles.append(event) if event.endswith('backend_compile_duration') else None)
@@ -1480,3 +2042,308 @@ def test_implicit_solver_guiding_center_trace():
                       timestep=5e-8, times_to_trace=2, atol=1e-4, rtol=1e-4, solver=diffrax.Kvaerno5())
     assert tracing.trajectories.shape == (1, 2, 4)
     assert jnp.isfinite(tracing.trajectories).all()
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_loss_fraction_counts_particles_stopped_at_the_boundary(boundary):
+    # Unit-speed lines along x from x0 reach the wall x = 1.5 at t = 1.5 - x0: two of five before t = 1.
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return 1.5 - xyz[0]
+
+    tracing = Tracing(
+        field=MockField(), model="FieldLineAdaptative",
+        initial_conditions=jnp.array([[x0, 0.0, 0.0] for x0 in (0.0, 0.2, 0.4, 0.67, 0.93)]),
+        maxtime=1.0, timestep=0.01, times_to_trace=11,
+        stopping_criteria=LevelsetStoppingCriterion(Plane()))
+    fractions, lost, times = tracing.loss_fraction(Plane() if boundary else None, r_max=1.5)
+    assert tracing.boundary_hits.tolist() == [False, False, False, True, True]
+    assert float(fractions[-1]) == pytest.approx(0.4) and float(lost) == pytest.approx(2.0)
+    assert float(fractions[-1]) == pytest.approx(float(jnp.mean(tracing.boundary_hits)))
+    # The loss time is the crossing, not the next save at 0.9 and 0.6, and it differentiates.
+    assert times.tolist() == pytest.approx([-1, -1, -1, 0.83, 0.57], abs=1e-9)
+    if boundary:
+        lost_time = lambda x0: Tracing(
+            field=MockField(), model="FieldLineAdaptative", initial_conditions=jnp.array([[x0, 0., 0.]]),
+            maxtime=1.0, timestep=0.01, times_to_trace=11, stopping_criteria=LevelsetStoppingCriterion(Plane()),
+        ).loss_fraction(Plane())[2][0]
+        assert float(jax.grad(lost_time)(0.93)) == pytest.approx(-1.0)
+
+
+def test_loss_fraction_distinguishes_wall_stop_failure_and_completed_trace():
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return 1.5 - xyz[0]
+
+    class FailingField(MockField):
+        def B_contravariant(self, point):
+            speed = jnp.where((point[2] > 0.5) & (point[0] > 0.25), jnp.nan, 1.0)
+            return jnp.array([speed, 0., 0.])
+
+    plane = Plane()
+    criteria = (
+        LevelsetStoppingCriterion(plane),
+        # A boolean criterion is checked at step ends only, so it fires at the end of the first step: with t >= 0.2
+        # a single step from before 0.2 to past the wall at 0.57 (on GPU at rtol 1e-8) ended the orbit at the wall.
+        lambda t, y, args, **kwargs: (y[1] > 0.5) & (t > 0.),
+    )
+
+    @jax.jit
+    def trace(starts):
+        tracing = Tracing(
+            field=FailingField(), model="FieldLineAdaptative", initial_conditions=starts,
+            maxtime=1., timestep=0.01, times_to_trace=11, stopping_criteria=criteria,
+            max_steps=80,
+        )
+        return (*tracing.loss_fraction(plane), tracing.stopped, tracing.failed,
+                tracing.total_particles_unresolved, tracing.failure_times)
+
+    fractions, count, times, stopped, failed, unresolved, failure_times = trace(jnp.array([
+        [0.93, 0., 0.],  # physical wall
+        [0.93, 1., 0.],  # user stop before reaching the same wall
+        [0., 0., 1.],    # non-finite integration
+        [0., 0., 0.],    # completed without crossing
+    ]))
+    assert stopped.tolist() == [True, True, False, False]
+    assert failed.tolist() == [False, False, True, False]
+    assert int(unresolved) == 1
+    assert 0. < failure_times[2] < 1.
+    assert np.isinf(np.asarray(failure_times)[[0, 1, 3]]).all()
+    np.testing.assert_allclose(times, [0.57, -1., np.nan, -1.], equal_nan=True)
+    # The failed orbit leaves the count of resolved orbits at its failure time.
+    assert float(count) == 1. and float(fractions[-1]) == pytest.approx(1 / 3) and float(fractions[0]) == 0.
+
+
+def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
+    """A stop 0.1 m beyond the boundary leaves a band where the field is non-finite: the orbit that reaches it has
+    crossed the boundary first, so it is lost at the crossing time (as in SIMPLE's times_lost) and not unresolved."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    class Field(BiotSavart):  # unit B along +x; non-finite in two places
+        def B_contravariant(self, point):
+            band = (boundary.evaluate_xyz(point) < -0.05) & (point[1] < 0.5)  # outside the boundary, away from orbit C
+            window = (jnp.abs(point[0] - 1.055) < 0.005) & (point[2] > 0.05)  # inside the boundary, orbit B only
+            return jnp.where(band | window, jnp.nan, 1.0) * jnp.array([1., 0., 0.])
+
+    jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
+    surface = SurfaceRZFourier(rc=jnp.array([1.0, 0.2]), zs=jnp.array([0.0, 0.2]), nfp=1, mpol=1, ntor=0,
+                               ntheta=16, nphi=16, close=False)
+    boundary = SurfaceClassifier(surface, h=0.05, padding=0.4)
+    coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    # A crosses the boundary at x = 1.2 and fails in the band; B fails before reaching it; C is lost cleanly
+    start = jnp.array([[1.0, 0., 0.], [1.0, 0., 0.1], [0.6, 0.8, 0.]])
+    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=start, maxtime=0.4,
+                      timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6,
+                      stopping_criteria=LevelsetStoppingCriterion(boundary, maximum_distance=0.1))
+    lost_times = np.asarray(tracing.lost_times)
+    assert tracing.failed.tolist() == [False, True, False] and int(tracing.total_particles_unresolved) == 1
+    assert int(tracing.total_particles_lost) == 2 and np.isnan(lost_times[1])
+    np.testing.assert_allclose(lost_times[[0, 2]], [0.2, 0.2942], atol=2e-2)
+    failure = np.asarray(tracing.failure_times)
+    assert 0. < failure[1] < 0.2 and np.isinf(failure[[0, 2]]).all()
+    # the fractions are over the orbits resolved at each time: B leaves the count when it fails
+    expected = jnp.sum((tracing.lost_times[:, None] >= 0) & (tracing.lost_times[:, None] <= tracing.times), axis=0) \
+        / (3 - jnp.sum(tracing.failure_times[:, None] <= tracing.times, axis=0))
+    np.testing.assert_allclose(tracing.loss_fractions, expected)
+    assert float(tracing.loss_fractions[-1]) == 1.0
+
+
+def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge():
+    """Newton cycles on sign(d) sqrt|d| (the kinks of an interpolated signed distance do the same): the solve ends with
+    nonlinear_max_steps_reached inside the step that crosses the boundary. The orbit has reached it, so it is lost at
+    that time and not failed. 39 of 128 alphas born at s = 0.8 in fitted coils ended like this."""
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.fields import BiotSavart
+
+    class Field(BiotSavart):  # unit B along +x
+        def B_contravariant(self, point):
+            return jnp.array([1., 0., 0.])
+
+    class Kinked(SurfaceClassifier):  # the boundary is the plane x = 1.2
+        def __init__(self):
+            pass
+
+        def evaluate_xyz(self, xyz):
+            d = 1.2 - xyz[0]
+            return jnp.sign(d) * jnp.sqrt(jnp.abs(d))
+
+    jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
+    coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    boundary = Kinked()
+    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
+                      maxtime=0.4, timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6)
+    assert tracing.stopped.tolist() == [True, False] and tracing.failed.tolist() == [False, False]
+    assert int(tracing.total_particles_lost) == 1 and int(tracing.total_particles_unresolved) == 0
+    assert float(tracing.lost_times[0]) == pytest.approx(0.2, abs=0.05) and float(tracing.lost_times[1]) == -1.
+    assert float(tracing.loss_fractions[-1]) == 0.5
+
+
+def test_loss_fraction_of_boris_wall_uses_event_state():
+    period = 2 * np.pi * 1.6726e-27 / 1.602e-19
+    ceiling = 0.5 * 2.0e5 * 100 * period
+
+    class Plane:
+        def evaluate_xyz(self, xyz):
+            return ceiling - xyz[2]
+
+    plane = Plane()
+    tracing, *_ = _boris(
+        maxtime=100 * period, timestep=period / 40, times_to_trace=21,
+        stopping_criteria=LevelsetStoppingCriterion(plane),
+    )
+    assert float(tracing.trajectories[0, -1, 2]) < ceiling
+    assert bool(tracing.stopped[0]) and not bool(tracing.failed[0])
+    fractions, count, times = tracing.loss_fraction(plane)
+    assert float(fractions[-1]) == float(count) == 1.
+    assert float(times[0]) > 0.
+
+
+def test_guiding_centre_in_a_vacuum_toroidal_field_drifts_at_the_analytic_speed():
+    """In B = B0 R0 / R along phi, a guiding centre keeps R, v_par and mu and drifts along z at
+    v_d = m (v_par^2 + v_perp^2 / 2) / (q B R) (grad-B plus curvature drift in a vacuum field, Chen eqs. 2.24
+    and 2.52), so z(T) = v_d T exactly. The integrator runs at rtol = atol = 1e-10; over the few hundred accepted
+    steps the global error stays below 1e-8 relative, the tolerance for z, R and the energy."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, R0, energy, maxtime = 1.0, 1.0, 1e3 * ONE_EV, 1e-5
+    xi = np.array([0.5, -0.8])
+
+    def toroidal(xyz):
+        R2 = xyz[:, 0] ** 2 + xyz[:, 1] ** 2
+        return jnp.stack([-B0 * R0 * xyz[:, 1] / R2, B0 * R0 * xyz[:, 0] / R2, 0 * R2], 1)
+
+    particles = Particles(initial_xyz=jnp.array([[R0, 0.0, 0.0]] * 2), initial_vparallel_over_v=jnp.array(xi),
+                          charge=ELEMENTARY_CHARGE, mass=PROTON_MASS, energy=energy)
+    tracing = Tracing(field=ExternalField(toroidal), model="GuidingCenterAdaptative", particles=particles,
+                      maxtime=maxtime, timestep=1e-8, times_to_trace=11, atol=1e-10, rtol=1e-10, progress=False)
+    y = np.asarray(tracing.trajectories)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    drift = PROTON_MASS * v**2 * (xi**2 + (1 - xi**2) / 2) / (ELEMENTARY_CHARGE * B0 * R0)
+    np.testing.assert_allclose(y[:, :, 2], drift[:, None] * np.asarray(tracing.times)[None], rtol=1e-8,
+                               atol=1e-8 * drift.max() * maxtime)
+    np.testing.assert_allclose(np.hypot(y[:, :, 0], y[:, :, 1]), R0, rtol=1e-8)
+    np.testing.assert_allclose(y[:, :, 3], np.broadcast_to(v * xi[:, None], y.shape[:2]), rtol=1e-12)
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-8)
+
+
+def test_full_orbit_in_a_uniform_field_gyrates_at_the_cyclotron_frequency_and_larmor_radius():
+    """A charge in uniform B z-hat moves on x - X = Rot(-Omega t)(x0 - X), z = z0 + v_par t, with
+    Omega = q B / m and |x0 - X| = m v_perp / (q B). The start built by Particles from the guiding centre has the
+    Larmor radius to rounding; the orbit over three gyro-periods at rtol = 1e-11 agrees to 1e-7 of the radius
+    (the global error of an adaptive Runge-Kutta run grows about linearly with the ~1e3 steps), and the kinetic
+    energy to 1e-7 relative."""
+    from essos.constants import ELEMENTARY_CHARGE, ONE_EV
+    from essos.fields import ExternalField
+    B0, energy = 2.0, 1e3 * ONE_EV
+    xi = np.array([0.3, -0.6])
+    centres = np.array([[1.0, 0.0, 0.0], [0.5, 0.2, -0.1]])
+    field = ExternalField(lambda xyz: jnp.stack([0 * xyz[:, 0], 0 * xyz[:, 0], B0 + 0 * xyz[:, 0]], 1))
+    particles = Particles(initial_xyz=jnp.array(centres), initial_vparallel_over_v=jnp.array(xi), charge=ELEMENTARY_CHARGE,
+                          mass=PROTON_MASS, energy=energy, field=field)
+    omega = ELEMENTARY_CHARGE * B0 / PROTON_MASS
+    maxtime = 3 * 2 * np.pi / omega
+    tracing = Tracing(field=field, model="FullOrbitAdaptative", particles=particles, maxtime=maxtime, timestep=maxtime / 300,
+                      times_to_trace=31, atol=1e-12, rtol=1e-11, progress=False)
+    y, t = np.asarray(tracing.trajectories), np.asarray(tracing.times)
+    v = np.sqrt(2 * energy / PROTON_MASS)
+    larmor = PROTON_MASS * v * np.sqrt(1 - xi**2) / (ELEMENTARY_CHARGE * B0)
+    start = np.asarray(particles.initial_xyz_fullorbit)
+    c, s = np.cos(-omega * t), np.sin(-omega * t)
+    for k in range(2):
+        d = start[k, :2] - centres[k, :2]
+        np.testing.assert_allclose(np.linalg.norm(d), larmor[k], rtol=1e-13)
+        expected = np.stack([centres[k, 0] + c * d[0] - s * d[1], centres[k, 1] + s * d[0] + c * d[1],
+                             centres[k, 2] + v * xi[k] * t], 1)
+        np.testing.assert_allclose(y[k, :, :3], expected, rtol=0, atol=1e-7 * larmor[k])
+    energies = np.asarray(tracing.energy())
+    np.testing.assert_allclose(energies, np.broadcast_to(energies[:, :1], energies.shape), rtol=1e-7)
+
+
+@pytest.mark.parametrize("T_keV, table", [(1, 6.857e-21), (2, 2.977e-19), (5, 1.37e-17), (10, 1.136e-16),
+                                           (20, 4.330e-16), (50, 8.649e-16), (100, 8.45e-16)])
+def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
+    """Bosch & Hale (1992) values in cm^3/s; 5 and 100 keV to the three digits of Heltemes, Moses & Santarius,
+    UWFDM-1268 (2005), Table 6."""
+    from essos.dynamics import dt_reactivity
+    assert float(dt_reactivity(T_keV)) == pytest.approx(1e-6 * table, rel=4e-3)
+
+
+def test_volume_births_follow_the_fusion_source():
+    """The radial marginal is n^2 <sigma v>(T) dV/ds with dV/ds from the wout (KS, 1% critical value)."""
+    from netCDF4 import Dataset
+    from essos.dynamics import dt_reactivity, sample_births
+    wout = Path(__file__).parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec, n = Vmec(str(wout)), 400
+    births = np.asarray(sample_births(vmec, n, jax.random.key(0)))
+    with Dataset(wout) as d:
+        vp, ns = d["vp"][1:].data, int(d["ns"][:])
+    s = np.linspace(0, 1, 2001)
+    p = (1 - s**5) ** 2 * np.asarray(dt_reactivity(11.5 * (1 - s))) * np.interp(s, (np.arange(1, ns) - 0.5) / (ns - 1), vp)
+    cdf = np.concatenate([[0], np.cumsum(p[1:] + p[:-1])])
+    model = np.interp(np.sort(births[:, 0]), s, cdf / cdf[-1])
+    assert np.max(np.abs(model - np.arange(1, n + 1) / n)) < 1.63 / np.sqrt(n)
+    assert abs(births[:, 3].mean()) < 3 / np.sqrt(3 * n)  # isotropic pitch
+    np.testing.assert_array_equal(np.asarray(sample_births(vmec, 7, jax.random.key(0))), births[:7])
+    surface = np.asarray(sample_births(vmec, 8, jax.random.key(1), s=0.3))
+    assert np.all(surface[:, 0] == 0.3)
+
+
+def test_births_in_boozer_angles_and_a_failed_rejection():
+    """In a Boozer field the density is (G + iota I) / B^2, here constant; too few candidates is an error."""
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        nfp = 2
+        profiles = staticmethod(lambda s: ((0.4, 2.0, 0.5),))
+        modB = staticmethod(lambda s, theta, phi: 1.0 + 0 * s)
+
+    births = np.asarray(sample_births(Uniform(), 64, jax.random.key(0), s=0.3))
+    assert np.all(births[:, 0] == 0.3) and np.all((births[:, 1:3] >= 0) & (births[:, 1:3] <= 2 * np.pi))
+    with pytest.raises(ValueError, match="rejection sampling failed"):
+        sample_births(Uniform(), 64, jax.random.key(0), s=0.3, candidates=1)
+
+
+MODULE_FIELD_TRACING = """
+import jax, jax.numpy as jnp, numpy as np, equinox as eqx
+jax.config.update("jax_enable_x64", True)
+from essos.dynamics import Tracing
+from essos.fields import MagneticField
+assert len(jax.devices()) == 2
+
+class Field(eqx.Module, MagneticField):  # array leaves, so the field is not hashable as a static argument
+    a: jax.Array
+    def B(self, x):
+        return jnp.array([self.a * x[1], 0.1, 1.0])
+    def AbsB(self, x):
+        return jnp.linalg.norm(self.B(x))
+    def to_xyz(self, x):
+        return x
+
+class Plane(eqx.Module):  # a boundary with array leaves: signed distance to x = c, positive inside
+    c: jax.Array
+    def evaluate_xyz(self, x):
+        return self.c - x[0]
+
+y0 = jnp.array([[0.1, 0.0, 0.0], [0.2, 0.1, 0.0]])
+trace = lambda a, devices: Tracing(field=Field(a), model="FieldLineAdaptative", initial_conditions=y0, maxtime=1.0,
+                                   times_to_trace=5, devices=devices, progress=False)
+end = lambda a, devices: trace(a, devices).trajectories[:, -1, 0]
+for devices in (jax.devices()[:1], jax.devices()):  # x = x0 + a (y0 t + 0.05 t^2) at t = 1
+    np.testing.assert_allclose(end(0.3, devices), [0.1 + 0.05 * 0.3, 0.2 + 0.15 * 0.3], rtol=1e-8)
+    # the second line crosses x = 0.22 between the saves at t = 0.5 and 0.75, where x - 0.22 is -1.25e-3 and 1.09375e-2
+    fraction, lost, t = trace(0.3, devices).loss_fraction(Plane(jnp.asarray(0.22)))
+    np.testing.assert_allclose(fraction, [0, 0, 0, 0.5, 0.5])
+    np.testing.assert_allclose(t, [-1, 0.75 - 0.25 * 1.09375 / 1.21875], rtol=1e-7)
+np.testing.assert_allclose(jax.grad(lambda a: end(a, jax.devices())[1])(0.3), 0.15, rtol=1e-8)
+print("ok")
+"""
+
+
+def test_module_field_and_boundary_with_array_leaves_trace_on_one_and_two_devices():
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
+    env.pop("XLA_FLAGS", None)
+    out = subprocess.run([sys.executable, "-c", MODULE_FIELD_TRACING], env=env, capture_output=True, text=True,
+                         cwd=Path(__file__).parents[1])
+    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]

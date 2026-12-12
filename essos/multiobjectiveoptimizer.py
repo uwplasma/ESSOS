@@ -1,6 +1,5 @@
 import jax
 import jax.numpy as jnp
-import optuna
 import inspect
 import optax
 import matplotlib.pyplot as plt
@@ -9,8 +8,10 @@ from functools import partial
 from essos.coils import Coils, Curves, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 import numpy as np
-from pandas.plotting import parallel_coordinates
-import pandas as pd
+try:
+    import optuna
+except ImportError as err:
+    raise ImportError("essos.multiobjectiveoptimizer needs optuna: pip install 'essos[multiobjective]'") from err
 
 
 def _require_plotly():
@@ -21,6 +22,7 @@ def _require_plotly():
 
 
 class MultiObjectiveOptimizer:
+    """Coil optimization for several losses at once with Optuna: it builds initial coils for the ``vmec`` boundary unless ``coils_init`` is given, and runs ``n_trials`` trials with the optimizers in ``opt_config``."""
     def __init__(self, loss_functions, vmec, coils_init=None, function_inputs=None, opt_config=None):
         self.loss_functions = loss_functions  
         self.loss_names = [f.__name__ for f in self.loss_functions]
@@ -123,9 +125,6 @@ class MultiObjectiveOptimizer:
             if loss < self.tol:
                 break
 
-        final_coils = self._build_coils_from_x(x)
-        field = BiotSavart(final_coils)
-
         available_inputs = self._build_available_inputs(x)
 
         losses = []
@@ -176,9 +175,6 @@ class MultiObjectiveOptimizer:
         ncols: Number of columns in the grid layout for 2D projections.
         save: str (exact path) or True (auto-save in ./output/) or None (no save)
         """
-        import numpy as np
-        import matplotlib.pyplot as plt
-        import optuna
         import os, datetime
 
         if not hasattr(self, "loss_names"):
@@ -186,7 +182,6 @@ class MultiObjectiveOptimizer:
         names = self.loss_names
 
         eps = 1e-12
-        tol = 1e-4
         completed = [t for t in self.study.trials
                     if t.state == optuna.trial.TrialState.COMPLETE and t.values is not None]
         if not completed:
@@ -258,7 +253,6 @@ class MultiObjectiveOptimizer:
 
         # 3D 
         if m == 3:
-            from mpl_toolkits.mplot3d import Axes3D
             x = np.log10(np.clip(pf[:, 0], eps, None)) if logx else pf[:, 0]
             y = np.log10(np.clip(pf[:, 1], eps, None)) if logy else pf[:, 1]
             z = np.log10(np.clip(pf[:, 2], eps, None)) if logz else pf[:, 2]
@@ -310,11 +304,10 @@ class MultiObjectiveOptimizer:
         logy: Apply log10 transform to y-axis values.
         z_thresh: If provided, filter out points where y > mean + z_thresh * std
         include_params: If provided, filter the parameters to include only those specified.
-        save: str (exact path) or True (auto-save in ./output/) or None (no save).
-                For True/str, a separate file per objective is saved.
+        save: str (exact path) or True (auto-save in ./output/) or None (no save);
+        for True or str, a separate file per objective is saved.
         """
         _require_plotly()
-        import numpy as np
         import plotly.graph_objects as go
         import optuna.visualization as vis
         import os, datetime
@@ -375,7 +368,7 @@ class MultiObjectiveOptimizer:
                 fig.add_trace(go.Parcoords(**{k: v for k, v in trj.items() if k != "type"}))
 
             fig.update_layout(
-                title_text=f"Parallel Coordinates — {name}" + (" (objective log10)" if logy else ""),
+                title_text=f"Parallel Coordinates for {name}" + (" (objective log10)" if logy else ""),
                 showlegend=False
             )
 
@@ -407,7 +400,6 @@ class MultiObjectiveOptimizer:
         save: str (exact path) or True (auto-save in ./output/) or None (no save).
         """
         _require_plotly()
-        import numpy as np
         import plotly.graph_objects as go
         from plotly.subplots import make_subplots
         import optuna.visualization as vis
@@ -485,7 +477,6 @@ class MultiObjectiveOptimizer:
         _require_plotly()
         import optuna.visualization as vis
         from plotly.subplots import make_subplots
-        import plotly.graph_objects as go
         import math, os, datetime
 
         horizontal_spacing=0.3

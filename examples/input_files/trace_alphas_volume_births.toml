@@ -1,0 +1,12 @@
+# 3.52 MeV alphas born in the whole plasma with the D-T fusion source n_D n_T <sigma v>(T) sqrt(g), n_D = n_T ~ 1 - s^5,
+# T = 11.5 (1 - s) keV (Bader et al. 2021), with isotropic pitch, in the reactor-scale Landreman-Paul QA; traced 1 ms.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of 1
+
+[trace]
+birth = "volume"
+birth_density_exponent = 5
+birth_temperature_keV = 11.5
+particles = 100
+time_s = 1e-3

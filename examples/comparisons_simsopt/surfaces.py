@@ -1,3 +1,4 @@
+"""Compare ESSOS and SIMSOPT VMEC surface geometry, B.n and squared flux for a set of coils, in error and run time."""
 import os
 from time import perf_counter as time
 import matplotlib.pyplot as plt
