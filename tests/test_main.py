@@ -416,19 +416,13 @@ def test_optimized_coils_carry_the_wout_field_and_alpha_energy_is_conserved(tmp_
                                                 ("full_orbit_protons.toml", None, 10),
                                                 ("full_orbit_protons.toml", "guiding_center", 10)])
 def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, model, scale):
-    """Reduced in time: every orbit stays finite and resolved, and the figures are drawn. Collisions need
-    diffrax>=0.7.1, which Python 3.10 does not have: the run stops before tracing."""
-    import diffrax
-
+    """Reduced in time: every orbit stays finite and resolved, and the figures are drawn. The collisional case also
+    runs on Python 3.10, whose last Diffrax is 0.7.0 (the smoke lane of the oldest stack)."""
     case = _case(name)
     case["trace"].update(time_s=case["trace"]["time_s"] / scale, **({"model": model} if model else {}))
     if name.startswith("slowing"):
         case["trace"].update(particles=2)
     monkeypatch.chdir(tmp_path)
-    if name.startswith("slowing") and tuple(map(int, diffrax.__version__.split(".")[:3])) < (0, 7, 1):
-        with pytest.raises(ImportError, match="diffrax>=0.7.1"):
-            run(case, INPUTS, "case")
-        return
     run(case, INPUTS, "case")
     saved = np.load("case_trace.npz")
     assert np.isfinite(saved["trajectories"][:, -1]).all() and not saved["failed"].any()
