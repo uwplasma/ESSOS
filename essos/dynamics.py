@@ -1,5 +1,6 @@
 import contextlib
 import os
+import re
 import sys
 import warnings
 from typing import ClassVar
@@ -9,8 +10,14 @@ jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
 # within a process; maxtime and the save times are constants of it, so a new one compiles: about 4 s on a CPU and
 # 20 s on a GPU. XLA's persistent cache, keyed by the compiled program, serves it from disk in a rerun.
-# ESSOS_XLA_CACHE names the directory; an empty value disables it.
-_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla"))
+# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10:
+# older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes.
+def _jaxlib_reloads_cache():
+    import jaxlib.version
+    match = re.match(r"(\d+)\.(\d+)", jaxlib.version.__version__)
+    return bool(match) and (int(match[1]), int(match[2])) >= (0, 10)
+_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
+                            if _jaxlib_reloads_cache() else "")
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)

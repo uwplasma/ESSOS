@@ -105,15 +105,21 @@ def _devices(jax):
 def _cache_line(jax):
     directory = jax.config.jax_compilation_cache_dir
     if not directory:
-        return "Compile cache: disabled (ESSOS_XLA_CACHE is empty)"
+        return f"Compile cache: disabled ({_cache_off()})"
     size = sum(_safe(lambda: os.path.getsize(os.path.join(root, f)), 0) for root, _, files in os.walk(directory) for f in files)
     writable = "NOT writable" if "not writable" in _rerun_note(directory) else "writable"
     return f"Compile cache: {_scrub(directory)}, {size / 2**20:.0f} MiB, {writable}"
 
 
+def _cache_off():
+    if os.environ.get("ESSOS_XLA_CACHE") == "":
+        return "ESSOS_XLA_CACHE is empty"
+    return "jaxlib < 0.10; ESSOS_XLA_CACHE=<directory> turns it on"
+
+
 def _rerun_note(directory):
     if not directory:
-        return "reruns compile again (ESSOS_XLA_CACHE is empty)"
+        return f"reruns compile again ({_cache_off()})"
     parent = directory if os.path.isdir(directory) else os.path.dirname(directory.rstrip("/"))
     return "reruns read the compile cache" if os.access(parent, os.W_OK) else "reruns compile again (cache not writable)"
 
