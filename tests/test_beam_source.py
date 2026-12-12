@@ -74,6 +74,7 @@ def test_optically_thin_cells_use_interpolated_rates():
 @pytest.mark.parametrize(
     "changes, message",
     [
+        ({"origins_m": [1.7e308, 0, 0], "length_m": 1e308}, "ray cell centers"),
         ({"steps": 1.5}, "steps"),
         ({"steps": 0}, "steps"),
         ({"length_m": 0}, "length_m"),
@@ -93,5 +94,14 @@ def test_invalid_beam_source(changes, message):
         field=Slab(), origins_m=[0, 0, 0], direction=[1, 0, 0], length_m=4,
         steps=4, energy_eV=20_000, power_W=80, s=[0, 1], ion_birth_m_inv=[0.2, 0.2],
     )
-    with pytest.raises(ValueError, match=message):
+    with np.errstate(over='ignore'), pytest.raises(ValueError, match=message):
         neutral_beam_source(**(arguments | changes))
+
+
+def test_unresolved_boundary_cannot_be_counted_as_transmission():
+    class MissingBoundary(Slab):
+        def boundary_distance(self, xyz):
+            return jnp.where(xyz[0] > 2, jnp.nan, super().boundary_distance(xyz))
+
+    with pytest.raises(ValueError, match="nonfinite distance"):
+        neutral_beam_source(MissingBoundary(), [0, 0, 0], [1, 0, 0], 4, 4, 20_000, 80, [0, 1], [0.2, 0.2])
