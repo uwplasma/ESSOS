@@ -91,3 +91,12 @@ def test_rerun_note_follows_the_cache_state(directory, setting, note, tmp_path, 
         monkeypatch.setenv("ESSOS_XLA_CACHE", setting)
     assert doctor._rerun_note(directory).endswith(note)
     assert doctor._rerun_note(str(tmp_path)) == "reruns read the compile cache"
+
+
+def test_cache_line_says_why_the_cache_is_off(monkeypatch):
+    import types
+    off = types.SimpleNamespace(config=types.SimpleNamespace(jax_compilation_cache_dir=None))
+    monkeypatch.setenv("ESSOS_XLA_CACHE", "")
+    assert doctor._cache_line(off) == "Compile cache: disabled (ESSOS_XLA_CACHE is empty)"
+    monkeypatch.delenv("ESSOS_XLA_CACHE")
+    assert doctor._cache_line(off).startswith("Compile cache: disabled (jaxlib < 0.10")
