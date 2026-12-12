@@ -301,9 +301,7 @@ zero density the drift is the Lorentz force and $\sigma = 0$. At rest the
 drift is zero and $\sigma = \sqrt{2D_0}\,I$ with $D_0$ the limit of
 $D = v^2\nu_\parallel/2$, since $\nu_D \to \nu_\parallel$ there. This needs a Coulomb
 logarithm that is positive at the speed in question, which holds down to rest
-except for an electron test particle without an electron bath. The
-case-file command line needs diffrax 0.7.1 or later for collisions, so Python
-3.11 or later.
+except for an electron test particle without an electron bath.
 
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices.
