@@ -1108,6 +1108,12 @@ class _Static:
                 and all(map(same, self.leaves, other.leaves)))
 
 
+def _on_cpu(place):
+    """Whether ``place`` (a device, or a sharding over a mesh of devices) puts the slot pool on CPU devices only."""
+    devices = place.mesh.devices.flat if hasattr(place, "mesh") else [place]
+    return all(d.platform == "cpu" for d in devices)
+
+
 @lru_cache(maxsize=16)
 def _compiled_solver(static, place, pooled):
     """``jit(vmap(trajectory))`` (``pooled``: the slot pool) of every Tracing with the static part ``static`` and these devices."""
@@ -1118,7 +1124,8 @@ def _compiled_solver(static, place, pooled):
 
     def solve(y0, keys, arrays):
         if pooled:
-            return build(arrays)._pool_solve(y0, place.mesh if isinstance(place, NamedSharding) else None, build, arrays)
+            mesh = place.mesh if isinstance(place, NamedSharding) else None
+            return build(arrays)._pool_solve(y0, mesh, build, arrays, serial=_on_cpu(place))
         return vmap(build(arrays)._trajectory_function())(y0, keys)
     if isinstance(place, NamedSharding):
         every = NamedSharding(place.mesh, PartitionSpec())
@@ -1634,10 +1641,11 @@ class Tracing():
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
-    def _pool_solve(self, y0, mesh, build, arrays):
+    def _pool_solve(self, y0, mesh, build, arrays, serial=False):
         """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool.
 
-        The field and criteria come from ``build(arrays)`` on each device, as ``arrays`` are passed to the pool."""
+        The field and criteria come from ``build(arrays)`` on each device, as ``arrays`` are passed to the pool.
+        ``serial`` (CPU devices) steps the slots of a pool one at a time; the VMEC path keeps its vmapped blocks."""
         def rhs(t, y, arrays):
             tracing = build(arrays)
             return tracing.ODE_term.vector_field(t, y, tracing.args)
@@ -1649,7 +1657,8 @@ class Tracing():
             tracing = build(arrays)
             return _margin(tracing.condition, t, y, tracing.args)[None]
         ys, t_end, y_end, hit, failed = pool.trace(
-            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,))
+            rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,),
+            serial=serial)
         return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
     def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays):

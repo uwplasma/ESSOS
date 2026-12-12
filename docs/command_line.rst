@@ -173,7 +173,9 @@ Examples
 The case files are in ``examples/input_files``.
 
 ``trace_alphas_vmec.toml``
-    Alphas in a VMEC field, lost at its boundary.
+    Alphas in a VMEC field, lost at its boundary. At its default ``tolerance`` (rtol = atol = 1e-8), the end of
+    orbit 51 after 1 ms lies 0.48 minor radii from its end at ``tolerance = 1e-12``, while the set of lost alphas is
+    the same. Refine ``tolerance`` when individual end positions or phases matter.
 ``trace_alphas_aries_cs.toml``
     The same for a wout that is first scaled to ARIES-CS size.
 ``trace_alphas_desc.toml``

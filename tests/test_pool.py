@@ -301,3 +301,42 @@ def test_one_pool_per_device_gives_the_orbits_of_one_device():
     out = subprocess.run([sys.executable, "-c", POOLS_ON_TWO_DEVICES], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def _spirals(n):
+    """n orbits on circles of growing radius whose angular speed grows with the radius; each ends when its angle
+    passes 0.5 + radius, at t = 0.5/r + 1 before tmax = 2, so the pool empties one orbit at a time down to one slot."""
+    y0 = jnp.stack([jnp.array([1.0 + 0.1 * k, 0.0, 0.0]) for k in range(n)])
+    rhs = lambda t, y: jnp.array([-y[1], y[0], 1.0]) * jnp.hypot(y[0], y[1])
+    values = lambda t, y: (0.5 + jnp.hypot(y[0], y[1]) - y[2])[None]
+    return y0, rhs, values
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 7, 15, 16, 17])
+def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
+    """``serial`` changes only the width of the step; the orbits, their event times and failures are the same up to
+    the rounding of the vector lanes."""
+    y0, rhs, values = _spirals(n)
+    run = lambda serial: pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, values, tmax=2.0, serial=serial)
+    (ys, te, ye, hit, failed), (ys1, te1, ye1, hit1, failed1) = run(False), run(True)
+    np.testing.assert_array_equal(hit1, hit)
+    np.testing.assert_array_equal(failed1, failed)
+    assert hit[:, 0].all() and len(np.unique(np.asarray(te))) == n  # every orbit ends on its event, each at its own time
+    np.testing.assert_allclose(te1, te, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(ye1, ye, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-10, atol=1e-12)
+
+
+def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
+    """The width follows the devices the pool is given: CPU devices step one orbit at a time, an accelerator keeps
+    the vmapped blocks, and a mesh that holds an accelerator keeps them too."""
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+    from essos.dynamics import _on_cpu
+    cpu, gpu = jax.devices("cpu")[0], SimpleNamespace(platform="gpu")
+    assert _on_cpu(cpu) and not _on_cpu(gpu)
+    assert _on_cpu(NamedSharding(Mesh(np.array(jax.devices("cpu")), ("dev",)), PartitionSpec()))
+    assert not _on_cpu(SimpleNamespace(mesh=SimpleNamespace(devices=np.array([cpu, gpu], dtype=object))))
+    seen, original = [], pool.trace
+    monkeypatch.setattr(pool, "trace", lambda *a, **k: seen.append(k.get("serial")) or original(*a, **k))
+    _field_line(initial_conditions=jnp.arange(6, dtype=float).reshape(2, 3))
+    assert seen == [True]
