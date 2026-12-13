@@ -1,7 +1,7 @@
 Command line
 ============
 
-``essos case.toml`` runs a case file: an optimization of coils for the boundary of a VMEC equilibrium, a trace of
+``essos case.toml`` runs a case file: an optimization of coils or dipoles for the boundary of a VMEC equilibrium, a trace of
 particles or field lines, or an optimization followed by a trace in the optimized coils. ``essos --help`` prints the
 tables and keys below.
 
@@ -21,6 +21,16 @@ pitch. A list such as ``s = [0.3, 0.6]`` gives particle ``i`` the surface ``s[i 
 ``particles`` is the total over the surfaces. ``s = 0`` starts on the axis; ``s = 1`` starts on the boundary, where every
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
+
+Run ``essos examples/input_files/optimize_dipoles.toml`` to fit permanent magnets to the QA boundary.
+The example generates the sites, fits signed moments along the boundary normals and traces four field lines
+in the combined field. The summary checks the fit on a finer grid. Inspect the before and after maps in
+``*_dipoles_bn.png`` and load ``positions_m`` and ``moments_A_m2`` from ``*_dipoles.npz`` to reuse the array.
+The continuous moments model an idealized array. A discrete magnet design needs further constraints.
+
+For your own geometry, change ``wout`` and set ``scale_to_aries_cs = false``. Add ``coils`` in ``[field]``
+to correct a coil field instead of supplying all the shaping with the magnets. The Python driver
+``examples/coil_optimization/optimize_dipoles.py`` reads the same settings.
 
 ``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
 of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
@@ -306,6 +316,21 @@ nphi            16 nfp                           toroidal grid points over the t
 max_iterations  50                               Levenberg-Marquardt steps
 tolerance       1e-20                            quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops
 ==============  =========================  ====  =================================================================================================
+
+``[dipoles]``
+
+================  ===================  =====  ===========================================================================================
+key               default              unit   meaning
+================  ===================  =====  ===========================================================================================
+max_moment_A_m2   required             A m^2  largest magnitude of each dipole moment
+offset_m          a, the minor radius  m      distance of the dipole surface outside the wout boundary
+ntheta            16                          dipoles poloidally
+nphi              32 nfp                      dipoles toroidally over the torus
+toroidal_field_T  <B> of the wout      T      background B0 R0 / R at the major radius, without coils; with coils they are the background
+plasma_ntheta     32                          poloidal points of the normal field on the boundary
+plasma_nphi       32 nfp                      toroidal points of the normal field on the boundary
+max_iterations    500                         L-BFGS-B iterations
+================  ===================  =====  ===========================================================================================
 
 ``[[species]]``
 

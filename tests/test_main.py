@@ -36,7 +36,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize], a [qfm] or a [trace] table"),
+    (FIELD, "needs an [optimize], a [qfm], a [dipoles] or a [trace] table"),
     (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
     (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
@@ -593,11 +593,13 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
 # Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
 # slow (each deck compiles its objective) and runs in the full suite.
 REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times=10),
-           "optimize": dict(max_evaluations=2, segments=16, order=2)}
+           "optimize": dict(max_evaluations=2, segments=16, order=2),
+           "dipoles": dict(ntheta=4, nphi=8, plasma_ntheta=8, plasma_nphi=16, max_iterations=3)}
 FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
-         "optimize": {"coils.json", "coils.png", "optimization.png"}}
+         "optimize": {"coils.json", "coils.png", "optimization.png"}, "dipoles": {"dipoles.npz", "dipoles_bn.png"}}
 UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
-            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", "optimize_dipoles",
+            WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
                                   ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
 
 
@@ -616,7 +618,7 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
                 case[table][key] = value
     case["output"] = dict(case.get("output", {}), directory=str(tmp_path), figures=True)
     summary = run(case, deck.parent, "case")
-    expected = FILES["optimize"] if "optimize" in case else set()
+    expected = set().union(*(FILES[t] for t in ("optimize", "dipoles") if t in case))
     if "trace" in case:
         expected |= FILES["field_line" if case["trace"].get("model") == "field_line" else "particle"]
     assert expected <= set(summary["files"]), sorted(summary["files"])
