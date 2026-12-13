@@ -97,11 +97,6 @@ def _plasma_spans(field, origins, direct, probes):
     joined = inside[:, 1::2]
     stop[..., 0] = np.where(joined, stop[..., 1], stop[..., 0])
     active[..., 1] &= ~joined
-    move_first = ~active[..., 0] & active[..., 1]
-    start[..., 0] = np.where(move_first, start[..., 1], start[..., 0])
-    stop[..., 0] = np.where(move_first, stop[..., 1], stop[..., 0])
-    active[..., 0] |= move_first
-    active[..., 1] &= ~move_first
     # If a clipped sliver cannot hold a birth beyond the boundary tolerance,
     # integrate it with the contiguous span across the shared cell edge.
     # Test normal depth, since even a long span can graze the surface.
@@ -122,6 +117,12 @@ def _plasma_spans(field, origins, direct, probes):
         stop[left] = np.where(exit_, stop[right], stop[left])
         active[left] &= ~entry
         active[right] &= ~exit_
+    # A merged exit can leave only the re-entry span in this cell.
+    move_first = ~active[..., 0] & active[..., 1]
+    start[..., 0] = np.where(move_first, start[..., 1], start[..., 0])
+    stop[..., 0] = np.where(move_first, stop[..., 1], stop[..., 0])
+    active[..., 0] |= move_first
+    active[..., 1] &= ~move_first
     return start, np.where(active, stop - start, 0.0)
 
 

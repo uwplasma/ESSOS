@@ -164,3 +164,19 @@ def test_oblique_crossing_next_to_edge(sign):
     )
     assert np.sum(path["plasma_length_m"]) == pytest.approx(1 + (1 + sign) * 1e-9, abs=1e-12)
     assert budget["transmitted_W"] == pytest.approx(np.exp(-1 - (1 + sign) * 1e-9), abs=1e-12)
+
+
+def test_exit_sliver_before_reentry_keeps_first_sample():
+    class Reentry(Slab):
+        def boundary_distance(self, xyz):
+            return jnp.maximum(2 + 1e-10 - xyz[0], xyz[0] - 3.5)
+
+        def flux_coordinates(self, xyz):
+            return jnp.array([xyz[0] / 4, 0., 0.]), 0.
+
+    _, path, budget = neutral_beam_source(
+        Reentry(), [0, 0, 0], [1, 0, 0], 4, 2, 20_000, 1, [0, 1], [1, 1],
+    )
+    assert path["s"][0, 1] == pytest.approx(3.75 / 4)
+    np.testing.assert_allclose(path["plasma_length_m"][0, 1], [0.5, 0])
+    assert budget["transmitted_W"] == pytest.approx(np.exp(-2.5000000001), abs=1e-12)
