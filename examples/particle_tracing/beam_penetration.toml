@@ -11,11 +11,10 @@ length_m = 20.0
 steps = 128
 energy_eV = 20000
 power_W = 150000
-# Illustrative attenuation coefficients, tapered to zero at the edge.
-# Replace with coefficients for your plasma, beam species and energy.
+# Illustrative in-plasma stopping, including every reaction that makes a fast ion.
+# Replace with a coefficient for your plasma, beam species and energy.
 s = [0.0, 0.5, 1.0]
-ion_birth_m_inv = [0.28, 0.17, 0.0]
-other_removal_m_inv = [0.02, 0.01, 0.0]
+ion_birth_m_inv = [0.28, 0.17, 0.03]
 
 # Remove this table to study neutral transmission alone.
 [trace]

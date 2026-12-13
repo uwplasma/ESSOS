@@ -72,27 +72,40 @@ Neutral beam penetration
 Run ``essos examples/particle_tracing/beam_penetration.toml`` for a 20 keV
 hydrogen beam in the supplied QA equilibrium. The companion Python driver
 compares a short diagnostic pulse with a longer pulse in the same fixed plasma.
-The equilibrium supplies geometry. The two prescribed attenuation profiles
-are illustrative and independent of the magnetic field calculation.
+The equilibrium supplies geometry. The prescribed stopping profile is
+illustrative and independent of the magnetic field calculation.
 
 - Set ``scale_to_aries_cs = false``. Place the ray origins and direction in
   the Cartesian frame of the wout. Extend each ray beyond the far edge to
   interpret transmitted power as shine-through.
-- Supply removal coefficients in inverse metres on a flux grid from axis
-  to edge. For a channel with target density and effective cross section
-  use their product. Keep the fast-ion birth and other channels disjoint.
-- Each cell removes a fraction :math:`1-\exp(-k\Delta l)` at total coefficient
-  :math:`k`, divided between channels in proportion to their coefficients.
-  This is the optical-depth model in
-  `Nornberg et al., Eq. 9 <https://plasma2.physics.wisc.edu/pub_files/journal/Nornberg1237.pdf>`_.
-  The code uses midpoint geometry. Double ``steps`` until the transmitted
-  power and birth profile converge, especially near grazing incidence.
+- Supply coefficients in inverse metres on a normalized toroidal-flux grid
+  from axis to edge, with :math:`s=\rho^2` for toroidal-flux radius :math:`\rho`.
+  Put total stopping that creates a fast beam ion in ``ion_birth_m_inv``,
+  including beam-neutral charge exchange with plasma ions and ionization by
+  electron or ion impact. If you use a stopping cross section per electron,
+  multiply by electron density. Use ``other_removal_m_inv`` only for a
+  separately specified in-plasma neutral sink that produces no fast beam
+  ion. Charge exchange of an already-born fast ion is a separate orbit loss.
+- Each in-plasma span removes a fraction :math:`1-\exp(-k\Delta l)` at the total
+  coefficient :math:`k` evaluated at its midpoint. This is the optical-depth model
+  in `Nornberg et al., Eq. 9 <https://plasma2.physics.wisc.edu/pub_files/journal/Nornberg1237.pdf>`_.
+  Cell edges and midpoints bracket LCFS crossings. The code bisects each
+  detected crossing and places weighted birth markers at the midpoints of
+  the resulting in-plasma spans. Refine ``steps`` on several grids to check
+  transmission and birth profiles. Short intersections or gaps between
+  probes with the same sign can be missed, especially near tangency.
 - Remove ``[trace]`` to study penetration alone. Otherwise set ion mass,
   charge and tracking time there. Energy and birth rows come from the injector.
-  For multiple energy components use separate cases with suitable coefficients.
+  For multiple energy components, run one case per component with its energy,
+  stopping profile and share of injected power, then sum the corresponding
+  powers. With particle fractions :math:`f_i` and energies :math:`E_i`, use
+  :math:`P_i = P f_i E_i / \sum_j f_j E_j`.
 
 The ``beam.npz`` file includes reusable birth rows, ray coordinates and power
-along each ray. The summary balances incident power against transmitted power,
+along each ray. ``sample_distance_m`` and ``plasma_length_m`` give the midpoint and
+length of up to two in-plasma spans per ray cell. The array ``s`` gives the
+flux at the first span midpoint in each cell.
+The summary balances incident power against transmitted power,
 fast-ion birth power and other removal. Converting birth power to thermal
 deposition requires slowing down and escape accounting. Predicting diagnostic
 counts also requires an emission model and calibrated viewing geometry.
@@ -351,8 +364,8 @@ energy_eV            required  eV    energy per neutral
 power_W              required  W     total incident beam power
 ray_weights          none            relative ray powers, equal if omitted
 s                    required        normalized toroidal flux grid from 0 to 1
-ion_birth_m_inv      required  1/m   fast-ion birth coefficient on s
-other_removal_m_inv  none      1/m   additional attenuation on s, zero if omitted
+ion_birth_m_inv      required  1/m   fast-ion-producing stopping coefficient on s
+other_removal_m_inv  none      1/m   neutral sink without fast-ion birth, on s
 ===================  ========  ====  ==================================================
 
 ``[trace]``

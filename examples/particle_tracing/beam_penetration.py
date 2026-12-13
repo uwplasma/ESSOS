@@ -10,7 +10,7 @@ with case.open("rb") as stream:
 # Change the injector and wout together. For a finite beam add parallel rays
 # to origins_m and set their relative powers in ray_weights.
 beam = inputs["injector"]
-beam["steps"] = 128  # double this to check spatial convergence
+beam["steps"] = 128  # refine on several grids to check spatial convergence
 # Omit the ion orbits for a fast neutral transmission scan.
 # inputs.pop("trace")
 result = run(inputs, folder=case.parent, name=case.stem)

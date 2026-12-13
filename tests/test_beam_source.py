@@ -105,3 +105,39 @@ def test_unresolved_boundary_cannot_be_counted_as_transmission():
 
     with pytest.raises(ValueError, match="nonfinite distance"):
         neutral_beam_source(MissingBoundary(), [0, 0, 0], [1, 0, 0], 4, 4, 20_000, 80, [0, 1], [0.2, 0.2])
+
+
+@pytest.mark.parametrize("steps", [32, 64, 128])
+def test_off_grid_slab_edges(steps):
+    rows, path, budget = neutral_beam_source(
+        Slab(), [0, 0, 0], [1, 0, 0], 4.3, steps, 20_000, 80, [0, 1], [0.7, 0.7],
+    )
+    assert path["plasma_length_m"].sum() == pytest.approx(2, rel=1e-7)
+    assert budget["transmitted_W"] == pytest.approx(80 * np.exp(-1.4), rel=1e-7)
+    assert np.all((1 < rows[:, 0]) & (rows[:, 0] < 3))
+
+
+@pytest.mark.parametrize("inside_at_center", [True, False])
+def test_two_crossings_in_one_cell(inside_at_center):
+    class SplitSlab(Slab):
+        def boundary_distance(self, xyz):
+            return jnp.abs(xyz[0] - 2) - 0.6
+
+        def flux_coordinates(self, xyz):
+            return jnp.array([xyz[0] / 4, 0.0, 0.0]), 0.0
+
+    field = Slab() if inside_at_center else SplitSlab()
+    expected_spans = [2, 0] if inside_at_center else [1.4, 1.4]
+    k, power, energy = 0.7, 80, 20_000
+    rows, path, budget = neutral_beam_source(
+        field, [0, 0, 0], [1, 0, 0], 4, 1, energy, power, [0, 1], [k, k],
+    )
+    np.testing.assert_allclose(path["plasma_length_m"][0, 0], expected_spans, rtol=1e-7)
+    assert budget["transmitted_W"] == pytest.approx(power * np.exp(-k * sum(expected_spans)), rel=1e-7)
+    assert path["neutral_W"][0, 0] == pytest.approx(power * np.exp(-k * expected_spans[0] / (
+        2 if inside_at_center else 1
+    )), rel=1e-7)
+    expected_samples = [2] if inside_at_center else [0.7, 3.3]
+    np.testing.assert_allclose(rows[:, 0], expected_samples, rtol=1e-7)
+    assert all(float(field.boundary_distance(row[:3])) > 0 for row in rows)
+    assert rows[:, 6].sum() * energy * ELEMENTARY_CHARGE == pytest.approx(power - budget["transmitted_W"])

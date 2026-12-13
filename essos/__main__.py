@@ -161,8 +161,8 @@ SCHEMA = {
         "power_W": Key("weight", REQUIRED, "W", "total incident beam power"),
         "ray_weights": Key("weights", None, "", "relative ray powers, equal if omitted"),
         "s": Key("grid", REQUIRED, "", "normalized toroidal flux grid from 0 to 1"),
-        "ion_birth_m_inv": Key("weights", REQUIRED, "1/m", "fast-ion birth coefficient on s"),
-        "other_removal_m_inv": Key("weights", None, "1/m", "additional attenuation on s, zero if omitted"),
+        "ion_birth_m_inv": Key("weights", REQUIRED, "1/m", "fast-ion-producing stopping coefficient on s"),
+        "other_removal_m_inv": Key("weights", None, "1/m", "neutral sink without fast-ion birth, on s"),
     },
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
