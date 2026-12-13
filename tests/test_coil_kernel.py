@@ -215,3 +215,15 @@ def test_kernel_guard_rejects_nonfinite_values_at_both_precisions():
         np.testing.assert_array_equal(coil_kernel._kernel_is_finite(values), jnp.isfinite(values))
     with pytest.raises(TypeError, match="float32/float64"):
         coil_kernel._kernel_is_finite(jnp.array([1], jnp.int32))
+
+
+def test_magnetic_moment_state_stays_on_the_general_solver(capsys):
+    class ZeroField:
+        def E_covariant(self, x):
+            return 0 * x
+
+    tr = _tracing(_circle(), _particles([[0.3, 0.1, 0.1]], [0.5]), "GuidingCenterAdaptative",
+                  True, electric_field=ZeroField(), maxtime=1e-7)
+    assert "magnetic moment" in capsys.readouterr().err
+    assert tr.trajectories.shape[-1] == 5
+    assert np.isfinite(np.asarray(tr.trajectories)).all()

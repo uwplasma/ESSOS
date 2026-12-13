@@ -1814,6 +1814,8 @@ class Tracing():
         """Why ``gpu_kernel=True`` cannot trace this, or None."""
         if self.model not in _KERNEL_MODELS:
             return "it traces GuidingCenterAdaptative and FullOrbitAdaptative"
+        if self._mu_state:
+            return "the coil kernel assumes fixed energy and cannot advance magnetic moment"
         if not isinstance(self.field, BiotSavart):
             return "it needs a coil field"
         if (traced or self.solver is not None or self.condition is not _never or self.exterior_field is not None
