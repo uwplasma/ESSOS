@@ -287,33 +287,18 @@ equations with SPaRK under a tolerance-only controller (steps between
 `timestep` and $10^{-4}$), at whose default `rtol` every step sits at
 `timestep`.
 
-**Full orbits** (`FullOrbitCollisions`) solve the Stratonovich SDE
-
-$$
-d\mathbf v = \left(\frac{q}{m}\mathbf v\times\mathbf B - \nu_s\mathbf v + \mathbf a_{\rm noise}\right)dt
-+ \frac{1}{m}\left(\sqrt{2D_\parallel}\,P_v + \sqrt{2D_\perp}\,(I - P_v)\right)\circ d\mathbf W,
-$$
-
-with $P_v = \mathbf v\mathbf v/v^2$, $D_\parallel = p^2\nu_\parallel/2$,
-$D_\perp = p^2\nu_D/2$ and
-$a_{{\rm noise},i} = \tfrac12\sigma_{ik}\,\partial_{v_j}\sigma_{jk}$, where $\sigma$
-is the velocity block of the noise amplitude written above, with Diffrax's SPaRK
-solver. With $r_\parallel = v\sqrt{\nu_\parallel}$ and $r_\perp = v\sqrt{\nu_D}$ the
-velocity block of the noise is $\sigma = r_\parallel P_v + r_\perp(I - P_v)$, and the
-noise drift is, in closed form,
-
-$$
-\mathbf a_{\rm noise} = \left[\frac{(r_\parallel^2)'}{4v} + \frac{r_\parallel(r_\parallel - r_\perp)}{v^2}\right]\mathbf v.
-$$
-
-Both are evaluated with $G(x)/x$, $\operatorname{erf}(x)/x$ and
-$[3G(x) - \operatorname{erf}(x)]/x^3$, the shapes of the Cartesian coefficients
-below, so $(r_\parallel - r_\perp)/v^2$ and the bracket stay finite at $v = 0$. With
-zero density the drift is the Lorentz force and $\sigma = 0$. At rest the
-drift is zero and $\sigma = \sqrt{2D_0}\,I$ with $D_0$ the limit of
-$D = v^2\nu_\parallel/2$, since $\nu_D \to \nu_\parallel$ there. This needs a Coulomb
-logarithm that is positive at the speed in question, which holds down to rest
-except for an electron test particle without an electron bath.
+**Full orbits** (`FullOrbitCollisions`) advance each step by Strang splitting,
+placing a Boris push in $(\mathbf E, \mathbf B)$ between two collision
+half-steps. Each collision step rotates the velocity vector at fixed
+speed for pitch-angle scattering at rate $\nu_D - \nu_\parallel$ with mean
+cosine $\exp(-(\nu_D - \nu_\parallel)\Delta t/2)$ (Nanbu 1997) and applies an
+Ornstein-Uhlenbeck step for slowing down $\nu_s$ and speed diffusion
+$\nu_\parallel$, preserving energy to round-off in collisionless gyration and
+holding a Maxwellian at $T_b$ stationary. Neutral species (`charge_array == 0`)
+enter the same three rates through elastic momentum-transfer cross sections
+$\sigma_{\rm mt}(E_{\rm cm})$ interpolated by `solvax.cubic_spline`; the tabulated gas is argon.
+The case-file command line needs diffrax 0.7.1 or later for collisions, so Python
+3.11 or later.
 
 Each particle has its own noise key, so results do not depend on batching or on
 the number of devices.
@@ -432,6 +417,10 @@ Coulomb logarithm is not part of this comparison.
 - The deflection rate reproduces the Rutherford pitch decay and the decay of a
   Maxwellian flow.
 - The Coulomb logarithm matches the branches described above, per pair.
+- For charged baths, the full-orbit diffusion $D_\parallel = v^2\nu_\parallel/2$,
+  $D_\perp = v^2\nu_D/2$ and the drift $-\nu_s \mathbf v + \nabla\cdot D$ equal the
+  Cartesian Ito coefficients of `essos.collisions.maxwellian_cartesian_coefficients`
+  to 1e-12 relative.
 
 ## References
 
