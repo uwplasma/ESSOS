@@ -37,6 +37,9 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
     (FIELD, "needs an [optimize], a [qfm], a [dipoles] or a [trace] table"),
+    (f'[field]\ncoils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\n', "[dipoles] needs [field] wout"),
+    (FIELD + f'coils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\ntoroidal_field_T = 2\n',
+     "toroidal_field_T is unused"),
     (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
     (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
@@ -623,3 +626,16 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
     assert expected <= set(summary["files"]), sorted(summary["files"])
     assert all((tmp_path / f"case_{file}").stat().st_size > 0 for file in summary["files"])
     assert (tmp_path / "case_summary.json").is_file()
+
+
+def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
+    case = dict(field=dict(wout=str(WOUT), coils=str(COILS)),
+                dipoles=dict(REDUCED["dipoles"], max_moment_A_m2=1e5),
+                output=dict(directory=str(tmp_path), figures=False))
+    fit = run(case, INPUTS, "fit")["dipoles"]
+    assert fit["background"].endswith(" coils")
+    assert fit["objective_final_T2_m2"] <= fit["objective_initial_T2_m2"]
+    with np.load(tmp_path / "fit_dipoles.npz") as data:
+        moments = data["moments_A_m2"]
+        assert moments.shape == data["positions_m"].shape == (32, 3)
+        assert np.max(np.linalg.norm(moments, axis=1)) <= 1e5 * (1 + 1e-12)

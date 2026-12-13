@@ -129,3 +129,16 @@ def test_dipoles_lower_the_normal_field_within_their_bound():
     assert metrics["after"]["rms_Bn_T"] < metrics["before"]["rms_Bn_T"] / 2
     assert np.abs(amplitudes).max() <= 3e7 * (1 + 1e-12) and metrics["dipoles"] == 256
     np.testing.assert_allclose(np.linalg.norm(np.asarray(field.moments), axis=1), np.abs(amplitudes), rtol=1e-12)
+
+
+def test_dipoles_reject_nonfinite_optimizer_output(monkeypatch):
+    from scipy.optimize import OptimizeResult
+
+    wout = Path(__file__).resolve().parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    target = SurfaceRZFourier.from_vmec(Vmec(str(wout)), s=1, ntheta=4, nphi=8, close=False)
+    positions, directions = dipole_sites(target, 0.1)
+    for value, moment in [(np.inf, 0.0), (0.0, np.nan)]:
+        result = OptimizeResult(fun=value, x=np.full(len(positions), moment))
+        monkeypatch.setattr("scipy.optimize.minimize", lambda *args, result=result, **kwargs: result)
+        with pytest.raises(ValueError, match="non-finite objective or moment"):
+            optimize_dipoles(target, toroidal_field(1.0, 1.0), positions, directions, 1e4)
