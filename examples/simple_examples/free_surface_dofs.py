@@ -9,10 +9,16 @@ from essos.surfaces import SurfaceRZFourier
 
 jax.config.update("jax_enable_x64", True)
 
-# Settings.
-R0, MINOR_RADIUS = 1.5, 0.3  # m
-TARGET_VOLUME = 2 * jnp.pi**2 * 1.8 * MINOR_RADIUS**2  # m^3, the torus with major radius 1.8 m
-FREE_DOFS = ("rc(0,0)",)  # Use print(surface.dof_names) to list the selectable modes.
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
+with Path(__file__).with_suffix(".toml").open("rb") as stream:
+    settings = tomllib.load(stream)
+R0, MINOR_RADIUS = settings["major_radius_m"], settings["minor_radius_m"]
+TARGET_VOLUME = settings["target_volume_m3"]
+FREE_DOFS = settings["free_dofs"]
 OUTPUT = Path(__file__).resolve().with_name("free_surface_dofs.vmec")
 
 # Circular torus with rc(1,0) = zs(1,0) = MINOR_RADIUS; only the names in FREE_DOFS change.

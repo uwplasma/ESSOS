@@ -116,7 +116,7 @@ start, rebuild = surface.free_dofs("rc(0,0)", "zs(0,0)")
 ```
 
 `python examples/simple_examples/free_surface_dofs.py` fits the major radius
-of a torus to a target volume with `rc(1,0)` and `zs(1,0)` held fixed.
+of a torus to the volume in the adjacent TOML file with `rc(1,0)` and `zs(1,0)` held fixed.
 
 Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
 a circular coil’s axial position and current while holding its radius fixed.

@@ -330,7 +330,8 @@ def test_free_surface_dofs_example(tmp_path):
     from pathlib import Path
     example = Path(__file__).resolve().parents[1] / "examples" / "simple_examples" / "free_surface_dofs.py"
     script = tmp_path / example.name
-    script.write_bytes(example.read_bytes())
+    for suffix in (".py", ".toml"):
+        script.with_suffix(suffix).write_bytes(example.with_suffix(suffix).read_bytes())
     case = runpy.run_path(str(script))
     np.testing.assert_allclose(case["fitted"].rc, [1.8, 0.3], rtol=1e-6)
     np.testing.assert_allclose(case["fitted"].zs, [0., 0.3])
