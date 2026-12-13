@@ -883,3 +883,24 @@ def test_spatial_diffusion_runs_in_the_split_model():
     trace = Tracing(model="GuidingCenterCollisionsMuAdaptative", **options)
     delta = np.asarray(trace.trajectories[0, -1, :2] - X0[:2])
     assert np.all(np.isfinite(delta)) and np.linalg.norm(delta) > 0
+
+
+def test_spatial_displacement_preserves_kick_energy_in_a_field_gradient():
+    from essos.dynamics import _CollisionKick, _kick_mu
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    field = Varying()
+    args = field, PARTICLE, EFIELD, _species(1000.), 1.
+    y = jnp.array([1., 0., 0., 0.002, 1e-5])
+    h = 1e-9
+    dw = jnp.sqrt(h)*jnp.ones(8)
+    original = y + _CollisionKick(_kick_mu, None).vf_prod(0., y, args, (h, dw[:5]))
+    displaced = y + _CollisionKick(_kick_mu, None, spatial=True).vf_prod(0., y, args, (h, dw))
+    assert displaced[0] > original[0] and displaced[3] == original[3]
+    np.testing.assert_allclose(displaced[4]*field.AbsB(displaced[:3]), original[4]*B0, rtol=1e-13, atol=0.)

@@ -229,10 +229,8 @@ def _spatial_noise_matrix(v, xi, points, field, particles, species):
     nu_D, nu_par = _collision_rates(v_safe, points, particles, species)[1:3]
     omega = particles.charge*field.AbsB(points)/particles.mass
     D_X = jnp.where(moving, v_safe**2*((1. - xi**2)*nu_par + (1. + xi**2)*nu_D)/(4.*omega**2), 0.)
-    jac = jax.jacfwd(field.to_xyz)(points)
-    b = jac @ field.B_contravariant(points)
-    b = b/jnp.linalg.norm(b)
-    return jnp.linalg.solve(jac, _safe_sqrt(2.*D_X)*(jnp.identity(3) - jnp.outer(b, b)))
+    b = field.B_contravariant(points)/field.AbsB(points)
+    return _safe_sqrt(2.*D_X)*(jnp.identity(3) - jnp.outer(b, b))
 
 
 def _mu_noise_induced_drift(vpar, mu, points, field, particles, species):
@@ -915,7 +913,12 @@ class _CollisionKick(diffrax.AbstractTerm):
         if self.spatial:  # dW 5, 6, 7 drive the position
             field, particles, _, species, _ = args
             v, xi = _speed_pitch_mu(native, args) if self.kick is _kick_mu else native[3:5]
-            return step.at[:3].set(_spatial_noise_matrix(v, xi, native[:3], field, particles, species) @ dW[5:8])
+            dx = _spatial_noise_matrix(v, xi, native[:3], field, particles, species) @ dW[5:8]
+            if self.kick is _kick_mu:
+                # The displacement alone must preserve perpendicular energy, mu |B|.
+                ratio = field.AbsB(native[:3])/field.AbsB(native[:3] + dx)
+                step = step.at[4].set(velocity[1]*ratio - y[4])
+            return step.at[:3].set(dx)
         return step
 
 
@@ -1286,7 +1289,10 @@ class Tracing():
         # VMEC guiding centers are traced in a chart that is regular on the
         # magnetic axis; see _axis_regular.
         self._axis_regular = isinstance(field, Vmec) and model in _VMEC_GUIDING_CENTER_MODELS
-        if spatial_diffusion and (self._axis_regular or solver is not None or model not in (
+        if spatial_diffusion and getattr(species, "has_neutrals", False):
+            raise ValueError("spatial_diffusion requires a fully ionized background")
+        if spatial_diffusion and (getattr(field, "coordinates", "cartesian") != "cartesian" or
+                                  solver is not None or model not in (
                 'GuidingCenterCollisions', 'GuidingCenterCollisionsMuFixed', 'GuidingCenterCollisionsMuAdaptative')):
             raise ValueError("spatial_diffusion needs a Cartesian guiding-centre collision model with the built-in split solver")
         self.spatial_diffusion = spatial_diffusion
