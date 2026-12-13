@@ -548,8 +548,7 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     for name in ("lines_poincare.png", "lines_summary.json"):
         (tmp_path / name).write_text("old")
 
-    def fail(*args):
-        out = args[-1]
+    def fail(o, species, vmec, coils, electric_field, out, *args, **kwargs):
         Path(out.path("trace.npz")).write_bytes(b"new")
         out.path("poincare.png")
         raise RuntimeError("figure failed")
