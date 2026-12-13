@@ -104,13 +104,20 @@ def _plasma_spans(field, origins, direct, probes):
     active[..., 1] &= ~move_first
     # If a clipped sliver cannot hold a birth beyond the boundary tolerance,
     # integrate it with the contiguous span across the shared cell edge.
-    length = stop - start
+    # Test normal depth, since even a long span can graze the surface.
+    shallow = np.zeros_like(active)
+    clipped = active & ((start != probes[:-1:2][None, :, None]) | (stop != probes[2::2][None, :, None]))
+    if clipped.any():
+        centers = (start[clipped] + stop[clipped]) * 0.5
+        xyz = origins[np.nonzero(clipped)[0]] + centers[:, None] * direct
+        depth = jax.lax.map(field.boundary_distance, jnp.asarray(xyz), batch_size=8)
+        shallow[clipped] = np.asarray(depth) <= _EDGE_TOL_M
     for slot in (0, 1):
         left = (slice(None), slice(None, -1), slot)
         right = (slice(None), slice(1, None), 0)
         shared = active[left] & active[right] & (stop[left] == start[right])
-        entry = shared & (length[left] <= 2 * _EDGE_TOL_M) & (length[right] > 2 * _EDGE_TOL_M)
-        exit_ = shared & (length[right] <= 2 * _EDGE_TOL_M) & (length[left] > 2 * _EDGE_TOL_M)
+        entry = shared & shallow[left] & ~shallow[right]
+        exit_ = shared & shallow[right] & ~shallow[left]
         start[right] = np.where(entry, start[left], start[right])
         stop[left] = np.where(exit_, stop[right], stop[left])
         active[left] &= ~entry

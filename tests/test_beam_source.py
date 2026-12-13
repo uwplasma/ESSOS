@@ -153,3 +153,14 @@ def test_crossing_next_to_cell_edge(offset):
     assert budget["transmitted_W"] == pytest.approx(np.exp(-2), abs=1e-12)
     assert budget["transmitted_W"] + budget["ion_birth_W"] == pytest.approx(1)
     assert len(beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6])[2]) == len(rows)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_oblique_crossing_next_to_edge(sign):
+    # Entry or exit is 1 nm from a cell edge along the ray, only 10 pm normal to it.
+    direction = [sign * 0.01, np.sqrt(1 - 0.01**2), 0]
+    rows, path, budget = neutral_beam_source(
+        Slab(), [1 - sign * 0.01, -1, 0], direction, 2 + sign * 2e-9, 2, 20_000, 1, [0, 1], [1, 1],
+    )
+    assert np.sum(path["plasma_length_m"]) == pytest.approx(1 + (1 + sign) * 1e-9, abs=1e-12)
+    assert budget["transmitted_W"] == pytest.approx(np.exp(-1 - (1 + sign) * 1e-9), abs=1e-12)
