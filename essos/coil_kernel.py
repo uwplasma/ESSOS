@@ -3,7 +3,7 @@
 ``Tracing(..., gpu_kernel=True)`` traces guiding centres (``GuidingCenterAdaptative``) and full orbits
 (``FullOrbitAdaptative``) in a ``BiotSavart`` field with one persistent GPU program per orbit, which sums the coil
 quadrature and takes Dormand-Prince 8(7) steps in registers. Without a CUDA device, with a Pallas lowering that
-fails, or for any other trace (events, many saves, VMEC, an electric field) ``Tracing`` uses the slot pool.
+fails, or for any other trace (events, many saves, VMEC, an electric field) ``Tracing`` uses its usual backend.
 """
 import sys
 from functools import lru_cache
@@ -12,69 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-# Prince--Dormand (1981) 8(7) with the final FSAL derivative, and the Bogacki--Shampine (1990) continuous extension.
-# Prince--Dormand (1981) 8(7), including the final FSAL derivative.
-_A8 = (
-    (1/18,),
-    (1/48, 1/16),
-    (1/32, 0., 3/32),
-    (5/16, 0., -75/64, 75/64),
-    (3/80, 0., 0., 3/16, 3/20),
-    (29443841/614563906, 0., 0., 77736538/692538347, -28693883/1125000000, 23124283/1800000000),
-    (16016141/946692911, 0., 0., 61564180/158732637, 22789713/633445777,
-     545815736/2771057229, -180193667/1043307555),
-    (39632708/573591083, 0., 0., -433636366/683701615, -421739975/2616292301,
-     100302831/723423059, 790204164/839813087, 800635310/3783071287),
-    (246121993/1340847787, 0., 0., -37695042795/15268766246, -309121744/1061227803,
-     -12992083/490766935, 6005943493/2108947869, 393006217/1396673457, 123872331/1001029789),
-    (-1028468189/846180014, 0., 0., 8478235783/508512852, 1311729495/1432422823,
-     -10304129995/1701304382, -48777925059/3047939560, 15336726248/1032824649,
-     -45442868181/3398467696, 3065993473/597172653),
-    (185892177/718116043, 0., 0., -3185094517/667107341, -477755414/1098053517,
-     -703635378/230739211, 5731566787/1027545527, 5232866602/850066563,
-     -4093664535/808688257, 3962137247/1805957418, 65686358/487910083),
-    (403863854/491063109, 0., 0., -5068492393/434740067, -411421997/543043805,
-     652783627/914296604, 11173962825/925320556, -13158990841/6184727034,
-     3936647629/1978049680, -160528059/685178525, 248638103/1413531060, 0.),
-    (14005451/335480064, 0., 0., 0., 0., -59238493/1068277825, 181606767/758867731,
-     561292985/797845732, -1041891430/1371343529, 760417239/1151165299,
-     118820643/751138087, -528747749/2220607170, 1/4),
-)
-_ERROR8 = (14005451/335480064 - 13451932/455176623, 0., 0., 0., 0.,
-           -59238493/1068277825 + 808719846/976000145,
-           181606767/758867731 - 1757004468/5645159321,
-           561292985/797845732 - 656045339/265891186,
-           -1041891430/1371343529 + 3867574721/1518517206,
-           760417239/1151165299 - 465885868/322736535,
-           118820643/751138087 - 53011238/667516719, -528747749/2220607170 - 2/45, 1/4, 0.)
-# Bogacki--Shampine (1990) continuous extension, in descending powers, followed
-# by an overall factor s. These mathematical coefficients match Dopri8.
-_DENSE8 = (
-    (-6.3448349392860401388, 22.1396504998094068976, -30.0610568289666450593,
-     19.9990069333683970610, -6.6910181737837595697, 1.),
-    (0., 0., 0., 0., 0., 0.),
-    (0., 0., 0., 0., 0., 0.),
-    (0., 0., 0., 0., 0., 0.),
-    (0., 0., 0., 0., 0., 0.),
-    (-39.6107919852202505218, 116.4422149550342161651, -121.4999627731334642623,
-     52.2273532792945524050, -7.6142658045872677172, 0.),
-    (20.3761213808791436958, -67.1451318825957197185, 83.1721004639847717481,
-     -46.8919164181093621583, 10.7281392630428866124, 0.),
-    (7.3347098826795362023, -16.5672243527496524646, 9.5724507555993664382,
-     -.1890893225010595467, .5526637063753648783, 0.),
-    (32.8801774352459155182, -89.9916014847245016028, 87.8406057677205645007,
-     -35.7075975946222072821, 4.2186562625665153803, 0.),
-    (-10.1588990526426760954, 22.6237489648532849093, -17.4152107770762969005,
-     6.2736448083240352160, -.6627209125361597559, 0.),
-    (-12.5401268098782561200, 32.2362340167355370113, -28.5903289514790976966,
-     10.3160881272450748458, -1.2636789001135462218, 0.),
-    (29.5553001484516038033, -82.1020315488359848644, 81.6630950584341412934,
-     -34.7650769866611817349, 5.4106037898590422230, 0.),
-    (-41.7923486424390588923, 116.2662185791119533462, -114.9375291377009418170,
-     47.7457971078225540396, -7.0321379067945741781, 0.),
-    (20.3006925822100825485, -53.9020777466385396792, 50.2558364226176017553,
-     -19.0082099341608028453, 2.3537586759714983486, 0.),
-)
+from solvax.ode import DOPRI8_7
 
 
 def _select_one(value, index, axis):
@@ -196,14 +134,14 @@ def _coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
     size = _PADDED[model]
     speed = float(np.sqrt(2 * energy / mass))
     times = np.asarray(times, dtype=np.float64)
-    tmax, nsave, stages = float(times[-1]), len(times), 14
+    tmax, nsave, stages = float(times[-1]), len(times), len(DOPRI8_7.b)
     bank_size = 16
     matrix = np.zeros((bank_size, bank_size))
-    for i, row in enumerate(_A8, 1):
+    for i, row in enumerate(DOPRI8_7.a, 1):
         matrix[i, :len(row)] = row
-    dense_matrix = np.zeros((len(_DENSE8[0]), bank_size))
-    dense_matrix[:, :stages] = np.asarray(_DENSE8).T
-    error_weights = jnp.asarray(tuple(_ERROR8) + (0.,) * (bank_size - len(_ERROR8)))
+    dense_matrix = np.zeros((len(DOPRI8_7.dense[0]), bank_size))
+    dense_matrix[:, :stages] = np.asarray(DOPRI8_7.dense).T
+    error_weights = jnp.asarray(DOPRI8_7.e + (0.,) * (bank_size - stages))
     scalars = jnp.asarray([0., dt0, tmax, 8 * np.finfo(np.float64).eps * tmax, speed, rtol + atol], jnp.float64)
     inputs = (*arrays, jnp.asarray(matrix), error_weights, jnp.asarray(dense_matrix), jnp.asarray(times), scalars)
     scalar = lambda y, i: _select_one(y, i, 0).reshape(())
@@ -375,4 +313,4 @@ def unusable(devices):
 
 
 def notice(reason):
-    print(f"gpu_kernel=True is not used: {reason}. Tracing with the slot pool.", file=sys.stderr, flush=True)
+    print(f"gpu_kernel=True is not used: {reason}.", file=sys.stderr, flush=True)

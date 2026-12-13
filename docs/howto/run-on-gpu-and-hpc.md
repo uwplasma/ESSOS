@@ -49,8 +49,8 @@ quadrature and takes Dormand–Prince 8(7) steps without leaving the GPU. The de
 
 The kernel runs on one CUDA device, for at most 256 saves, with no event (`boundary`, `condition`,
 `stopping_criteria`), `solver`, electric field or traced input. Its step control bounds the position
-error in metres and the velocity error relative to the speed by `rtol + atol`. Otherwise the pool traces,
-and one line printed at the start says why. Whether Pallas lowers the kernel on the device is probed once per process.
+error in metres and the velocity error relative to the speed by `rtol + atol`. For other inputs ESSOS prints the reason and uses its usual backend.
+VMEC guiding centres use the slot pool, while differentiated traces keep Diffrax. Whether Pallas lowers the kernel on the device is probed once per process.
 
 A non-finite state or criterion makes an orbit `failed` on both paths, never lost: it has no loss
 time, and `tracing.nonfinite` marks it. The `essos` command prints lost, unresolved and failed counts.

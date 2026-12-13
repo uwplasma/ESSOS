@@ -347,7 +347,7 @@ def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
     assert seen == [True]
 
 
-def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch):
+def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch, capsys):
     """The VMEC path takes the same width: on CPU devices one slot at a time, with the end states, fates and loss
     times of the vmapped blocks up to lane rounding over a short trace."""
     from pathlib import Path
@@ -366,8 +366,9 @@ def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blo
         monkeypatch.setattr(pool, "trace", record)
         _compiled_solver.cache_clear()  # a cached solve would not reach the pool again
         return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5,
-                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False)
+                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False, gpu_kernel=serial)
     blocks, one = run(False), run(True)
+    assert capsys.readouterr().err.count("it needs a coil field") == 1
     assert seen == [True, True]  # CPU placement asks for one slot at a time
     np.testing.assert_array_equal(one.lost_times >= 0, blocks.lost_times >= 0)
     # rtol 1e-8 per step: the lanes differ at rounding, which this short trace grows to about 2e-9 (measured)
