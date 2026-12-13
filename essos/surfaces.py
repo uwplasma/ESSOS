@@ -692,25 +692,16 @@ class SurfaceRZFourier:
         in the same order and keeps the starting values of all other coefficients. Both vectors use the scaling of
         :attr:`dofs`.
         """
-        if len(set(names)) != len(names):
-            raise ValueError("free DOF names must be unique")
-        by_name = {name: i for i, name in enumerate(self.dof_names)}
-        try:
-            indices = jnp.asarray([by_name[name] for name in names], dtype=int)
-        except KeyError as exc:
-            raise ValueError(f"unknown surface DOF {exc.args[0]!r}") from exc
-        surface = copy.copy(self)
-        starting = surface.dofs
+        from essos.coils import _free_dofs
 
-        def rebuild(values):
-            values = jnp.asarray(values)
-            if values.shape != indices.shape:
-                raise ValueError(f"expected {len(names)} free DOF values in a one-dimensional vector")
+        surface = copy.copy(self)
+
+        def with_dofs(values):
             rebuilt = copy.copy(surface)
-            rebuilt.dofs = starting.at[indices].set(values)
+            rebuilt.dofs = values
             return rebuilt
 
-        return starting[indices], rebuild
+        return _free_dofs("surface", self.dof_names, names, surface.dofs, with_dofs)
 
     # _compute_gamma method
     @jit

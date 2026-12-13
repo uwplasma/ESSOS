@@ -329,9 +329,9 @@ def test_free_surface_dofs_example(tmp_path):
     import runpy
     from pathlib import Path
     example = Path(__file__).resolve().parents[1] / "examples" / "simple_examples" / "free_surface_dofs.py"
-    case = runpy.run_path(str(example))
-    try:
-        np.testing.assert_allclose(case["fitted"].rc, [1.8, 0.3], rtol=1e-6)
-        np.testing.assert_allclose(case["fitted"].zs, [0., 0.3])
-    finally:
-        case["OUTPUT"].unlink(missing_ok=True)
+    script = tmp_path / example.name
+    script.write_bytes(example.read_bytes())
+    case = runpy.run_path(str(script))
+    np.testing.assert_allclose(case["fitted"].rc, [1.8, 0.3], rtol=1e-6)
+    np.testing.assert_allclose(case["fitted"].zs, [0., 0.3])
+    assert case["OUTPUT"].is_file()
