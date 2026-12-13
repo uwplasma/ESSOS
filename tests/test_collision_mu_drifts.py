@@ -880,6 +880,10 @@ def test_spatial_diffusion_runs_in_the_split_model():
                    timestep=1e-10, times_to_trace=2, progress=False, spatial_diffusion=True)
     with pytest.raises(ValueError, match="spatial_diffusion"):
         Tracing(model="GuidingCenter", **options)
+    gas = BackgroundSpecies(1, jnp.array([40.]), jnp.array([0.]), jnp.array([1e18]), jnp.array([1.]),
+                            cross_sections=[1e-19])
+    with pytest.raises(ValueError, match="fully ionized"):
+        Tracing(model="GuidingCenterCollisionsMuAdaptative", **dict(options, species=gas))
     trace = Tracing(model="GuidingCenterCollisionsMuAdaptative", **options)
     delta = np.asarray(trace.trajectories[0, -1, :2] - X0[:2])
     assert np.all(np.isfinite(delta)) and np.linalg.norm(delta) > 0
