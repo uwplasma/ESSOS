@@ -8,6 +8,8 @@ import numpy as np
 
 from essos.constants import ELEMENTARY_CHARGE
 
+_EDGE_TOL_M = 1e-10
+
 
 def beam_births(field, xyz_m, direction, rate_s):
     """Return flux points, pitch, source rates [ions/s] and original row indices for Tracing.
@@ -37,7 +39,7 @@ def beam_births(field, xyz_m, direction, rate_s):
     points, residual, distance = jax.lax.map(locate, jnp.asarray(xyz), batch_size=8)
     if not np.isfinite(distance).all():
         raise ValueError("nonfinite distance to the plasma boundary")
-    index = np.flatnonzero((distance > 1e-10) & (rate > 0))
+    index = np.flatnonzero((distance > _EDGE_TOL_M) & (rate > 0))
     if not index.size:
         raise ValueError("no positive-rate beam births inside the plasma")
     q = points[index]
@@ -100,6 +102,19 @@ def _plasma_spans(field, origins, direct, probes):
     stop[..., 0] = np.where(move_first, stop[..., 1], stop[..., 0])
     active[..., 0] |= move_first
     active[..., 1] &= ~move_first
+    # If a clipped sliver cannot hold a birth beyond the boundary tolerance,
+    # integrate it with the contiguous span across the shared cell edge.
+    length = stop - start
+    for slot in (0, 1):
+        left = (slice(None), slice(None, -1), slot)
+        right = (slice(None), slice(1, None), 0)
+        shared = active[left] & active[right] & (stop[left] == start[right])
+        entry = shared & (length[left] <= 2 * _EDGE_TOL_M) & (length[right] > 2 * _EDGE_TOL_M)
+        exit_ = shared & (length[right] <= 2 * _EDGE_TOL_M) & (length[left] > 2 * _EDGE_TOL_M)
+        start[right] = np.where(entry, start[left], start[right])
+        stop[left] = np.where(exit_, stop[right], stop[left])
+        active[left] &= ~entry
+        active[right] &= ~exit_
     return start, np.where(active, stop - start, 0.0)
 
 
@@ -200,7 +215,7 @@ def neutral_beam_source(
 
         points, residual, boundary = jax.lax.map(locate, flat[inside], batch_size=8)
         radial = np.asarray(points[:, 0])
-        valid = np.isfinite(points).all(axis=1) & (residual < 1e-6) & (radial > 0) & (radial < 1) & (boundary > 1e-10)
+        valid = np.isfinite(points).all(axis=1) & (residual < 1e-6) & (radial > 0) & (radial < 1) & (boundary > _EDGE_TOL_M)
         if not valid.all():
             raise ValueError(f"cannot resolve {np.count_nonzero(~valid)} interior ray span center(s) in flux coordinates")
         flux[inside] = radial

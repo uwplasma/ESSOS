@@ -141,3 +141,15 @@ def test_two_crossings_in_one_cell(inside_at_center):
     np.testing.assert_allclose(rows[:, 0], expected_samples, rtol=1e-7)
     assert all(float(field.boundary_distance(row[:3])) > 0 for row in rows)
     assert rows[:, 6].sum() * energy * ELEMENTARY_CHARGE == pytest.approx(power - budget["transmitted_W"])
+
+
+@pytest.mark.parametrize("offset", [1e-10, -4e-11])
+def test_crossing_next_to_cell_edge(offset):
+    # Entry just before an edge, or exit just after it.
+    rows, path, budget = neutral_beam_source(
+        Slab(), [0, 0, 0], [1, 0, 0], 4 + 4 * offset, 4, 20_000, 1, [0, 1], [1, 1],
+    )
+    assert np.sum(path["plasma_length_m"]) == pytest.approx(2.0, abs=1e-12)
+    assert budget["transmitted_W"] == pytest.approx(np.exp(-2), abs=1e-12)
+    assert budget["transmitted_W"] + budget["ion_birth_W"] == pytest.approx(1)
+    assert len(beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6])[2]) == len(rows)
