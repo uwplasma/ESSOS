@@ -811,7 +811,7 @@ VMEC_STATUS = {
 # Event times are refined to |dt| < 1e-8 t + 1e-11 s. Every event function
 # starts on one side of zero, so its first sign change is the crossing sought.
 _EVENT_ROOT_FINDER = optx.Newton(rtol=1e-8, atol=1e-11)
-_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
+_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "nonfinite", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
                       "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies")
 
 
@@ -1958,14 +1958,15 @@ class Tracing():
             rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
             self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
-        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
+        nonfinite = ~jnp.isfinite(end).all(-1) & ~start
+        failed = (failed & ~start) | nonfinite
         crossed = (hit[:, 0] & ~failed) | start
         t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)
         window = (self.times <= t_end[:, None]) & jnp.isfinite(saves).all(-1)
         points = jnp.where(window[..., None], saves[..., :3], 0.5).reshape(-1, 3)
         xyz = lax.map(self.field.to_xyz, points, batch_size=4096).reshape(window.shape + (3,))
         x, energy = vmap(self._vmec_to_exterior)(end)
-        return dict(t=t_end, y=y0, x=x, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
+        return dict(t=t_end, y=y0, x=x, nonfinite=nonfinite, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
                     returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
                     lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
                     traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
@@ -2194,6 +2195,8 @@ class Tracing():
         reset to the surface that stopped them at each re-entry.
         """
         r = dict(status=o["status"], returns=o["returns"], region=o["region"])
+        if "nonfinite" in o:
+            r["nonfinite"] = o["nonfinite"]
         boundary = jnp.isfinite(o["lcfs_time"])
         r.update(failed=r["status"] == 4, wall_hits=r["status"] == 3, lcfs_times=o["lcfs_time"],
                  lcfs_states=o["lcfs_state"], lcfs_energies=o["lcfs_energy"], _trajectories=o["traj"],
