@@ -25,7 +25,7 @@ that boundary instead.
 For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
 to include the local cross-field displacement from Coulomb collisions. The default updates velocity
 only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
-since enabling the displacement changes the number of random increments per step.
+because the displacement changes the number of random increments per step.
 
 ``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
 of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
