@@ -1388,7 +1388,7 @@ def _unwrap(tree):
                               is_leaf=lambda x: isinstance(x, _ParticlesNode))
 
 
-def _batch_solver(tracing, place, pooled=False):
+def _batch_solver(tracing, place, backend):
     """``solve(y0, keys)`` of ``tracing``, compiled once for all Tracings that differ only in array values.
 
     Arrays (fields' coefficients, particles, tolerances held as arrays) are arguments of the compiled function;
@@ -1396,7 +1396,9 @@ def _batch_solver(tracing, place, pooled=False):
     pytrees (``Vmec``) count as the same only if they are the same objects, so a new lambda each time compiles anew,
     and a ``Vmec`` mutated in place keeps the compilation made with its earlier values: build a new one instead.
     """
-    arrays, static = eqx.partition(_wrap(dict(vars(tracing))), lambda x: isinstance(x, (jax.Array, np.ndarray)))
+    pooled = backend == "slot pool"
+    settings = dict(vars(tracing), collision_solver="native" if backend == "native collisions" else "diffrax")
+    arrays, static = eqx.partition(_wrap(settings), lambda x: isinstance(x, (jax.Array, np.ndarray)))
     solver = _compiled_solver(_Static(static), place, pooled)
     if isinstance(place, NamedSharding):  # replicated over the devices that share the particles
         arrays = tree_util.tree_map(lambda x: _place_on_devices(x, NamedSharding(place.mesh, PartitionSpec())), arrays)
@@ -1443,7 +1445,7 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None, spatial_diffusion=False):
+                 particle_batch_size=None, adjoint=None, spatial_diffusion=False, collision_solver="diffrax"):
 
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
@@ -1505,6 +1507,9 @@ class Tracing():
                                   solver is not None or model not in (
                 'GuidingCenterCollisions', 'GuidingCenterCollisionsMuFixed', 'GuidingCenterCollisionsMuAdaptative')):
             raise ValueError("spatial_diffusion needs a Cartesian guiding-centre collision model with the built-in split solver")
+        if collision_solver not in ("native", "diffrax"):
+            raise ValueError("collision_solver must be 'native' or 'diffrax'")
+        self.collision_solver = collision_solver
         self.spatial_diffusion = spatial_diffusion
         # Without a user condition, VMEC guiding centers stop at the exact LCFS
         # crossing, report non-finite steps, and continue outside in
@@ -1697,7 +1702,49 @@ class Tracing():
             self.failure_times = jnp.where(self.failed, self.failure_times, jnp.inf)
             self.total_particles_unresolved = jnp.sum(self.failed)
 
+    def _native_collisions(self, initial, key):
+        """Adapt to the orbit before drawing a kick. Rejected trials consume no random increment."""
+        from solvax import ode
+        kick = _CollisionKick(_kick_mu, None, spatial=self.spatial_diffusion)
+        dtmin = self.timestep
+        controller = _CollisionalSteps(rtol=self.rtol, atol=self.atol, dtmin=dtmin)
+
+        def rhs(t, y):
+            return _gc_rates_mu(t, y, self.args)
+
+        def interval(start, stop):
+            def running(state):
+                t, _, _, attempts, _, failed = state
+                return (t < stop) & (attempts < self.max_steps) & ~failed
+
+            def trial(state):
+                t, y, proposed, attempts, accepted, _ = state
+                h = jnp.minimum(jnp.minimum(proposed, controller._limit(y, self.args)), stop - t)
+                end = jnp.where(h == stop - t, stop, t + h)
+                orbit, err, _ = ode.erk_step(rhs, t, y, h, ode.DOPRI5_4, unroll=False)
+                error = ode.error_norm(err, y, orbit, self.rtol, self.atol)
+                take = (error <= 1) | (h <= dtmin)
+                next_h = jnp.maximum(dtmin, h * ode.step_factor(ode.PIController(k_i=1., k_p=0.), error, 1., 4))
+
+                def collide():
+                    noise = jax.random.normal(jax.random.fold_in(key, accepted),
+                                              (8 if self.spatial_diffusion else 5,), dtype=y.dtype)
+                    return orbit + kick.vf_prod(end, orbit, self.args, (h, jnp.sqrt(h)*noise))
+
+                new = lax.cond(take, collide, lambda: y)
+                bad = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all() | ~(end > t)
+                return jnp.where(take, end, t), new, next_h, attempts + 1, accepted + take, bad
+
+            state = lax.while_loop(running, trial, start)
+            return state, jnp.where((state[0] == stop) & ~state[-1], state[1], jnp.nan)
+
+        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0, ~jnp.isfinite(initial).all())
+        (t, y, _, _, _, failed), saves = lax.scan(interval, start, self.times[1:])
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime)
+
     def _trajectory_function(self):
+        if self.collision_solver == "native":
+            return self._native_collisions
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
             if self._vmec_default:
                 return self._vmec_orbit(initial_condition, particle_key)
@@ -1845,6 +1892,13 @@ class Tracing():
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
     def _trace_backend(self, traced):
+        if self.collision_solver == "native":
+            if self.model != "GuidingCenterCollisionsMuAdaptative":
+                raise ValueError("collision_solver='native' requires GuidingCenterCollisionsMuAdaptative")
+            if (traced or self.condition is not _never or self.solver is not None or self._axis_regular
+                    or getattr(self.species, "has_neutrals", False) or isinstance(self.field, TimeDependentField)):
+                return "Diffrax", "native collisions need untraced Cartesian Coulomb orbits without events or a solver"
+            return "native collisions", None
         if self.model == "FullOrbit_Boris":
             return "Boris", None
         if self.model not in _POOL_MODELS:
@@ -1890,7 +1944,7 @@ class Tracing():
             print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
                   file=sys.stderr, flush=True)
-        solve = _batch_solver(self, place, pooled)
+        solve = _batch_solver(self, place, backend)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)
 

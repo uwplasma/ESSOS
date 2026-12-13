@@ -645,7 +645,8 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
         assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / a.size + f.var() / f.size)
 
 
-def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
+@pytest.mark.parametrize("backend", ["diffrax", "native"])
+def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering(backend):
     """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
     (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
     moments <P_1> and <P_2> are within four standard errors of it, 4000 markers. The speed changes only by energy
@@ -663,7 +664,7 @@ def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
                           energy=1e3 * JOULE_PER_EV)
     nu_D = float(_collision_rates(float(particles.total_speed), X0, Electron, species)[1])
     y = np.asarray(Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles,
-                           species=species, maxtime=0.5 / nu_D, times_to_trace=5, progress=False).trajectories)[:, -1]
+                           species=species, maxtime=0.5 / nu_D, times_to_trace=5, collision_solver=backend, progress=False).trajectories)[:, -1]
     vpar, mu = y[:, 3] * SPEED_OF_LIGHT, y[:, 4] * SPEED_OF_LIGHT**2 * ELECTRON_MASS
     v = np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
     xi = vpar / v
@@ -904,3 +905,32 @@ def test_spatial_displacement_preserves_kick_energy_in_a_field_gradient():
     displaced = y + _CollisionKick(_kick_mu, None, spatial=True).vf_prod(0., y, args, (h, dw))
     assert displaced[0] > original[0] and displaced[3] == original[3]
     np.testing.assert_allclose(displaced[4]*field.AbsB(displaced[:3]), original[4]*B0, rtol=1e-13, atol=0.)
+
+
+def test_native_kicks_follow_marker_keys_and_report_exhaustion():
+    species, markers = _electron_on_heavy_ions(4)
+    options = dict(collision_solver="native", spatial_diffusion=True)
+    y, trace = _adaptive_mu_trace(species, markers, 1e-7, **options)
+    assert not trace.failed.any() and np.all(np.isfinite(y))
+    assert np.linalg.norm(y[:, :2] - X0[:2]) > 0
+    _, one = _electron_on_heavy_ions(1)
+    one.random_keys = markers.random_keys[2:3]
+    alone, _ = _adaptive_mu_trace(species, one, 1e-7, **options)
+    np.testing.assert_allclose(alone[0], y[2], rtol=1e-11, atol=1e-13)
+    _, failed = _adaptive_mu_trace(species, one, 1e-7, max_steps=1, **options)
+    assert failed.failed.all() and not failed.stopped.any()
+    with pytest.raises(ValueError, match="collision_solver"):
+        _adaptive_mu_trace(species, one, 1e-7, collision_solver="typo")
+
+
+def test_native_collision_request_respects_diffrax_events():
+    species, markers = _electron_on_heavy_ions(1)
+
+    def stop(t, y, args, **kwargs):
+        return t > 1e-9
+
+    options = dict(condition=stop)
+    expected, _ = _adaptive_mu_trace(species, markers, 1e-7, **options)
+    actual, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native", **options)
+    assert trace.stopped.all() and not trace.failed.any()
+    np.testing.assert_array_equal(actual, expected)

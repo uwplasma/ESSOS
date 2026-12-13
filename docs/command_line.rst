@@ -24,7 +24,11 @@ that boundary instead.
 
 For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
 to include the local cross-field displacement from Coulomb collisions. The default updates velocity
-only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+only. For adaptive guiding centres in a static Cartesian field with Coulomb collisions and no
+stopping event, set ``collision_solver = "native"`` in ``[trace]`` to use SOLVAX for the orbit step.
+The default ``"diffrax"`` also handles VMEC, stopping events and differentiated traces. The two
+solvers use different random paths for a given seed. Compare statistics over many particles.
+Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
 because the displacement changes the number of random increments per step.
 
 ``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
@@ -297,6 +301,7 @@ tolerance               1e-08                                       relative err
 timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
+collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
 spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
 
