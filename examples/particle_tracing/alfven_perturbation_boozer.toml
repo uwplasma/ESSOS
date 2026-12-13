@@ -1,0 +1,18 @@
+# The alphas and wave of alfven_perturbation_vmec.toml in Boozer coordinates: guiding centers in the Boozer field that
+# booz_xform_jax computes from the wout, with the wave in Boozer angles. Needs pip install "essos[booz]".
+[field]
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[trace]
+model = "boozer"
+s = 0.4
+particles = 32
+time_s = 2e-4
+
+[perturbation]
+m = 3
+n = 2
+omega_rad_s = 9e5
+amplitude_V = 2e4
+radial_center = 0.4
+radial_width = 0.5

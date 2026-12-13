@@ -1,20 +1,26 @@
-"""Full-geometry MHD corrections, including nonorthogonal radial components."""
+"""Full-geometry GC corrections (nonorthogonal radial components) and the VMEC -> Boozer wave map."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
-from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from essos.boozer import BoozerField
 from essos.constants import ALPHA_PARTICLE_MASS as MASS, ALPHA_PARTICLE_CHARGE as CHARGE, ONE_EV
-from essos.dynamics import (GuidingCenterMu, Particles, Tracing, _axis_regular,
+from essos import pool
+from essos.dynamics import (GuidingCenterMu, Particles, Tracing, _axis_regular, _compiled_solver,
                              _guiding_center_velocity, _to_axis_regular)
 from essos.electric_field import Electric_field_zero
 from essos.fields import Vmec
 from essos.gc_perturbations import (AnalyticalVmecAlfvenMode, GuidingCenterPerturbation,
-                                    MappedBoozerPerturbation)
+                                    MappedBoozerPerturbation, VmecBoozerMap)
+from essos.perturbations import AnalyticalAlfvenMode
+from tests.test_perturbations import equilibrium, spectrum
 
 
 SPEED = np.sqrt(2*3.5e6*ONE_EV/MASS)
@@ -154,27 +160,27 @@ def test_vmec_ideal_wave_and_radial_covariant_field_are_retained():
     # The existing regular VMEC chart must also accept the new full-geometry
     # force near the axis, where individual native-coordinate terms are large.
     particles = Particles(initial_xyz=point[None, :], initial_vparallel_over_v=jnp.array([.7]))
-    rhs = _axis_regular(partial(GuidingCenterMu, perturbation=wave))
+    rhs = _axis_regular(GuidingCenterMu)
     near_axis = jnp.array([1e-7, .7, .3, .7*SPEED, 1e-14])
     assert np.isfinite(rhs(1.3e-6, _to_axis_regular(near_axis),
-                           (field, particles, Electric_field_zero()))).all()
+                           (field, particles, Electric_field_zero(), wave))).all()
+
+
+def assert_chain_rule(adapter, x, t, rtol, atol):
+    """Autodiff Jacobian of (alpha, Phi) through a coordinate map against central differences."""
+    _, derivative = jax.jit(lambda x, t: adapter.derivatives(None, x, t))(x, t)
+    z, columns = np.append(x, t), []
+    for i, step in enumerate([1e-6, 1e-6, 1e-6, 1e-11]):
+        plus, minus = z+np.eye(4)[i]*step, z-np.eye(4)[i]*step
+        columns.append((adapter.potentials(None, plus[:3], plus[3])
+                        -adapter.potentials(None, minus[:3], minus[3]))/(2*step))
+    np.testing.assert_allclose(derivative, np.stack(columns, axis=1), rtol=rtol, atol=atol)
 
 
 def test_boozer_adapter_includes_coordinate_map_derivatives():
-    from examples.benchmarks.alfven_gc_verification import equilibrium, spectrum
-    background, wave = equilibrium(), spectrum(np.pi/2)
     mapping = lambda x: jnp.array([x[0], x[1]+.2*jnp.sin(x[2]), x[2]+.1*x[0]*jnp.sin(x[1])])
-    adapter = MappedBoozerPerturbation(background, wave, mapping)
-    x, t = jnp.array([.35, .7, .3]), 1.3e-6
-    _, derivative = adapter.derivatives(None, x, t)
-    z, steps = np.append(x, t), [1e-6, 1e-6, 1e-6, 1e-11]
-    columns = []
-    for i, step in enumerate(steps):
-        dz = np.eye(4)[i]*step
-        plus, minus = z+dz, z-dz
-        columns.append((adapter.potentials(None, plus[:3], plus[3])
-                        -adapter.potentials(None, minus[:3], minus[3]))/(2*step))
-    np.testing.assert_allclose(derivative, np.stack(columns, axis=1), rtol=1e-6, atol=1e-7)
+    adapter = MappedBoozerPerturbation(equilibrium(), spectrum(np.pi/2), mapping)
+    assert_chain_rule(adapter, jnp.array([.35, .7, .3]), 1.3e-6, 1e-6, 1e-7)
 
 
 def test_adaptive_trace_uses_constant_mu_while_inductive_field_changes_energy():
@@ -212,11 +218,164 @@ def test_native_mode_amplitude_gradient_passes_through_the_existing_rhs():
 
 
 def test_unsupported_models_and_fixed_energy_shortcut_are_rejected():
-    with pytest.raises(ValueError, match="conserved magnetic moment"):
+    with pytest.raises(ValueError, match="needs the conserved magnetic moment"):
         _guiding_center_velocity(ShearedField(), Electric_field_zero(), CHARGE, MASS,
                                   jnp.array([.4, .7, .2]), .7*SPEED, energy=3.5e6*ONE_EV,
                                   perturbation=Wave())
-    with pytest.raises(ValueError, match="collisionless guiding centers"):
+    with pytest.raises(ValueError, match="model GuidingCenter or GuidingCenterAdaptative"):
         Tracing(model="GuidingCenterCollisions", perturbation=Wave())
-    with pytest.raises(ValueError, match="exterior wave model"):
+    with pytest.raises(ValueError, match="does not continue outside the LCFS"):
         Tracing(model="GuidingCenterAdaptative", perturbation=Wave(), exterior_field=ShearedField())
+    with pytest.raises(TypeError, match="GuidingCenterPerturbation"):
+        Tracing(model="GuidingCenterAdaptative", perturbation=object())
+
+
+@pytest.fixture(scope="module")
+def transformed():
+    Booz_xform = pytest.importorskip("booz_xform_jax").Booz_xform
+    from netCDF4 import Dataset
+    booz = Booz_xform(verbose=0, mboz=16, nboz=16)
+    booz.read_wout(str(WOUT), flux=False)
+    booz.run()
+    with Dataset(WOUT) as nc:
+        dpsi_ds = float(nc.variables["phi"][-1]) / (2*np.pi)
+    return booz, VmecBoozerMap.from_booz_xform(booz), BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds, angle_grid=None)
+
+
+def test_vmec_boozer_map_agrees_with_booz_xform_and_chain_rule(transformed):
+    booz, mapping, background = transformed
+    j = len(booz.s_b)//2
+    point = jnp.array([booz.s_b[j], .7, .3])
+    mapped = mapping(point)
+    nu = np.sin(float(mapped[1])*np.asarray(booz.xm_b)
+                -float(mapped[2])*np.asarray(booz.xn_b))@np.asarray(booz.numns_b)[:, j]
+    assert float(mapped[2]-point[2]) == pytest.approx(nu, abs=2e-6)
+    np.testing.assert_allclose(mapping.inverse(mapped), point, atol=2e-13)
+    wave = AnalyticalAlfvenMode(15, 7, 399000., 1e4, regularize_axis=False)
+    adapter = MappedBoozerPerturbation(background, wave, mapping)
+    assert adapter.axis_stop_threshold() == 1e-8
+    assert_chain_rule(adapter, point, 1e-6, 2e-6, 1e-6)
+
+
+def test_wave_inner_cutoff_is_separate_from_lcfs_loss_and_failure(transformed):
+    _, mapping, background = transformed
+    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
+    # An enlarged cutoff exercises both t=0 stopping and a root-found crossing cheaply.
+    wave = AnalyticalAlfvenMode(3, 2, 9e5, 1e3, regularize_axis=False, axis_stop_s=.36)
+    adapter = MappedBoozerPerturbation(background, wave, mapping)
+    particles = Particles(initial_xyz=jnp.array([[.35, .7, .3]]), initial_vparallel_over_v=jnp.array([.65]))
+    speed = particles.total_speed
+    angles = jnp.linspace(0., 2*jnp.pi, 9)[:-1]
+
+    def radial_speed(theta):
+        point = jnp.array([.36, theta, .3])
+        mu = particles.mass*speed**2*(1-.65**2)/(2*field.AbsB(point))
+        state = jnp.concatenate([point, jnp.array([.65*speed, mu])])
+        return GuidingCenterMu(0., state, (field, particles, Electric_field_zero(), adapter))[0]
+
+    speeds = jax.jit(jax.vmap(radial_speed))(angles)
+    inward = int(jnp.argmin(speeds))
+    assert speeds[inward] < 0
+    moving = jnp.array([.36-float(speeds[inward])*5e-9, angles[inward], .3])
+    particles = Particles(initial_xyz=jnp.vstack([particles.initial_xyz, moving]),
+                          initial_vparallel_over_v=jnp.array([.65, .65]))
+    trace = Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", perturbation=adapter,
+                    maxtime=2e-8, timestep=1e-9, times_to_trace=3, max_steps=32, progress=False,
+                    devices=jax.devices()[:1])
+    assert trace.status[0] == 6 and trace.axis_stopped[0] and trace.axis_stop_times[0] == 0.
+    assert trace.status[1] == 6 and 0 < trace.axis_stop_times[1] < 2e-8
+    assert trace.axis_stop_states[1, 0] == pytest.approx(.36, abs=1e-9)
+    assert not trace.failed.any() and not trace.boundary_hits.any()
+    np.testing.assert_allclose(trace.axis_stop_states[0, :3], particles.initial_xyz[0])
+
+
+# --- the wave in the slot pool, on the Diffrax path, on CPU devices and on two of them ------------------------------
+
+VMEC_WAVE = '''
+import jax, jax.numpy as jnp, numpy as np
+from tests.test_native_gc_perturbations import *
+
+def trace(devices, **kwargs):
+    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
+    particles = Particles(initial_xyz=jnp.array([[.3, .1, .2], [.6, 2., 1.], [.9, 4., .5], [.45, 5., .7], [.2, 3., .9]]),
+                          initial_vparallel_over_v=jnp.array([.4, -.7, .1, .6, -.3]))
+    return Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", maxtime=2e-6, times_to_trace=5,
+                   perturbation=AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=.4, radial_width=.5),
+                   progress=False, devices=devices, **kwargs)
+'''
+
+POOLS_ON_TWO_DEVICES = VMEC_WAVE + """
+assert len(jax.devices()) == 2
+one, two = trace(jax.devices()[:1]), trace(jax.devices())  # 5 orbits do not divide over 2 devices
+np.testing.assert_array_equal(two.status, one.status)
+np.testing.assert_allclose(two.trajectories, one.trajectories, rtol=1e-6, atol=1e-9)
+print("ok")
+"""
+
+
+def wave_trace(**kwargs):
+    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
+    particles = Particles(initial_xyz=jnp.array([[.3, .1, .2], [.6, 2., 1.], [.9, 4., .5]]),
+                          initial_vparallel_over_v=jnp.array([.4, -.7, .1]))
+    return Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", maxtime=2e-6, times_to_trace=5,
+                   progress=False, devices=jax.devices("cpu")[:1], **kwargs)
+
+
+def test_the_wave_in_the_pool_on_two_cpu_devices_gives_the_orbits_of_one():
+    env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
+    env.pop("XLA_FLAGS", None)
+    out = subprocess.run([sys.executable, "-c", POOLS_ON_TWO_DEVICES], env=env, capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parents[1])
+    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def test_the_wave_runs_through_the_pool_one_slot_at_a_time_on_cpu_with_the_orbits_of_the_blocks(monkeypatch):
+    wave = AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=.4, radial_width=.5)
+    seen, original = [], pool.trace
+
+    def run(serial):
+        def record(*a, **k):
+            seen.append(k.get("serial"))
+            return original(*a, **(k | {"serial": serial}))
+        monkeypatch.setattr(pool, "trace", record)
+        _compiled_solver.cache_clear()
+        return wave_trace(perturbation=wave)
+    blocks, one = run(False), run(True)
+    assert seen == [True, True]
+    np.testing.assert_array_equal(one.status, blocks.status)
+    np.testing.assert_allclose(one.trajectories, blocks.trajectories, rtol=1e-7, atol=1e-12)
+
+
+def test_a_wave_of_zero_amplitude_and_no_wave_trace_the_same_orbits_on_the_pool_and_on_diffrax():
+    from essos.dynamics import _guiding_center_velocity
+    zero = AnalyticalVmecAlfvenMode(3, 2, 9e5, 0.)
+    plain, null = wave_trace(), wave_trace(perturbation=zero)
+    assert len(plain.args) == 3 and not plain._mu_state and not hasattr(plain, "axis_stopped")
+    assert len(null.args) == 4 and null.trajectories.shape[-1] == 5 and not null.axis_stopped.any()
+    np.testing.assert_array_equal(null.status, plain.status)
+    # mu is carried instead of being recomputed from the energy: the same orbits to the tolerance of the solve
+    np.testing.assert_allclose(null.trajectories[..., :4], plain.trajectories, rtol=1e-6, atol=1e-9)
+    # The Diffrax path (a user solver forces it) agrees with the pool for the wave.
+    wave = AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=.4, radial_width=.5)
+    import diffrax
+    pooled, stepped = wave_trace(perturbation=wave), wave_trace(perturbation=wave, solver=diffrax.Dopri8())
+    np.testing.assert_allclose(stepped.trajectories, pooled.trajectories, rtol=1e-6, atol=1e-8)
+    assert np.abs(pooled.trajectories[..., :4] - plain.trajectories).max() > 1e-6
+
+
+def test_an_inner_cutoff_stops_orbits_in_the_pool_and_on_diffrax_alike(transformed):
+    import diffrax
+    _, mapping, background = transformed
+    wave = MappedBoozerPerturbation(background, AnalyticalAlfvenMode(3, 2, 9e5, 1e3, regularize_axis=False,
+                                                                     axis_stop_s=.36), mapping)
+    starts = jnp.array([[.35, .7, .3], [.5, .7, .3], [.4, 1., .3]])
+    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
+    particles = Particles(initial_xyz=starts, initial_vparallel_over_v=jnp.array([.65, -.3, -.9]))
+    results = [Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", perturbation=wave,
+                       maxtime=4e-6, timestep=1e-9, times_to_trace=5, progress=False, devices=jax.devices("cpu")[:1],
+                       **extra) for extra in ({}, {"solver": diffrax.Dopri8()})]
+    for trace in results:
+        assert trace.axis_stopped[0] and trace.axis_stop_times[0] == 0. and trace.status[0] == 6
+        assert not trace.failed.any()
+    np.testing.assert_array_equal(results[0].status, results[1].status)
+    np.testing.assert_allclose(results[0].axis_stop_times, results[1].axis_stop_times, rtol=1e-6)
