@@ -22,6 +22,11 @@ pitch. A list such as ``s = [0.3, 0.6]`` gives particle ``i`` the surface ``s[i 
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
 
+For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
+to include the local cross-field displacement from Coulomb collisions. The default updates velocity
+only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+since enabling the displacement changes the number of random increments per step.
+
 ``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
 of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
@@ -292,6 +297,7 @@ tolerance               1e-08                                       relative err
 timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
+spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
 
 ``[qfm]``

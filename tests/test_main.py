@@ -96,6 +96,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + "\n[[species]]\ncharge_e = 1\nmass_amu = 2\ndensity_m3 = [1e20, 1e19]\ntemperature_eV = 1e3\ns = [0, 1]\n"
      "\n[[species]]\ncharge_e = -1\nmass_amu = 5e-4\ndensity_m3 = 1e20\ntemperature_eV = 1e3\ns = [0, 0.5, 1]\n",
      "[[species]] s: every species needs the same grid"),
+    (TRACE + "\nspatial_diffusion = true\n", "[trace] spatial_diffusion requires guiding_center"),
     ("[field\n", "line 1"),
 ])
 def test_bad_input_names_the_table_and_key(tmp_path, capsys, text, message):

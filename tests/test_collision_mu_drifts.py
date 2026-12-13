@@ -849,3 +849,37 @@ def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     np.testing.assert_allclose(np.mean((vpar / v)**2), 1 / 3, atol=0.01)
     np.testing.assert_allclose(np.mean(0.5 * m * v**2) / (1000.0 * JOULE_PER_EV), 1.5, atol=0.03)
     np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
+
+
+@pytest.mark.parametrize("pitch", [-0.8, 0., 1.])
+def test_spatial_kick_covariance(pitch):
+    """Gyro-average the velocity diffusion tensor after the shift b cross dv / Omega."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+    species = _species(1000.)
+    args = FIELD, PARTICLE, EFIELD, species, 1.
+    v, h = 2.e6, 1.e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    a = np.sqrt(1-pitch**2)
+    unit = jnp.array([[a, 0., pitch], [-a, 0., pitch], [0., a, pitch], [0., -a, pitch]])
+    cov = h*v**2*(nu_D*jnp.eye(3) + (nu_par-nu_D)*unit.T@unit/4)
+    shift = M/(Q*B0)*jnp.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 0.]])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        y = jnp.concatenate([X0, jnp.asarray(state)])
+        term = _CollisionKick(kick, None, spatial=True)
+        increments = jax.vmap(lambda dw: term.vf_prod(0., y, args, (h, dw)))(jnp.sqrt(h)*jnp.eye(8))
+        np.testing.assert_allclose(increments[:, :3].T@increments[:, :3], shift@cov@shift.T, rtol=1e-11, atol=1e-30)
+        np.testing.assert_array_equal(increments[:5, :3], 0.)
+
+
+def test_spatial_diffusion_runs_in_the_split_model():
+    from essos.dynamics import Particles, Tracing
+    particles = Particles(X0[None], jnp.array([0.4]), charge=Q, mass=M, energy=1e4*JOULE_PER_EV)
+    options = dict(field=FIELD, particles=particles, species=_species(1000.), maxtime=2e-10,
+                   timestep=1e-10, times_to_trace=2, progress=False, spatial_diffusion=True)
+    with pytest.raises(ValueError, match="spatial_diffusion"):
+        Tracing(model="GuidingCenter", **options)
+    trace = Tracing(model="GuidingCenterCollisionsMuAdaptative", **options)
+    delta = np.asarray(trace.trajectories[0, -1, :2] - X0[:2])
+    assert np.all(np.isfinite(delta)) and np.linalg.norm(delta) > 0
