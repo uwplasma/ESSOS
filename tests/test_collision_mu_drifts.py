@@ -938,3 +938,38 @@ def test_native_collision_request_respects_diffrax_events():
     actual, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native", **options)
     assert trace.stopped.all() and not trace.failed.any()
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_kick_rejects_invalid_draws_but_allows_rest():
+    from essos import boozer
+
+    species = _species(1000.)
+
+    def kick(v, z):
+        return jnp.stack(boozer.collision_kick(species, M, Q, v, 0.4, X0, 1.e-8, z))
+
+    noise = jnp.zeros((16, 5)).at[jnp.arange(15), jnp.arange(15) % 5].set(
+        jnp.repeat(jnp.array([jnp.nan, jnp.inf, -jnp.inf]), 5))
+    speed_pitch = jax.jit(jax.vmap(kick))(jnp.zeros(16), noise)
+    assert jnp.isnan(speed_pitch[:15]).all()
+    assert jnp.isfinite(speed_pitch[-1]).all() and speed_pitch[-1, 0] == 0.
+    for diff in (jax.jacfwd, jax.jacrev):
+        assert jnp.isfinite(diff(kick)(0., noise[-1])).all()
+
+
+def test_kick_rejects_nonfinite_coefficients(monkeypatch):
+    from essos import boozer
+
+    species = _species(1000.)
+    rates = jnp.array(boozer._kick_coefficients(species, M, Q, 1.e6, X0))
+
+    def injected(*args):
+        return tuple(jnp.where(jnp.arange(4) == args[-1][0], jnp.nan, rates))
+
+    monkeypatch.setattr(boozer, "_kick_coefficients", injected)
+
+    def kick(i):
+        return jnp.stack(boozer.collision_kick(species, M, Q, 1.e6, .4, X0.at[0].set(i), 1.e-8, jnp.ones(5)))
+
+    result = jax.jit(jax.vmap(kick))(jnp.arange(5))
+    assert jnp.isnan(result[:4]).all() and jnp.isfinite(result[4]).all()
