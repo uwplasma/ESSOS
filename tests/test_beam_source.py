@@ -180,3 +180,14 @@ def test_exit_sliver_before_reentry_keeps_first_sample():
     assert path["s"][0, 1] == pytest.approx(3.75 / 4)
     np.testing.assert_allclose(path["plasma_length_m"][0, 1], [0.5, 0])
     assert budget["transmitted_W"] == pytest.approx(np.exp(-2.5000000001), abs=1e-12)
+
+
+def test_beam_import_alone_enables_double_precision():
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, JAX_PLATFORMS="cpu")
+    env.pop("JAX_ENABLE_X64", None)
+    subprocess.run([sys.executable, "-c", "import essos.neutral_beam, jax; assert jax.config.jax_enable_x64"],
+                   env=env, check=True, timeout=60)

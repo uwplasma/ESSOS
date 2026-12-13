@@ -8,6 +8,8 @@ import numpy as np
 
 from essos.constants import ELEMENTARY_CHARGE
 
+# Resolve clipped spans even when no other ESSOS field module has been imported.
+jax.config.update("jax_enable_x64", True)
 _EDGE_TOL_M = 1e-10
 
 
