@@ -187,3 +187,31 @@ def test_the_compiled_kernel_agrees_with_the_slot_pool_on_a_gpu(monkeypatch, mod
     a, b = np.asarray(kernel.trajectories), np.asarray(reference.trajectories)
     scale = np.abs(b).max(axis=(0, 1))
     np.testing.assert_allclose(a / scale, b / scale, rtol=0, atol=1e-8)
+
+
+def test_kernel_probe_runs_both_models_and_handles_lowering_failure(monkeypatch):
+    """Exercise the real probe in interpreter mode without caching a hardware verdict."""
+    trace = coil_kernel.trace
+    seen = []
+
+    def probe(*args):
+        seen.append(args[4])
+        return trace(*args)
+
+    monkeypatch.setattr(coil_kernel, "trace", probe)
+    assert coil_kernel._lowers.__wrapped__()
+    assert seen == ["gc", "lorentz"]
+
+    def unsupported(*args):
+        raise NotImplementedError("unsupported lowering")
+
+    monkeypatch.setattr(coil_kernel, "trace", unsupported)
+    assert not coil_kernel._lowers.__wrapped__()
+
+
+def test_kernel_guard_rejects_nonfinite_values_at_both_precisions():
+    for dtype in (jnp.float32, jnp.float64):
+        values = jnp.array([0., -1., jnp.finfo(dtype).max, jnp.inf, -jnp.inf, jnp.nan], dtype)
+        np.testing.assert_array_equal(coil_kernel._kernel_is_finite(values), jnp.isfinite(values))
+    with pytest.raises(TypeError, match="float32/float64"):
+        coil_kernel._kernel_is_finite(jnp.array([1], jnp.int32))
