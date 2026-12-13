@@ -7,6 +7,9 @@ Needs ``pip install -e '.[booz]'`` and takes tens of minutes at PARTICLES = 100 
 
     python examples/particle_tracing/paul_alfven_benchmark.py
 
+For a single run, see the companion decks ``alfven_perturbation_vmec.toml``
+and ``alfven_perturbation_boozer.toml``. This script also compares wave-off controls.
+
 Set PARTICLES and HISTORICAL below. The paper used 5000
 markers and its exact equilibrium is unknown, so compare only within the printed sampling
 intervals. HISTORICAL reproduces the sign and
@@ -76,7 +79,7 @@ sign = -1. if HISTORICAL else 1.
 mass = 2*(PROTON_MASS + NEUTRON_MASS) if HISTORICAL else ALPHA_PARTICLE_MASS
 energy, charge = float(FUSION_ALPHA_PARTICLE_ENERGY), ALPHA_PARTICLE_CHARGE
 speed = np.sqrt(2*energy/mass)
-print(f"Loading {WOUT.name} for {PARTICLES} alphas, {TMAX:g} s, seed {SEED}.", flush=True)
+print(f"Loading {WOUT.name} for {PARTICLES} alphas, {TMAX:g} s, seed {SEED}.")
 qs, full, vmec, mapping = load(WOUT)
 
 rng = np.random.default_rng(SEED)
@@ -99,7 +102,7 @@ for name, field in zip(BACKGROUNDS, (qs, full)):
                      / np.asarray(jax.vmap(field.modB)(jnp.asarray(s), jnp.asarray(theta), jnp.asarray(zeta)))**2)
     weights /= weights.sum()
     for case, perturbation in enumerate((None, wave)):
-        print(f"Tracing {name} with wave={bool(case)}. The first solve may compile.", flush=True)
+        print(f"Tracing {name} with wave={bool(case)}. The first solve may compile.")
         if name == BACKGROUNDS[0]:
             out = trace_boozer(field, s, theta, zeta, pitch, speed=speed, mass=mass, charge=charge,
                                tmax=TMAX, timestep=5e-8, n_save=201, method="adaptive8", tolerance=1e-9,
@@ -123,8 +126,7 @@ for name, field in zip(BACKGROUNDS, (qs, full)):
         curves[name, case] = weights@(stop[:, None] <= times)
         p, lo, hi = wilson(np.isfinite(stop), weights)
         print(f"{name:24s} {'wave' if case else 'none':5s} loss {100*p:6.2f}% [{100*lo:5.2f}, {100*hi:5.2f}] "
-              f"paper {100*PAPER[name][case]:5.1f}%  (LCFS exits {int(exits.sum())}, inner stops {int(inner.sum())})",
-              flush=True)
+              f"paper {100*PAPER[name][case]:5.1f}%  (LCFS exits {int(exits.sum())}, inner stops {int(inner.sum())})")
 if PLOT:
     import matplotlib
     matplotlib.use("Agg")
