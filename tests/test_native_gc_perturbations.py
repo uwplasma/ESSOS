@@ -362,3 +362,14 @@ def test_an_inner_cutoff_stops_orbits_in_the_pool_and_on_diffrax_alike(transform
         assert not trace.failed.any()
     np.testing.assert_array_equal(results[0].status, results[1].status)
     np.testing.assert_allclose(results[0].axis_stop_times, results[1].axis_stop_times, rtol=1e-6)
+
+
+def test_mapped_wave_rejects_invalid_maps_and_unmapped_axis_cutoffs():
+    background = equilibrium()
+    with pytest.raises(TypeError, match="BoozerPerturbation"):
+        MappedBoozerPerturbation(background, None, lambda x: x)
+    with pytest.raises(TypeError, match="coordinate_map must be callable"):
+        MappedBoozerPerturbation(background, spectrum(np.pi/2), None)
+    singular = AnalyticalAlfvenMode(3, 2, 9e5, 1e3, regularize_axis=False)
+    with pytest.raises(ValueError, match="inner boundary"):
+        MappedBoozerPerturbation(background, singular, lambda x: x)
