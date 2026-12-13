@@ -527,3 +527,20 @@ def test_documented_error_table_matches_the_quadrature():
     text = (pathlib.Path(__file__).parents[1]/"docs/explanation/collisions.md").read_text()
     for row in rel.error_table():
         assert row in text
+
+
+def test_constant_neutral_cross_section_and_invalid_tables():
+    from essos._cross_sections import _neutral_tables
+    from solvax import cubic_spline_evaluate
+
+    sigma = 1.3e-20
+    electron, ion, _, parent = _neutral_tables(1, [0], [sigma])
+    assert not parent[0]
+    for table in (electron, ion):
+        samples = cubic_spline_evaluate(table, jnp.log(jnp.array([0.02, 1., 11.])))
+        np.testing.assert_allclose(jnp.exp(samples), sigma, rtol=1e-12, atol=0.)
+    for invalid in (-1., np.inf, np.nan):
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            _neutral_tables(1, [0], [invalid])
+    with pytest.raises(ValueError, match="positive"):
+        _neutral_tables(1, [0], [([0., 1.], [sigma, sigma])])

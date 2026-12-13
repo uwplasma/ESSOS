@@ -2790,3 +2790,29 @@ def test_module_field_and_boundary_with_array_leaves_trace_on_one_and_two_device
     out = subprocess.run([sys.executable, "-c", MODULE_FIELD_TRACING], env=env, capture_output=True, text=True,
                          cwd=Path(__file__).parents[1])
     assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def test_neutral_table_energy_warning_is_checked_only_for_concrete_energies():
+    from types import SimpleNamespace
+    from essos.constants import ELEMENTARY_CHARGE
+    from essos.dynamics import (_warn_electron_table_range, _warn_unresolved_gc_collisions,
+                                _warn_unresolved_full_orbit_collisions)
+
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.]), jnp.array([1e20]),
+                            jnp.array([0.03]), cross_sections=["Ar"])
+    field = _UniformField((0., 0., 1.), magnitude=0.1)
+
+    def check(energy):
+        speed = jnp.sqrt(2*energy/ELECTRON_MASS)
+        electron = SimpleNamespace(energy=energy, mass=ELECTRON_MASS, charge=-ELEMENTARY_CHARGE,
+                                   initial_xyz=jnp.zeros((1, 3)), total_speed=speed,
+                                   initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                                   initial_vxvyvz=jnp.array([[0., 0., speed]]))
+        _warn_electron_table_range(electron, gas, "GuidingCenterCollisions")
+        _warn_unresolved_gc_collisions(electron, gas, 1e-13)
+        _warn_unresolved_full_orbit_collisions(field, electron, gas, 1e-13)
+        return speed
+
+    with pytest.warns(UserWarning, match="Mean electron energy 20 eV"):
+        speed = check(20.*ELEMENTARY_CHARGE)
+    np.testing.assert_allclose(jax.jit(check)(20.*ELEMENTARY_CHARGE), speed)

@@ -1391,3 +1391,39 @@ def test_near_axis_field_with_pyqsc():
     point = jnp.array([0.01, 0.4, 0.2])
     np.testing.assert_allclose(jnp.linalg.norm(field.B(point)), qsc.AbsB(point), rtol=0.02)
     np.testing.assert_allclose(field.gc_quantities(point)[1], qsc.B_contravariant(point))
+
+
+def test_time_dependent_vmec_preserves_field_direction_and_curvature():
+    """A spatially uniform positive rescaling changes |B| and its gradient but preserves b, curl b and kappa."""
+    from essos.fields import ExternalField, TimeDependentField
+
+    vmec = Vmec(WOUT_FILE)
+    x = jnp.array([0.5, 0.3, 0.2])
+    def wave(t):
+        return 1. + t
+
+    field = TimeDependentField(vmec, [wave], inductive=False)
+    for actual, base, factor in zip(field.gc_quantities(x, 0.5), vmec.gc_quantities(x), (1.5,)*4 + (1.,)*3):
+        np.testing.assert_allclose(actual, factor*base, rtol=1e-11, atol=1e-12)
+    np.testing.assert_array_equal(field.E_inductive(x, 0.5), jnp.zeros(3))
+    cartesian = ExternalField(lambda xyz: jnp.ones_like(xyz))
+    with pytest.raises(ValueError, match="at least one"):
+        TimeDependentField([], [])
+    with pytest.raises(ValueError, match="same coordinates"):
+        TimeDependentField([cartesian, vmec], [wave, wave])
+    with pytest.raises(ValueError, match="waveforms length"):
+        TimeDependentField(vmec, [wave, wave])
+    with pytest.raises(ValueError, match="Cartesian"):
+        TimeDependentField(vmec, [wave], gauge="poincare")
+
+
+def test_electric_field_rejects_ambiguous_inputs():
+    from essos.electric_field import ElectricField
+
+    vec = jnp.array([2., -1., 0.])
+    with pytest.raises(ValueError, match="shape"):
+        ElectricField(field=vec[:2])
+    with pytest.raises(ValueError, match="own params"):
+        ElectricField(field=vec, params=vec)
+    with pytest.raises(ValueError, match="scalar potential"):
+        ElectricField(field=vec).potential(jnp.zeros(3))
