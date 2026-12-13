@@ -416,6 +416,23 @@ def test_combined_field_refuses_fields_in_different_coordinates():
         CombinedField(CombinedField(Vmec(WOUT_FILE)), coils)
 
 
+def test_time_dependent_field_takes_a_bare_vmec_and_refuses_what_it_cannot_induce():
+    """A bare Vmec is wrapped like a bare MagneticField; VMEC coordinates carry no vector potential, so Faraday's
+    law needs inductive=False (the message says so), and a BoozerField, which has no B components, is refused."""
+    from essos.boozer import BoozerField
+    from essos.fields import TimeDependentField
+
+    vmec = Vmec(WOUT_FILE)
+    td = TimeDependentField(vmec, lambda t: jnp.array([2.0]), inductive=False)
+    x = jnp.array([0.5, 0.3, 0.2])
+    np.testing.assert_allclose(td.B_contravariant(x), 2 * vmec.B_contravariant(x), rtol=1e-14)
+    with pytest.raises(ValueError, match="inductive=False") as error:
+        TimeDependentField(vmec, lambda t: jnp.array([1.0]))
+    assert "poincare" not in str(error.value)
+    with pytest.raises(TypeError, match="BoozerField"):
+        TimeDependentField(object.__new__(BoozerField), lambda t: jnp.array([1.0]))
+
+
 
 WOUT_QA = str(Path(__file__).resolve().parents[1] / "examples" / "input_files"
               / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")
@@ -1321,6 +1338,20 @@ def test_fourier_fit_of_a_sampled_circle_recovers_its_radius():
         np.testing.assert_allclose(resampled, _sampled_circle(), atol=1e-14 * RADIUS)
 
 
+def test_time_dependent_field_validates_vector_potential_on_direct_and_nested_calls():
+    from essos.fields import ExternalField, TimeDependentField
+
+    ext = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([0.0, 0.0, 1.0]), xyz.shape))
+    td_no_ind = TimeDependentField([ext], lambda t: jnp.array([1.0 + 2.0 * t]), inductive=False)
+    assert td_no_ind.gauge is None
+    with pytest.raises(ValueError, match="gauge"):
+        td_no_ind.A(jnp.array([0.5, 0.0, 0.0]), 0.0)
+    with pytest.raises(ValueError, match="gauge"):
+        TimeDependentField([td_no_ind], lambda t: jnp.array([1.0 + t]))
+    td_poincare = TimeDependentField([ext], lambda t: jnp.array([1.0 + 2.0 * t]), gauge="poincare")
+    np.testing.assert_allclose(td_poincare.A(jnp.array([0.5, 0.0, 0.0]), 0.0), [0.0, 0.25, 0.0], atol=1e-14)
+
+
 def test_near_axis_field_uses_equilibrium_components():
     from types import SimpleNamespace
     from essos.dynamics import Tracing
@@ -1360,3 +1391,39 @@ def test_near_axis_field_with_pyqsc():
     point = jnp.array([0.01, 0.4, 0.2])
     np.testing.assert_allclose(jnp.linalg.norm(field.B(point)), qsc.AbsB(point), rtol=0.02)
     np.testing.assert_allclose(field.gc_quantities(point)[1], qsc.B_contravariant(point))
+
+
+def test_time_dependent_vmec_preserves_field_direction_and_curvature():
+    """A spatially uniform positive rescaling changes |B| and its gradient but preserves b, curl b and kappa."""
+    from essos.fields import ExternalField, TimeDependentField
+
+    vmec = Vmec(WOUT_FILE)
+    x = jnp.array([0.5, 0.3, 0.2])
+    def wave(t):
+        return 1. + t
+
+    field = TimeDependentField(vmec, [wave], inductive=False)
+    for actual, base, factor in zip(field.gc_quantities(x, 0.5), vmec.gc_quantities(x), (1.5,)*4 + (1.,)*3):
+        np.testing.assert_allclose(actual, factor*base, rtol=1e-11, atol=1e-12)
+    np.testing.assert_array_equal(field.E_inductive(x, 0.5), jnp.zeros(3))
+    cartesian = ExternalField(lambda xyz: jnp.ones_like(xyz))
+    with pytest.raises(ValueError, match="at least one"):
+        TimeDependentField([], [])
+    with pytest.raises(ValueError, match="same coordinates"):
+        TimeDependentField([cartesian, vmec], [wave, wave])
+    with pytest.raises(ValueError, match="waveforms length"):
+        TimeDependentField(vmec, [wave, wave])
+    with pytest.raises(ValueError, match="Cartesian"):
+        TimeDependentField(vmec, [wave], gauge="poincare")
+
+
+def test_electric_field_rejects_ambiguous_inputs():
+    from essos.electric_field import ElectricField
+
+    vec = jnp.array([2., -1., 0.])
+    with pytest.raises(ValueError, match="shape"):
+        ElectricField(field=vec[:2])
+    with pytest.raises(ValueError, match="own params"):
+        ElectricField(field=vec, params=vec)
+    with pytest.raises(ValueError, match="scalar potential"):
+        ElectricField(field=vec).potential(jnp.zeros(3))

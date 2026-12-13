@@ -439,8 +439,15 @@ def _kick_coefficients(species, mass, charge, v, point):
         gamma_n = gamma_ab(mass, charge, b, v, point, species) * n
         dlog_ds = jnp.where(moving, dlog_coulomb_dv(mass, charge, b, v, point, species) / (2 * v_safe), 0.0)
         D = gamma_n * c / vtb
-        return D, 2 * v * (D * dlog_ds + gamma_n * dc / vtb**3), gamma_n * mass * c / (mb * vtb**3 / 2), \
-            gamma_n * (e - c) / vtb
+        coulomb = (D, 2 * v * (D * dlog_ds + gamma_n * dc / vtb**3), gamma_n * mass * c / (mb * vtb**3 / 2),
+                   gamma_n * (e - c) / vtb)
+        if not getattr(species, "has_neutrals", False):
+            return coulomb
+        # A neutral gas: its own rates at v, D = v^2 nu_par/2 and dD/dv = v nu_par + v^2 dnu_par/dv / 2.
+        rate = lambda f: f(mass, charge, b, v_safe, point, species)
+        n_s, n_D, n_par, dn_par = rate(nu_s_ab), rate(nu_D_ab), rate(nu_par_ab), rate(d_nu_par_ab)
+        gas = 0.5 * v * v * n_par, v * n_par + 0.5 * v * v * dn_par, n_s, v * v * n_D
+        return tuple(jnp.where(species.charge[b] == 0, g, c_) for g, c_ in zip(gas, coulomb))
 
     return tuple(jnp.sum(x) for x in jax.vmap(one)(species.species_indeces))
 
