@@ -586,8 +586,7 @@ def _births(vmec, s, n, rng, jacobian=None):
 
 def _wave(table, boozer):
     """The prescribed wave of a ``[perturbation]`` table, in Boozer angles or in the VMEC angles of the wout."""
-    from essos.gc_perturbations import AnalyticalVmecAlfvenMode
-    from essos.perturbations import AnalyticalAlfvenMode
+    from essos.perturbations import AnalyticalAlfvenMode, AnalyticalVmecAlfvenMode
     table = settings("perturbation", table)
     return (AnalyticalAlfvenMode if boozer else AnalyticalVmecAlfvenMode)(
         table["m"], table["n"], table["omega_rad_s"], table["amplitude_V"], phase=table["phase_rad"],

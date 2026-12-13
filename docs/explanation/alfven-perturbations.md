@@ -42,7 +42,7 @@ $$
 
 which gives $\mathbf B_0\cdot\delta\mathbf E=0$; $n$ includes the field-period factor. By default $f=s^{m/2}$, smooth on
 the axis, or a Gaussian in $s$ with `radial_center` and `radial_width`. `AlfvenSpectrum` adds modes.
-`essos.gc_perturbations.AnalyticalVmecAlfvenMode` is the same harmonic in VMEC angles, and
+`essos.perturbations.AnalyticalVmecAlfvenMode` is the same harmonic in VMEC angles, and
 `MappedBoozerPerturbation` with `VmecBoozerMap` (built from `booz_xform_jax`, stellarator symmetry) evaluates a Boozer
 wave in a VMEC trace with the chain rule of the map. A computed mode only implements `potentials(field, point, t)`.
 
@@ -55,7 +55,7 @@ first sign change of the cutoff criterion; a Diffrax trace root-finds it as an e
 ## Tracing with a wave
 
 ```python
-from essos.gc_perturbations import AnalyticalVmecAlfvenMode
+from essos.perturbations import AnalyticalVmecAlfvenMode
 
 wave = AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=0.4, radial_width=0.5)
 tracing = Tracing(field=vmec, particles=particles, model="GuidingCenterAdaptative", perturbation=wave)

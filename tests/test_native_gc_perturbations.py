@@ -17,9 +17,8 @@ from essos.dynamics import (GuidingCenterMu, Particles, Tracing, _axis_regular, 
                              _guiding_center_velocity, _to_axis_regular)
 from essos.electric_field import Electric_field_zero
 from essos.fields import Vmec
-from essos.gc_perturbations import (AnalyticalVmecAlfvenMode, GuidingCenterPerturbation,
-                                    MappedBoozerPerturbation, VmecBoozerMap)
-from essos.perturbations import AnalyticalAlfvenMode
+from essos.perturbations import (AnalyticalVmecAlfvenMode, GuidingCenterPerturbation,
+                                    MappedBoozerPerturbation, VmecBoozerMap, AnalyticalAlfvenMode)
 from tests.test_perturbations import equilibrium, spectrum
 
 
@@ -289,44 +288,28 @@ def test_wave_inner_cutoff_is_separate_from_lcfs_loss_and_failure(transformed):
     np.testing.assert_allclose(trace.axis_stop_states[0, :3], particles.initial_xyz[0])
 
 
-# --- the wave in the slot pool, on the Diffrax path, on CPU devices and on two of them ------------------------------
-
-VMEC_WAVE = '''
-import jax, jax.numpy as jnp, numpy as np
-from tests.test_native_gc_perturbations import *
-
-def trace(devices, **kwargs):
-    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
-    particles = Particles(initial_xyz=jnp.array([[.3, .1, .2], [.6, 2., 1.], [.9, 4., .5], [.45, 5., .7], [.2, 3., .9]]),
-                          initial_vparallel_over_v=jnp.array([.4, -.7, .1, .6, -.3]))
-    return Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", maxtime=2e-6, times_to_trace=5,
-                   perturbation=AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=.4, radial_width=.5),
-                   progress=False, devices=devices, **kwargs)
-'''
-
-POOLS_ON_TWO_DEVICES = VMEC_WAVE + """
-assert len(jax.devices()) == 2
-one, two = trace(jax.devices()[:1]), trace(jax.devices())  # 5 orbits do not divide over 2 devices
-np.testing.assert_array_equal(two.status, one.status)
-np.testing.assert_allclose(two.trajectories, one.trajectories, rtol=1e-6, atol=1e-9)
-print("ok")
-"""
-
-
-def wave_trace(**kwargs):
+def wave_trace(devices=None, **kwargs):
     field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
     particles = Particles(initial_xyz=jnp.array([[.3, .1, .2], [.6, 2., 1.], [.9, 4., .5]]),
                           initial_vparallel_over_v=jnp.array([.4, -.7, .1]))
     return Tracing(field=field, particles=particles, model="GuidingCenterAdaptative", maxtime=2e-6, times_to_trace=5,
-                   progress=False, devices=jax.devices("cpu")[:1], **kwargs)
+                   progress=False, devices=devices or jax.devices("cpu")[:1], **kwargs)
+
+
+def compare_wave_devices():
+    assert len(jax.devices()) == 2
+    wave = AnalyticalVmecAlfvenMode(3, 2, 9e5, 2e4, radial_center=.4, radial_width=.5)
+    one, two = wave_trace(perturbation=wave), wave_trace(jax.devices(), perturbation=wave)
+    np.testing.assert_array_equal(two.status, one.status)
+    np.testing.assert_allclose(two.trajectories, one.trajectories, rtol=1e-6, atol=1e-9)
 
 
 def test_the_wave_in_the_pool_on_two_cpu_devices_gives_the_orbits_of_one():
     env = os.environ | {"ESSOS_CPU_DEVICES": "2", "JAX_PLATFORMS": "cpu"}
     env.pop("XLA_FLAGS", None)
-    out = subprocess.run([sys.executable, "-c", POOLS_ON_TWO_DEVICES], env=env, capture_output=True, text=True,
+    out = subprocess.run([sys.executable, "-c", "from tests.test_native_gc_perturbations import compare_wave_devices; compare_wave_devices()"], env=env, capture_output=True, text=True,
                          cwd=Path(__file__).resolve().parents[1])
-    assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+    assert out.returncode == 0, out.stderr[-2000:]
 
 
 def test_the_wave_runs_through_the_pool_one_slot_at_a_time_on_cpu_with_the_orbits_of_the_blocks(monkeypatch):

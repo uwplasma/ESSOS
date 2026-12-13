@@ -28,8 +28,7 @@ from essos.constants import (ALPHA_PARTICLE_CHARGE, ALPHA_PARTICLE_MASS, FUSION_
                              NEUTRON_MASS, PROTON_MASS)
 from essos.dynamics import Particles, Tracing
 from essos.fields import VMEC_WOUT_ARRAYS, Vmec
-from essos.gc_perturbations import MappedBoozerPerturbation, VmecBoozerMap
-from essos.perturbations import AnalyticalAlfvenMode
+from essos.perturbations import AnalyticalAlfvenMode, MappedBoozerPerturbation, VmecBoozerMap
 
 M, N, OMEGA, EDGE_ALPHA = 15, 7, 399000., 1e-3
 BACKGROUNDS = ("Boozer / Perfect QS", "VMEC / full equilibrium")

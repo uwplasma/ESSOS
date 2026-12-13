@@ -1432,7 +1432,7 @@ class Tracing():
                  particle_batch_size=None, adjoint=None, perturbation=None):
 
         if perturbation is not None:
-            from essos.gc_perturbations import GuidingCenterPerturbation
+            from essos.perturbations import GuidingCenterPerturbation
             if not isinstance(perturbation, GuidingCenterPerturbation):
                 raise TypeError("perturbation must be a GuidingCenterPerturbation, with potentials in the native coordinates of the field")
             if model not in ('GuidingCenter', 'GuidingCenterAdaptative'):
