@@ -27,7 +27,12 @@ def _user_cache_dir():
     base = (os.path.join(os.path.expanduser("~"), "Library", "Caches") if sys.platform == "darwin"
             else os.environ.get("LOCALAPPDATA", "") if os.name == "nt"
             else xdg if os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".cache"))
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    if not os.path.isabs(base):
+        return None
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     path = os.path.join(base, "essos", "xla", f"cpus-{cpus}") if base else ""
     try:
         os.makedirs(path, exist_ok=True)

@@ -145,3 +145,18 @@ def test_each_cpu_allocation_has_its_own_default_cache(tmp_path, monkeypatch):
     assert paths == [str(tmp_path / "essos" / "xla" / "cpus-2"), str(tmp_path / "essos" / "xla" / "cpus-4")]
     monkeypatch.setenv("ESSOS_XLA_CACHE", str(tmp_path / "named"))
     assert dynamics._default_xla_cache() == str(tmp_path / "named")
+
+
+def test_cache_handles_unavailable_affinity(tmp_path, monkeypatch):
+    import essos.dynamics as dynamics
+
+    def inaccessible(pid):
+        raise OSError("affinity unavailable")
+
+    monkeypatch.setattr(dynamics.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(os, "sched_getaffinity", inaccessible, raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 3, raising=False)
+    assert dynamics._user_cache_dir() == str(tmp_path / "essos" / "xla" / "cpus-3")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: None)
+    assert dynamics._user_cache_dir() == str(tmp_path / "essos" / "xla" / "cpus-1")
