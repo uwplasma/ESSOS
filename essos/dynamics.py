@@ -175,7 +175,7 @@ def dt_reactivity(T_keV):
 
 
 def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature_keV=lambda s: 11.5 * (1 - s),
-                  candidates=256, chunk=64):
+                  candidates=256, chunk=64, *, weighted=False):
     """``(n, 4)`` births ``(s, theta, phi, v_par/v)`` in the flux coordinates of ``field``, with isotropic pitch.
 
     With ``s=None`` they fill the volume with the D-T alpha source ``n_D n_T <sigma v>(T_i) sqrt(g)``,
@@ -184,6 +184,12 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
     :class:`~essos.fields.Vmec` (angles ``theta, phi``) or a :class:`~essos.boozer.BoozerField` (Boozer angles,
     ``sqrt(g) ~ (G + iota I) / B^2``). Births are drawn by rejection: particle ``i`` uses only
     ``fold_in(key, i)``, so a birth does not depend on ``n`` or on batching.
+
+    For profile gradients use ``weighted=True``. This returns uniform proposals
+    and normalized source weights. Differentiate ``weights @ observable(births)``
+    at fixed key. This self-normalized estimate has finite-sample bias. The
+    weights depend on the whole batch and are NaN for an empty source.
+    ``candidates`` applies only to rejection sampling.
     """
     if hasattr(field, "sqrtg"):
         jacobian = lambda x: jnp.abs(field.sqrtg(x))
@@ -196,6 +202,20 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
         if s is not None:
             return jacobian(x)
         return density(x[0]) ** 2 * dt_reactivity(temperature_keV(x[0])) * jacobian(x)
+
+    if weighted:
+        if n < 1:
+            raise ValueError("weighted sampling needs at least one marker")
+
+        def proposal(i):
+            u = random.uniform(random.fold_in(key, i), (4,))
+            x = jnp.array([u[0] if s is None else s, 2 * jnp.pi * u[1], 2 * jnp.pi * u[2]])
+            return jnp.append(x, 2 * u[3] - 1), weight(x)
+
+        births, weights = lax.map(proposal, jnp.arange(n), batch_size=chunk)
+        total = jnp.sum(weights)
+        valid = jnp.isfinite(total) & (total > 0) & jnp.all((births[:, 0] >= 0) & (births[:, 0] < 1))
+        return births, weights / jnp.where(valid, total, jnp.nan)
 
     # Envelope from a grid over one period, with margin; a candidate above it raises below.
     g = jnp.linspace(0, 1, 33)
