@@ -227,3 +227,39 @@ def test_traced_invalid_beam_and_transparent_limit():
     # For L=2 and I=10, dP_birth/dk_other tends to -I*k_birth*L**2/2.
     cross = jax.grad(birth, argnums=1)(1e-20, 1e-20)
     assert cross == pytest.approx(-2e-19, rel=1e-12, abs=0)
+
+
+def test_vmec_exact_boundary_crossing_has_normal_derivative():
+    import jax
+
+    from essos.fields import Vmec
+
+    class Circle:
+        # R = 3 + cos(theta), Z = sin(theta). Both roots are exact in binary.
+        xm = jnp.array([0., 1.])
+        xn = jnp.zeros(2)
+        rmnc = jnp.array([[3., 1.]])
+        zmns = jnp.array([[0., 1.]])
+        rmns = zmnc = None
+        _boundary_rz = Vmec._boundary_rz
+        boundary_distance = Vmec.boundary_distance
+
+        def flux_coordinates(self, xyz):
+            return jnp.array([(xyz[0] - 3.)**2, 0., 0.]), 0.
+
+    field = Circle()
+
+    def distance(x):
+        return field.boundary_distance(jnp.array([x, 0., 0.]))
+
+    assert jax.grad(distance)(4.) == pytest.approx(-1.)
+
+    def transmitted(radius):
+        return neutral_beam_source(
+            field, [radius, 0., 0.], [1., 0., 0.], 2., 4, 2e4, 10.,
+            [0., 1.], [.4, .4], padded=True,
+        )[2]["transmitted_W"]
+
+    value, derivative = jax.jit(jax.value_and_grad(transmitted))(3.25)
+    assert value == pytest.approx(10 * np.exp(-.4 * .75))
+    assert derivative == pytest.approx(4 * np.exp(-.4 * .75), rel=1e-10)

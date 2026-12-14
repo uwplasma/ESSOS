@@ -152,7 +152,8 @@ def neutral_beam_source(
     detected plasma span uses coefficients at its midpoint and assigns
     the integrated exponential event weight to that position. Unresolved
     interior samples raise. Crossings between adjacent probes with the
-    same sign can be missed.
+    same sign can be missed. At tangency the power need not be differentiable.
+    A zero derivative on the vacuum branch does not describe a newly formed chord.
 
     The birth rows have columns x, y, z [m], unit direction dx, dy, dz,
     and rate [ions/s]. The path arrays are indexed by ray then cell, except

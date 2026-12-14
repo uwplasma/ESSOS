@@ -861,7 +861,13 @@ class Vmec():
             Rc, _, _, dZc = self._boundary_rz(grid, 0.0)[:4]
             orientation = jnp.sign(jnp.sum(Rc * dZc))
         outward = orientation * ((R - Rb) * dZ - (Z - Zb) * dR)
-        return -jnp.sign(outward) * jnp.hypot(R - Rb, Z - Zb)
+        # At a simple crossing sign times distance loses the normal derivative.
+        # Use the signed projection near the closest point and keep the inactive
+        # norm away from (0, 0) even in reverse mode.
+        tangent = jnp.hypot(dR, dZ)
+        near = jnp.maximum(jnp.abs(R - Rb), jnp.abs(Z - Zb)) <= jnp.sqrt(jnp.finfo(R.dtype).eps) * tangent
+        distance = jnp.hypot(jnp.where(near, 1., R - Rb), Z - Zb)
+        return jnp.where(near, -outward / tangent, -jnp.sign(outward) * distance)
 
     @partial(jit, static_argnames=['self'])
     def flux_coordinates(self, xyz):
