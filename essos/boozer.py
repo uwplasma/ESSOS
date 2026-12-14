@@ -20,7 +20,6 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import os
-from functools import partial
 
 import equinox as eqx
 import jax
@@ -497,9 +496,10 @@ def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
     return v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
 
 
+@jax.tree_util.register_dataclass
 @dataclasses.dataclass(frozen=True)
 class BoozerTrace:
-    """Result of :func:`trace_boozer` (NumPy arrays).
+    """Result of :func:`trace_boozer` (JAX arrays in differentiable mode).
 
     ``states`` is ``(particles, n_save, 5)``: ``s, theta, zeta, v_par`` and the
     speed ``v``. Every saved state lies inside the plasma: after a loss it is
@@ -537,8 +537,10 @@ class BoozerTrace:
     def energy_loss_fraction(self):
         """Share of the birth energy carried out by the lost particles, at their last interior state;
         with collisions the rest of the lost particles' energy and that of the others stays in the plasma."""
-        return float(np.sum(np.where(self.lost, (self.states[:, -1, 4] / self.states[:, 0, 4]) ** 2, 0.0))
-                     / self.loss_times.size)
+        xp = np if isinstance(self.states, np.ndarray) else jnp
+        ratio = self.states[:, -1, 4] / self.states[:, 0, 4]
+        fraction = xp.mean(xp.where(self.lost, ratio**2, 0.0))
+        return float(fraction) if xp is np else jnp.where(jnp.any(self.failed), jnp.nan, fraction)
 
     def loss_fractions(self):
         """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined."""
@@ -569,18 +571,17 @@ def _embedded_step(rhs, y, dt, scale, method, k1=None):
 
 
 @jax.jit
-def _start(field, y0, mu0):
-    def one(y, mu):
+def _start(field, y0, mu0, valid=None):
+    def one(y, mu, alive):
         s, r, theta, *_ = _chart(y)
         e0 = 0.5 * y[3] ** 2 + mu * field.modB_derivatives(r, theta, y[2])[0]
         first = jnp.array([s, theta, y[2], y[3], jnp.sqrt(2 * e0)])
         nan = jnp.full(5, jnp.nan)
-        return (y, mu, 0.0, jnp.asarray(True), -1.0, -1.0, -1.0, 0.0, e0, -1.0, 0, nan, jnp.nan), first
+        return (y, mu, 0.0, alive, -1.0, -1.0, jnp.where(alive, -1.0, 0.0), 0.0, e0, -1.0, 0, nan, jnp.nan), first
 
-    return jax.vmap(one)(y0, mu0)
+    return jax.vmap(one)(y0, mu0, jnp.ones_like(mu0, dtype=bool) if valid is None else valid)
 
-@partial(jax.jit, static_argnames=("count", "species", "method"))
-def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
+def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
              carry, keys, first_interval, count, method="rk4", tolerance=1e-8):
     def one(carry, key):
         def finish(carry, y1, h):
@@ -624,7 +625,7 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             terminal = jnp.where(lost, exterior, terminal)
             terminal_err = jnp.where(lost, step_err, terminal_err)
             therm = alive & ~lost & finite & thermal
-            t_loss = jnp.where(lost, t + h * (1 - s0) / (s1 - s0), t_loss)  # s = 1, linear in s
+            t_loss = jnp.where(lost, t + h * (1 - s0) / jnp.where(lost, s1 - s0, 1.0), t_loss)  # s = 1, linear in s
             t_therm = jnp.where(therm, t + h, t_therm)
             keep = alive & ~therm & finite
             y = jnp.where(keep & ~lost, y1, y)
@@ -706,9 +707,15 @@ def _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
     return jax.vmap(one)(carry, keys)
 
 
+# Reuse one executable across host step counts. Reverse mode needs static scan lengths.
+_advance = jax.jit(_advance_impl, static_argnames=("count", "species", "method"))
+_advance_static = jax.jit(_advance_impl, static_argnames=("count", "species", "method", "n_sub"))
+
+
 def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, timestep=None,
                  n_save=100, species=None, seed=0, thermal_cutoff=1.5, devices=None,
-                 progress=True, compact=True, method="dopri8", tolerance=1e-8, marker_ids=None):
+                 progress=True, compact=True, method="dopri8", tolerance=1e-8, marker_ids=None,
+                 differentiable=False):
     """Trace guiding centres from Boozer ``(s, theta, zeta)`` with pitch ``v_par/v``.
 
     The default ``timestep`` is ``R0 / (2 nfp speed)``, with ``R0 = |G| / |B|`` on the
@@ -742,20 +749,33 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     than a tick takes no kick. Adaptive steps are also held to ``nu h <= MAX_COLLISIONAL_STEP`` (0.02), with ``nu`` the largest collision
     rate at the step start, and never below one tick.
     ``marker_ids`` (default ``0 .. n-1``) are distinct integers in ``[0, 2**32)``.
+
+    With ``differentiable=True``, trace a fixed batch with fixed steps and JAX arrays.
+    Birth coordinates and pitch can be traced. Keep speed, time grid, seed and IDs
+    static, and supply a timestep for field derivatives. Progress and compaction
+    are disabled. Derivatives condition on unchanged event decisions and noise.
+    Invalid births fail at time zero. Any failure makes the energy fraction NaN.
+    Hard loss counts are host diagnostics only.
     """
+    if differentiable:
+        if method.startswith("adaptive") or devices is not None:
+            raise ValueError("differentiable traces require fixed steps and implicit placement")
+        progress = False
     if method not in ("rk4", "dopri5", "dopri8", "adaptive", "adaptive8"):
         raise ValueError("method must be 'rk4', 'dopri5', 'dopri8', 'adaptive' or 'adaptive8'")
     if not (np.isfinite(tolerance) and tolerance > 0):
         raise ValueError("tolerance must be positive and finite")
-    inputs = tuple(np.atleast_1d(np.asarray(a, float)) for a in (s, theta, zeta, pitch))
+    xp = jnp if differentiable else np
+    inputs = tuple(xp.atleast_1d(xp.asarray(a, float)) for a in (s, theta, zeta, pitch))
     n = inputs[0].size
-    if n < 1 or any(a.ndim != 1 or a.size != n or not np.isfinite(a).all() for a in inputs):
+    if n < 1 or any(a.ndim != 1 or a.size != n or (not differentiable and not np.isfinite(a).all()) for a in inputs):
         raise ValueError("Boozer births must be nonempty, one-dimensional, equally sized and finite")
-    if np.any((inputs[0] < 0) | (inputs[0] >= 1)) or np.any(np.abs(inputs[3]) > 1):
+    if not differentiable and (np.any((inputs[0] < 0) | (inputs[0] >= 1)) or np.any(np.abs(inputs[3]) > 1)):
         raise ValueError("Boozer births require 0 <= s < 1 and |pitch| <= 1")
     if timestep is None and np.ndim(speed) == 0 and speed > 0:
-        G = float(field.profiles(0.0)[0][1])
-        timestep = 0.5 * abs(G / float(field.modB(0.0, 0.0, 0.0))) / (field.nfp * float(speed))
+        with jax.ensure_compile_time_eval():
+            G = float(field.profiles(0.0)[0][1])
+            timestep = 0.5 * abs(G / float(field.modB(0.0, 0.0, 0.0))) / (field.nfp * float(speed))
     if not (np.isfinite(tmax) and tmax > 0 and np.isfinite(timestep) and timestep > 0
             and np.ndim(n_save) == 0 and np.isfinite(n_save)
             and n_save >= 2 and n_save == int(n_save)):
@@ -776,8 +796,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     speed = jnp.full(n, float(speed))
     r = jnp.sqrt(s)
     B0 = jax.vmap(field.modB)(s, theta, zeta)
-    B0_host = np.asarray(B0)
-    if not np.all(np.isfinite(B0_host) & (B0_host > 0)):
+    if not differentiable and not np.all(np.isfinite(B0) & (np.asarray(B0) > 0)):
         raise ValueError("Boozer birth |B| must be positive and finite")
     y0 = jnp.stack([r * jnp.cos(theta), r * jnp.sin(theta), zeta, pitch * speed], axis=1)
     mu0 = speed**2 * (1 - pitch**2) / (2 * B0)
@@ -786,6 +805,16 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
             or np.any(marker_ids >= 2**32) or np.unique(marker_ids).size != n):
         raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
     keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
+
+    if differentiable:
+        valid = (jnp.isfinite(y0).all(axis=1) & (s >= 0) & (s < 1) & (jnp.abs(pitch) <= 1)
+                 & jnp.isfinite(B0) & (B0 > 0))
+        carry, first = _start(field, y0, mu0, valid)
+        carry, part = _advance_static(field, dt, n_sub, mass, charge, species, thermal_cutoff,
+                                      carry, keys, 0, n_int, method, tolerance)
+        states = jnp.concatenate((first[:, None, :], part), axis=1)
+        return BoozerTrace(jnp.linspace(0.0, tmax, n_int + 1), states, carry[4], carry[5],
+                           carry[7], carry[6], carry[11], carry[12])
 
     devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
