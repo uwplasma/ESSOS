@@ -13,126 +13,129 @@ jax.config.update("jax_enable_x64", True)
 _EDGE_TOL_M = 1e-10
 
 
-def beam_births(field, xyz_m, direction, rate_s):
+def beam_births(field, xyz_m, direction, rate_s, *, padded=False):
     """Return flux points, pitch, source rates [ions/s] and original row indices for Tracing.
+
+    With padded=True, keep original indices and shape for JAX transforms.
+    Excluded rows carry zero rate and a copy of a valid point and pitch.
+    Weight observables by rates. A batch without a valid birth is invalid.
 
     Pass a Vmec field at the injector's physical scale, Cartesian positions [m] and
     directions (both N by 3), and N nonnegative rates. Only direction is taken from
     a velocity vector. Trace different energies separately. Points on or outside
     the last closed surface are excluded without rescaling the remaining rates.
     """
-    xyz, d, rate = (np.asarray(x, dtype=float) for x in (xyz_m, direction, rate_s))
-    if xyz.ndim != 2 or xyz.shape[1] != 3 or d.shape != xyz.shape or rate.shape != (len(xyz),):
+    xyz, d, rate = (jnp.asarray(x, dtype=float) for x in (xyz_m, direction, rate_s))
+    if xyz.ndim != 2 or not len(xyz) or xyz.shape[1] != 3 or d.shape != xyz.shape or rate.shape != (len(xyz),):
         raise ValueError("expected xyz_m and direction of shape (N, 3) and rate_s of shape (N,)")
-    if not all(np.isfinite(x).all() for x in (xyz, d, rate)) or np.any(rate < 0):
-        raise ValueError("beam inputs must be finite with nonnegative rates")
-    norm = np.linalg.norm(d, axis=1)
-    if np.any(norm == 0) or not np.isfinite(norm).all():
-        raise ValueError("each beam direction needs a finite nonzero norm")
-    if not np.isfinite(rate.sum()) or rate.sum() <= 0:
-        raise ValueError("beam needs a finite positive total rate")
+    valid = _check(jnp.isfinite(xyz).all() & jnp.isfinite(d).all() & (rate >= 0).all(),
+                   "beam inputs must be finite with nonnegative rates")
+    norm = jnp.linalg.norm(d, axis=1)
+    valid &= _check(jnp.isfinite(norm).all() & (norm > 0).all(), "each beam direction needs a finite nonzero norm")
+    valid &= _check(jnp.isfinite(rate.sum()) & (rate.sum() > 0), "beam needs a finite positive total rate")
 
-    # The inverse clips s outside the plasma. Distinguish outside points from
-    # failed inversions so lost source power cannot be hidden in the latter.
-    def locate(x):
-        q, error = field.flux_coordinates(x)
-        return q, error, field.boundary_distance(x)
+    distance = jax.lax.map(field.boundary_distance, xyz, batch_size=8)
+    valid &= _check(jnp.isfinite(distance).all(), "nonfinite distance to the plasma boundary")
+    active = (distance > _EDGE_TOL_M) & (rate > 0)
+    valid &= _check(active.any(), "no positive-rate beam births inside the plasma")
+    # Keep inactive slots away from the singular magnetic axis and clipped inverses.
+    idx = jnp.arange(len(rate)) if padded else np.flatnonzero(active)
+    sample = jnp.where(active[idx], idx, jnp.argmax(active))
+    q, residual = jax.lax.map(field.flux_coordinates, xyz[sample], batch_size=8)
+    resolved = jnp.isfinite(q).all() & ((residual < 1e-6) & (q[:, 0] > 0) & (q[:, 0] < 1)).all()
+    valid &= _check(resolved, "cannot resolve an interior beam birth in flux coordinates away from the axis")
+    B = jax.lax.map(field.B, q, batch_size=32)
+    strength = jnp.linalg.norm(B, axis=1)
+    valid &= _check((jnp.isfinite(strength) & (strength > 0)).all(), "beam pitch needs a nonzero finite magnetic field")
+    pitch = jnp.sum((B / strength[:, None]) * (d[sample] / norm[sample, None]), axis=1)
+    rates = jnp.where(active[idx], rate[idx], 0.)
+    if padded:
+        return tuple(jnp.where(valid, a, jnp.nan) for a in (q, jnp.clip(pitch, -1, 1), rates)) + (idx,)
+    return q, np.clip(np.asarray(pitch), -1, 1), np.asarray(rates), idx
 
-    points, residual, distance = jax.lax.map(locate, jnp.asarray(xyz), batch_size=8)
-    if not np.isfinite(distance).all():
-        raise ValueError("nonfinite distance to the plasma boundary")
-    index = np.flatnonzero((distance > _EDGE_TOL_M) & (rate > 0))
-    if not index.size:
-        raise ValueError("no positive-rate beam births inside the plasma")
-    q = points[index]
-    if not np.all((residual[index] < 1e-6) & (q[:, 0] > 0) & (q[:, 0] < 1)) or not np.isfinite(q).all():
-        raise ValueError("cannot resolve an interior beam birth in flux coordinates away from the axis")
-    B = np.asarray(jax.lax.map(field.B, q, batch_size=32))
-    strength = np.linalg.norm(B, axis=1)
-    if not np.all(np.isfinite(strength) & (strength > 0)):
-        raise ValueError("beam pitch needs a nonzero finite magnetic field")
-    pitch = np.sum((B / strength[:, None]) * (d[index] / norm[index, None]), axis=1)
-    return q, np.clip(pitch, -1, 1), rate[index], index
+
+def _check(ok, message):
+    """Raise eagerly. Under JIT the caller propagates invalid inputs as NaNs."""
+    if not isinstance(ok, jax.core.Tracer) and not ok:
+        raise ValueError(message)
+    return ok
 
 
 def _plasma_spans(field, origins, direct, probes):
-    """Clip each pair of half-cells at detected LCFS crossings."""
+    """Clip half-cells and join contiguous pieces without dynamic indexing."""
     xyz = origins[:, None, :] + probes[None, :, None] * direct
-    if not np.isfinite(xyz).all():
-        raise ValueError("ray cell centers and edges must be finite")
-    flat = jnp.asarray(xyz.reshape(-1, 3))
-    boundary = np.asarray(jax.lax.map(field.boundary_distance, flat, batch_size=8)).reshape(xyz.shape[:2])
-    if not np.isfinite(boundary).all():
-        raise ValueError("nonfinite distance from a ray center or edge to the plasma boundary")
+    valid = _check(jnp.isfinite(xyz).all(), "ray cell centers and edges must be finite")
+    boundary = jax.lax.map(field.boundary_distance, xyz.reshape(-1, 3), batch_size=8).reshape(xyz.shape[:2])
+    valid &= _check(jnp.isfinite(boundary).all(), "nonfinite distance from a ray center or edge to the plasma boundary")
     inside = boundary > 0
     shape = (len(origins), len(probes) - 1)
-    start = np.broadcast_to(probes[:-1], shape).copy()
-    stop = np.broadcast_to(probes[1:], shape).copy()
-    ray, half = np.nonzero(inside[:, :-1] != inside[:, 1:])
-    if ray.size:
-        entering = inside[ray, half + 1]
+    left, right = inside[:, :-1], inside[:, 1:]
 
-        def crossing(args):
-            origin, lo, hi, entry = args
+    def crossing(i):
+        ray, half = divmod(i, shape[1])
+        lo, hi = probes[half], probes[half + 1]
+        entry = right[ray, half]
 
+        def signed(t):
+            return field.boundary_distance(origins[ray] + t * direct)
+
+        def root():
             def bisect(_, bracket):
-                lo, hi, valid = bracket
-                mid = lo + (hi - lo) * 0.5
-                signed = field.boundary_distance(origin + mid * direct)
-                move_lo = (signed > 0) != entry
-                return jnp.where(move_lo, mid, lo), jnp.where(move_lo, hi, mid), valid & jnp.isfinite(signed)
+                a, b, ok = bracket
+                mid = a + (b - a) * 0.5
+                value = signed(mid)
+                move = (value > 0) != entry
+                return jnp.where(move, mid, a), jnp.where(move, b, mid), ok & jnp.isfinite(value)
 
-            lo, hi, valid = jax.lax.fori_loop(0, 52, bisect, (lo, hi, True))
-            return jnp.where(valid, lo + (hi - lo) * 0.5, jnp.nan)
+            a, b, ok = jax.lax.fori_loop(0, 52, bisect, (lo, hi, True))
+            # A simple crossing satisfies d t / d p = -distance_p / distance_t.
+            # Differentiating the bisection decisions would lose this motion.
+            t = jax.lax.stop_gradient(a + (b - a) * 0.5)
+            value, slope = jax.jvp(signed, (t,), (jnp.ones_like(t),))
+            correction = (value - jax.lax.stop_gradient(value)) / jax.lax.stop_gradient(slope)
+            return jnp.where(ok, t - correction, jnp.nan)
 
-        roots = np.asarray(jax.lax.map(crossing, tuple(map(jnp.asarray, (
-            origins[ray], probes[half], probes[half + 1], entering,
-        ))), batch_size=8))
-        if not np.isfinite(roots).all():
-            raise ValueError("nonfinite distance while clipping a ray cell at the plasma boundary")
-        start[ray[entering], half[entering]] = roots[entering]
-        stop[ray[~entering], half[~entering]] = roots[~entering]
+        return jax.lax.cond(left[ray, half] != entry, root, lambda: lo)
 
-    active = (inside[:, :-1] | inside[:, 1:]).reshape(len(origins), -1, 2)
-    start = start.reshape(active.shape)
-    stop = stop.reshape(active.shape)
+    roots = jax.lax.map(crossing, jnp.arange(shape[0] * shape[1])).reshape(shape)
+    valid &= _check(jnp.isfinite(roots).all(), "nonfinite distance while clipping a ray cell at the plasma boundary")
+    active = (left | right).reshape(len(origins), -1, 2)
+    start = jnp.where(~left & right, roots, probes[:-1]).reshape(active.shape)
+    stop = jnp.where(left & ~right, roots, probes[1:]).reshape(active.shape)
     joined = inside[:, 1::2]
-    stop[..., 0] = np.where(joined, stop[..., 1], stop[..., 0])
-    active[..., 1] &= ~joined
-    # If a clipped sliver cannot hold a birth beyond the boundary tolerance,
-    # integrate it with the contiguous span across the shared cell edge.
-    # Test normal depth, since even a long span can graze the surface.
-    shallow = np.zeros_like(active)
+    stop = stop.at[..., 0].set(jnp.where(joined, stop[..., 1], stop[..., 0]))
+    active = active.at[..., 1].set(active[..., 1] & ~joined)
+    # Join an unresolved sliver to its neighbour only across a shared plasma edge.
     clipped = active & ((start != probes[:-1:2][None, :, None]) | (stop != probes[2::2][None, :, None]))
-    if clipped.any():
-        centers = (start[clipped] + stop[clipped]) * 0.5
-        xyz = origins[np.nonzero(clipped)[0]] + centers[:, None] * direct
-        depth = jax.lax.map(field.boundary_distance, jnp.asarray(xyz), batch_size=8)
-        shallow[clipped] = np.asarray(depth) <= _EDGE_TOL_M
+    centers = origins[:, None, None, :] + ((start + stop) * 0.5)[..., None] * direct
+    depth = jax.lax.map(field.boundary_distance, centers.reshape(-1, 3), batch_size=8)
+    shallow = clipped & (depth.reshape(active.shape) <= _EDGE_TOL_M)
     for slot in (0, 1):
-        left = (slice(None), slice(None, -1), slot)
-        right = (slice(None), slice(1, None), 0)
-        shared = active[left] & active[right] & (stop[left] == start[right])
-        entry = shared & shallow[left] & ~shallow[right]
-        exit_ = shared & shallow[right] & ~shallow[left]
-        start[right] = np.where(entry, start[left], start[right])
-        stop[left] = np.where(exit_, stop[right], stop[left])
-        active[left] &= ~entry
-        active[right] &= ~exit_
-    # A merged exit can leave only the re-entry span in this cell.
-    move_first = ~active[..., 0] & active[..., 1]
-    start[..., 0] = np.where(move_first, start[..., 1], start[..., 0])
-    stop[..., 0] = np.where(move_first, stop[..., 1], stop[..., 0])
-    active[..., 0] |= move_first
-    active[..., 1] &= ~move_first
-    return start, np.where(active, stop - start, 0.0)
+        a = (slice(None), slice(None, -1), slot)
+        b = (slice(None), slice(1, None), 0)
+        shared = active[a] & active[b] & (stop[a] == start[b])
+        entry = shared & shallow[a] & ~shallow[b]
+        exit_ = shared & shallow[b] & ~shallow[a]
+        start = start.at[b].set(jnp.where(entry, start[a], start[b]))
+        stop = stop.at[a].set(jnp.where(exit_, stop[b], stop[a]))
+        active = active.at[a].set(active[a] & ~entry)
+        active = active.at[b].set(active[b] & ~exit_)
+    move = ~active[..., 0] & active[..., 1]
+    start = start.at[..., 0].set(jnp.where(move, start[..., 1], start[..., 0]))
+    stop = stop.at[..., 0].set(jnp.where(move, stop[..., 1], stop[..., 0]))
+    active = jnp.stack((active[..., 0] | move, active[..., 1] & ~move), axis=-1)
+    return start, jnp.where(valid, jnp.where(active, stop - start, 0.0), jnp.nan)
 
 
 def neutral_beam_source(
     field, origins_m, direction, length_m, steps, energy_eV, power_W, s,
-    ion_birth_m_inv, other_removal_m_inv=None, ray_weights=None,
+    ion_birth_m_inv, other_removal_m_inv=None, ray_weights=None, *, padded=False,
 ):
     """Return Cartesian birth rows, ray profiles and a monoenergetic power budget.
+
+    Use padded=True for JAX transforms. There are two slots per cell, with
+    zero rates for unused slots. Invalid traced data give NaNs. Derivatives
+    assume fixed crossing topology, transverse roots and smooth profiles.
 
     Rays start at one or more Cartesian origins [m] with one common direction.
     The input power [W] is split in proportion to ray_weights, or equally if
@@ -171,99 +174,100 @@ def neutral_beam_source(
     if count < 1 or isinstance(steps, (bool, np.bool_)):
         raise ValueError("steps must be a positive integer")
 
-    energy_J = energy_eV * ELEMENTARY_CHARGE
-    if not np.isfinite(energy_J) or energy_J <= 0:
-        raise ValueError("energy_eV must give a finite positive energy")
-    if not np.isfinite(power_W) or power_W < 0 or not np.isfinite(power_W / energy_J):
-        raise ValueError("power_W must give a finite nonnegative particle rate")
-    if not np.isfinite(length_m) or length_m <= 0 or length_m / count == 0:
-        raise ValueError("length_m must give a finite positive cell length")
+    energy_J = jnp.asarray(energy_eV, float) * ELEMENTARY_CHARGE
+    valid = _check(jnp.isfinite(energy_J) & (energy_J > 0), "energy_eV must give a finite positive energy")
+    valid &= _check(jnp.isfinite(power_W / energy_J) & (power_W >= 0), "power_W must give a finite nonnegative particle rate")
+    valid &= _check(jnp.isfinite(length_m) & (length_m / count > 0), "length_m must give a finite positive cell length")
 
-    origins = np.atleast_2d(np.asarray(origins_m, dtype=float))
-    direct = np.asarray(direction, dtype=float)
-    if origins.ndim != 2 or not len(origins) or origins.shape[1] != 3 or not np.isfinite(origins).all():
-        raise ValueError("origins_m must contain one or more finite Cartesian points")
-    if direct.shape != (3,) or not np.isfinite(direct).all() or not np.any(direct):
-        raise ValueError("direction must be a finite nonzero Cartesian vector")
-    direct = direct / np.max(np.abs(direct))
-    direct /= np.linalg.norm(direct)
-    weights = np.ones(len(origins)) if ray_weights is None else np.asarray(ray_weights, dtype=float)
-    if (
-        weights.shape != (len(origins),)
-        or not np.isfinite(weights).all()
-        or np.any(weights < 0)
-        or not np.any(weights > 0)
-    ):
-        raise ValueError("ray_weights must give one finite nonnegative weight per ray with a positive total")
+    origins = jnp.atleast_2d(jnp.asarray(origins_m, float))
+    direct = jnp.asarray(direction, float)
+    if origins.ndim != 2 or not len(origins) or origins.shape[1] != 3:
+        raise ValueError("origins_m must contain one or more Cartesian points")
+    valid &= _check(jnp.isfinite(origins).all(), "origins_m must be finite")
+    if direct.shape != (3,):
+        raise ValueError("direction must be a Cartesian vector")
+    valid &= _check(jnp.isfinite(direct).all() & jnp.any(direct != 0), "direction must be finite and nonzero")
+    direct = direct / jnp.max(jnp.abs(direct))
+    direct = direct / jnp.linalg.norm(direct)
+    weights = jnp.ones(len(origins)) if ray_weights is None else jnp.asarray(ray_weights, float)
+    if weights.shape != (len(origins),):
+        raise ValueError("ray_weights must give one weight per ray")
+    valid &= _check(jnp.isfinite(weights).all() & (weights >= 0).all() & (weights > 0).any(),
+                    "ray_weights must be finite, nonnegative and have a positive total")
     weights = weights / weights.max()
     ray_power = (weights / weights.sum()) * power_W
 
-    grid = np.asarray(s, dtype=float)
-    if grid.ndim != 1 or grid.size < 2 or grid[0] != 0 or grid[-1] != 1 or not np.all(np.diff(grid) > 0):
+    grid = jnp.asarray(s, float)
+    if grid.ndim != 1 or grid.size < 2:
         raise ValueError("s must strictly increase from 0 to 1")
-    ion = np.asarray(ion_birth_m_inv, dtype=float)
-    other = np.zeros_like(grid) if other_removal_m_inv is None else np.asarray(other_removal_m_inv, dtype=float)
-    if any(array.shape != grid.shape or not np.isfinite(array).all() or np.any(array < 0) for array in (ion, other)):
-        raise ValueError("each removal coefficient needs one finite nonnegative value per s")
-    with np.errstate(over="ignore"):
-        if not np.isfinite(ion + other).all():
-            raise ValueError("total removal coefficients must be finite")
+    valid &= _check((grid[0] == 0) & (grid[-1] == 1) & (jnp.diff(grid) > 0).all(), "s must strictly increase from 0 to 1")
+    ion = jnp.asarray(ion_birth_m_inv, float)
+    other = jnp.zeros_like(grid) if other_removal_m_inv is None else jnp.asarray(other_removal_m_inv, float)
+    for array in (ion, other):
+        if array.shape != grid.shape:
+            raise ValueError("each removal coefficient needs one value per s")
+        valid &= _check(jnp.isfinite(array).all() & (array >= 0).all(), "invalid removal coefficient")
+    valid &= _check(jnp.isfinite(ion + other).all(), "total removal coefficients must be finite")
 
-    probes = np.linspace(0.0, length_m, 2 * count + 1)
+    probes = jnp.linspace(0.0, length_m, 2 * count + 1)
     distance = probes[1::2]
     start, span_length = _plasma_spans(field, origins, direct, probes)
+    valid &= jnp.isfinite(span_length).all()
     xyz = origins[:, None, :] + distance[None, :, None] * direct
     sample_distance = start + span_length * 0.5
     samples = origins[:, None, None, :] + sample_distance[..., None] * direct
-    flat = jnp.asarray(samples.reshape(-1, 3))
-    inside = np.flatnonzero(span_length.ravel() > 0)
-    flux = np.full(len(flat), np.nan)
-    if inside.size:
-        def locate(point):
-            q, residual = field.flux_coordinates(point)
-            return q, residual, field.boundary_distance(point)
 
-        points, residual, boundary = jax.lax.map(locate, flat[inside], batch_size=8)
-        radial = np.asarray(points[:, 0])
-        valid = np.isfinite(points).all(axis=1) & (residual < 1e-6) & (radial > 0) & (radial < 1) & (boundary > _EDGE_TOL_M)
-        if not valid.all():
-            raise ValueError(f"cannot resolve {np.count_nonzero(~valid)} interior ray span center(s) in flux coordinates")
-        flux[inside] = radial
+    def locate(point):
+        q, residual = field.flux_coordinates(point)
+        ok = jnp.isfinite(q).all() & (residual < 1e-6) & (q[0] > 0) & (q[0] < 1)
+        return q[0], ok & (field.boundary_distance(point) > _EDGE_TOL_M)
+
+    def sample(args):
+        point, active = args
+        return jax.lax.cond(active, locate, lambda _: (0., True), point)
+
+    inside = span_length > 0
+    flux, ok = jax.lax.map(sample, (samples.reshape(-1, 3), inside.ravel()))
+    valid &= _check(ok.all(), f"cannot resolve {jnp.sum(~ok)} interior ray span center(s) in flux coordinates")
     flux = flux.reshape(span_length.shape)
-    ion = np.where(np.isfinite(flux), np.interp(flux, grid, ion), 0.0)
-    other = np.where(np.isfinite(flux), np.interp(flux, grid, other), 0.0)
-
+    ion = jnp.where(inside, jnp.interp(flux, grid, ion), 0.0)
+    other = jnp.where(inside, jnp.interp(flux, grid, other), 0.0)
     total = ion + other
-    with np.errstate(over="ignore"):
-        depth = (total * span_length).reshape(len(origins), -1)
-        end_depth = np.cumsum(depth, axis=1)
-        start_depth = np.pad(end_depth[:, :-1], ((0, 0), (1, 0))).reshape(span_length.shape)
-        length_to_center = np.clip(distance[None, :, None] - start, 0.0, span_length)
-        mid_depth = start_depth[..., 0] + (total * length_to_center).sum(axis=-1)
-
-    incoming = ray_power[:, None, None] * np.exp(-start_depth)
-    removed = incoming * -np.expm1(-depth.reshape(span_length.shape))
-    ion_share = np.divide(ion, total, out=np.zeros_like(ion), where=total > 0)
-    other_share = np.divide(other, total, out=np.zeros_like(other), where=total > 0)
-    birth_power = removed * ion_share
-    other_power = removed * other_share
+    depth = (total * span_length).reshape(len(origins), -1)
+    end_depth = jnp.cumsum(depth, axis=1)
+    start_depth = jnp.pad(end_depth[:, :-1], ((0, 0), (1, 0))).reshape(span_length.shape)
+    length_to_center = jnp.clip(distance[None, :, None] - start, 0.0, span_length)
+    mid_depth = start_depth[..., 0] + (total * length_to_center).sum(axis=-1)
+    incoming = ray_power[:, None, None] * jnp.exp(-start_depth)
+    # Preserve the derivative of (1-exp(-tau))/tau near zero. Dividing
+    # the removed power by opacity there loses cross-channel derivatives.
+    tau = depth.reshape(span_length.shape)
+    thin = tau < 1e-4
+    z = jnp.where(thin, tau, 0.)
+    series = span_length * (1 - z / 2 + z**2 / 6 - z**3 / 24)
+    per_unit = jnp.where(thin, series, -jnp.expm1(-tau) / jnp.where(thin, 1., total))
+    birth_power = incoming * (per_unit * ion)
+    other_power = incoming * (per_unit * other)
     birth_rate = birth_power / energy_J
-    born = birth_rate > 0
-    rows = np.column_stack((samples[born], np.broadcast_to(direct, samples.shape)[born], birth_rate[born]))
+    rows = jnp.concatenate((samples, jnp.broadcast_to(direct, samples.shape), birth_rate[..., None]), axis=-1)
+    rows = rows.reshape(-1, 7)
     path = {
         "xyz_m": xyz,
         "distance_m": distance,
-        "s": flux[..., 0],
-        "sample_distance_m": np.where(span_length > 0, sample_distance, np.nan),
+        "s": jnp.where(inside, flux, jnp.nan)[..., 0],
+        "sample_distance_m": jnp.where(inside, sample_distance, jnp.nan),
         "plasma_length_m": span_length,
-        "neutral_W": ray_power[:, None] * np.exp(-mid_depth),
+        "neutral_W": ray_power[:, None] * jnp.exp(-mid_depth),
         "ion_birth_W": birth_power.sum(axis=-1),
         "other_removed_W": other_power.sum(axis=-1),
     }
     budget = {
-        "injected_W": float(power_W),
-        "transmitted_W": float(ray_power @ np.exp(-end_depth[:, -1])),
-        "ion_birth_W": float(birth_power.sum()),
-        "other_removed_W": float(other_power.sum()),
+        "injected_W": jnp.asarray(power_W, float),
+        "transmitted_W": ray_power @ jnp.exp(-end_depth[:, -1]),
+        "ion_birth_W": birth_power.sum(),
+        "other_removed_W": other_power.sum(),
     }
-    return rows, path, budget
+    if padded:
+        return jax.tree.map(lambda a: jnp.where(valid, a, jnp.nan), (rows, path, budget))
+    rows = np.asarray(rows)
+    return rows[rows[:, 6] > 0], jax.tree.map(np.asarray, path), jax.tree.map(float, budget)

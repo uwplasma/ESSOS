@@ -191,3 +191,39 @@ def test_beam_import_alone_enables_double_precision():
     env.pop("JAX_ENABLE_X64", None)
     subprocess.run([sys.executable, "-c", "import essos.neutral_beam, jax; assert jax.config.jax_enable_x64"],
                    env=env, check=True, timeout=60)
+
+
+def test_differentiable_beam_source_and_pitch():
+    import jax
+
+    def outputs(x):
+        # Oblique incidence moves both LCFS crossings as direction changes.
+        rows, _, budget = neutral_beam_source(
+            Slab(), [[0, -0.4, 0], [0, 2, 0]], [1., x[0], 0.], 4.3, 7,
+            x[1], x[2], [0., 1.], [0.2, x[3]], [0.1, 0.2], [x[4], 1.], padded=True,
+        )
+        q, pitch, rate, _ = beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6], padded=True)
+        return jnp.array([budget["transmitted_W"], budget["other_removed_W"],
+                          (q[:, 0] * pitch * rate).sum() * ELEMENTARY_CHARGE])
+
+    x = jnp.array([0.2, 2e4, 80., 0.5, 3.])
+    f = jax.jit(outputs)
+    ad = jax.jit(jax.jacrev(outputs))(x)
+    for h in (1e-4, 1e-5):
+        fd = jnp.stack([(f(x + v) - f(x - v)) / (2 * h * z) for v, z in zip(jnp.diag(x * h), x)], axis=1)
+        np.testing.assert_allclose(ad, fd, rtol=1e-6, atol=1e-11)
+
+
+def test_traced_invalid_beam_and_transparent_limit():
+    import jax
+
+    def birth(k, other=0.):
+        return neutral_beam_source(
+            Slab(), [0, 0, 0], [1, 0, 0], 4.3, 5, 2e4, 10., [0, 1], [k, k], [other, other], padded=True,
+        )[2]["ion_birth_W"]
+
+    assert np.isnan(jax.jit(birth)(-0.1))
+    assert jax.grad(birth)(0.) == pytest.approx(20.)
+    # For L=2 and I=10, dP_birth/dk_other tends to -I*k_birth*L**2/2.
+    cross = jax.grad(birth, argnums=1)(1e-20, 1e-20)
+    assert cross == pytest.approx(-2e-19, rel=1e-12, abs=0)
