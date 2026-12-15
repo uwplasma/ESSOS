@@ -1,6 +1,6 @@
 """ESSOS command line: ``essos case.toml`` (or ``python -m essos case.toml``).
 
-A case file has a [field] table and one or more of [optimize], [qfm] and [trace]; [[species]] tables add a collisional
+A case file has a [field] table and one or more of [optimize], [qfm], [injector] and [trace]; [[species]] tables add a collisional
 background and [output] names the files. Every key has a default unless it is marked required: quantities ESSOS
 defines (alpha mass, charge and energy, tolerances, step limits) are read from the library, coil sizes and penalty
 thresholds are derived from the equilibrium. Relative input paths are read from the folder of the case file,
@@ -91,6 +91,9 @@ KINDS = {
              and all(_number(x) and 0 <= x <= 1 for x in v) and all(a < b for a, b in zip(v, v[1:]))),
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
+    "vector": ("a Cartesian triple", lambda v: isinstance(v, list) and len(v) == 3 and all(map(_number, v))),
+    "weights": ("a list of nonnegative numbers",
+                lambda v: isinstance(v, list) and v and all(_number(x) and x >= 0 for x in v)),
     "beam": ("an NPZ path or rows of [x, y, z, dx, dy, dz, rate_s]",
              lambda v: bool(v.strip()) if isinstance(v, str) else isinstance(v, list) and bool(v)
              and all(isinstance(row, list) and len(row) == 7 and all(map(_number, row)) for row in v)),
@@ -148,6 +151,18 @@ SCHEMA = {
         "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
                                "L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search "
                                "can end past it"),
+    },
+    "injector": {
+        "origins_m": Key("points", REQUIRED, "m", "Cartesian starting points of parallel neutral rays"),
+        "direction": Key("vector", REQUIRED, "", "common Cartesian direction, normalized on input"),
+        "length_m": Key("positive", REQUIRED, "m", "distance along each ray"),
+        "steps": Key("count", 128, "", "equal cells per ray"),
+        "energy_eV": Key("positive", REQUIRED, "eV", "energy per neutral"),
+        "power_W": Key("weight", REQUIRED, "W", "total incident beam power"),
+        "ray_weights": Key("weights", None, "", "relative ray powers, equal if omitted"),
+        "s": Key("grid", REQUIRED, "", "normalized toroidal flux grid from 0 to 1"),
+        "ion_birth_m_inv": Key("weights", REQUIRED, "1/m", "fast-ion-producing stopping coefficient on s"),
+        "other_removal_m_inv": Key("weights", None, "1/m", "neutral sink without fast-ion birth, on s"),
     },
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
@@ -277,8 +292,8 @@ def check(parameters, folder="."):
     field, trace = parameters.get("field", {}), parameters.get("trace")
     if not field:
         raise ValueError("needs a [field] table with wout and/or coils")
-    if "optimize" not in parameters and "qfm" not in parameters and trace is None:
-        raise ValueError("needs an [optimize], a [qfm] or a [trace] table")
+    if not parameters.keys() & {"optimize", "qfm", "injector", "trace"}:
+        raise ValueError("needs an [optimize], [qfm], [injector] or [trace] table")
     for key, path in field.items():
         if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
             raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
@@ -296,6 +311,13 @@ def check(parameters, folder="."):
                              "[optimize]: it finds a flux surface of the coil field")
         if not parameters["qfm"].get("s", 1.0) <= 1:
             raise ValueError("[qfm] s: expected a number in (0, 1]")
+    if "injector" in parameters:
+        if "wout" not in field or "coils" in field or "optimize" in parameters or field.get("scale_to_aries_cs", True):
+            raise ValueError("[injector] needs a wout with scale_to_aries_cs = false and no coils or optimization")
+        if trace is not None:
+            if "beam" in trace or "energy_eV" in trace:
+                raise ValueError("[injector] supplies both beam and energy_eV for [trace]")
+            trace = dict(trace, beam=None, energy_eV=parameters["injector"]["energy_eV"])
     if species and trace is None:
         raise ValueError("[[species]] needs a [trace] table")
     if trace is None:
@@ -864,15 +886,43 @@ def _unused(trace):
 def echo(parameters, device, output):
     """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
-    for table in ("field", "optimize", "qfm", "trace"):
+    for table in ("field", "optimize", "qfm", "injector", "trace"):
         if table in parameters:
             values = settings(table, parameters[table])
+            if table == "trace" and "injector" in parameters:
+                values.update(beam="from injector", energy_eV=parameters["injector"]["energy_eV"])
             if table == "trace":
                 values = {k: v for k, v in values.items() if k not in _unused(values)}
             print(f"  [{table}] " + ", ".join(f"{k} = {_show(v)}" for k, v in values.items()))
     for table in parameters.get("species", []):
         print("  [[species]] " + ", ".join(f"{k} = {_show(v)}" for k, v in table.items()))
     print("  [output] " + ", ".join(f"{k} = {_show(v)}" for k, v in output.items()))
+
+
+def _inject(vmec, o, out):
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from essos.neutral_beam import neutral_beam_source
+    from essos.tasks import Heartbeat
+
+    print(f"Sampling {len(o['origins_m'])} neutral rays at {o['steps']} cells per ray.")
+    with Heartbeat("injector"):
+        rows, path, budget = neutral_beam_source(vmec, **o)
+    out.summary["injector"] = {**budget, "births": len(rows), "energy_eV": o["energy_eV"]}
+    print(f"Transmitted {budget['transmitted_W']:.6g} W, fast ions born with {budget['ion_birth_W']:.6g} W, "
+          f"other removal {budget['other_removed_W']:.6g} W.")
+    filename = out.path("beam.npz")
+    np.savez_compressed(filename, xyz_m=rows[:, :3], direction=rows[:, 3:6], rate_s=rows[:, 6],
+                        energy_eV=o["energy_eV"], ray_xyz_m=path.pop("xyz_m"), **path)
+    if out.settings["figures"]:
+        fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+        x = path["distance_m"]
+        axes[0].plot(x, path["neutral_W"].sum(axis=0) / 1000)
+        axes[0].set(xlabel="Distance along beam (m)", ylabel="Neutral power (kW)")
+        axes[1].plot(x, path["ion_birth_W"].sum(axis=0) / (1000 * o["length_m"] / len(x)))
+        axes[1].set(xlabel="Distance along beam (m)", ylabel="Fast-ion birth power (kW/m)")
+        out.figure("beam", fig)
+    return filename
 
 
 def run(parameters, folder=".", name="essos"):
@@ -919,10 +969,16 @@ def run(parameters, folder=".", name="essos"):
                 t = time.perf_counter()
                 qfm(settings("qfm", parameters["qfm"]), vmec, coils, out)
                 out.summary["wall_time_s"]["qfm"] = time.perf_counter() - t
+            if "injector" in parameters:
+                t = time.perf_counter()
+                births = _inject(vmec, settings("injector", parameters["injector"]), out)
+                out.summary["wall_time_s"]["injector"] = time.perf_counter() - t
             if "trace" in parameters:
                 t = time.perf_counter()
                 options = settings("trace", parameters["trace"])
-                if isinstance(options.get("beam"), str):
+                if "injector" in parameters:
+                    options.update(beam=births, energy_eV=parameters["injector"]["energy_eV"])
+                elif isinstance(options.get("beam"), str):
                     options["beam"] = str(Path(folder) / options["beam"])
                 failure = trace(options, parameters.get("species", []), vmec, coils, files.get("electric_field"), out)
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
