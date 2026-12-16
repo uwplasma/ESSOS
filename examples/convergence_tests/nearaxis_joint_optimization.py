@@ -19,6 +19,7 @@ from essos.fields import BiotSavart
 from essos.objective_functions import (
     loss_B_difference_coils_near_axis,
     loss_gradB_difference_coils_near_axis,
+    near_axis_field_quantities,
 )
 
 with Path(__file__).with_suffix(".toml").open("rb") as case_file:
@@ -62,18 +63,21 @@ def errors(field, axis):
 
 def objective(x):
     field, axis = unpack(x)
-    b, db = errors(field, axis)
-    length = jnp.max(field.coils.length)
-    curvature = jnp.max(jnp.mean(field.coils.curvature, axis=1))
+    points, target, gradient = near_axis_field_quantities(axis)
+    b = jnp.sum((jax.vmap(field.B)(points.T) - target) ** 2)
+    db = jnp.sum((jax.vmap(field.dB_by_dX)(points.T) - gradient) ** 2)
+    length = field.coils.length
+    curvature = jnp.mean(field.coils.curvature, axis=1)
     loss = db + 1e3 * (
-        jax.nn.relu(length - length_limit) + jax.nn.relu(curvature - curvature_limit)
+        jnp.sum(jax.nn.relu(length - length_limit) ** 2)
+        + jnp.sum(jax.nn.relu(curvature - curvature_limit) ** 2)
     )
     if x.size == nc:
         return loss + b
-    return loss + 3 * b + jnp.sum(jnp.abs(axis.elongation)) + 30 / jnp.abs(axis.iota)
+    return loss + 3 * b + jnp.sum(axis.elongation) + 30 / jnp.hypot(axis.iota, 1e-6)
 
 
-def fit(x, stage):
+def fit(x):
     start = perf_counter()
     result = minimize(
         jax.jit(jax.value_and_grad(objective)),
@@ -83,19 +87,25 @@ def fit(x, stage):
         tol=tolerance,
         options={"maxfun": max_calls},
     )
-    out["stage1_time" if stage == "stage1" else "stage2_time"] = perf_counter() - start
-    out[stage] = {
+    elapsed = perf_counter() - start
+    metrics = {
         "converged": bool(result.success),
         "evaluations": int(result.nfev),
         "message": str(result.message),
     }
     print(result.message, result.nfev, result.fun)
-    return jnp.asarray(result.x)
+    return jnp.asarray(result.x), metrics, elapsed
 
 
-out = {}
-fixed = fit(coils.dofs, "stage1")
-joint = fit(jnp.concatenate((fixed, initial.dofs)), "joint")
+fixed, first, first_time = fit(coils.dofs)
+joint, second, second_time = fit(jnp.concatenate((fixed, initial.dofs)))
+out = {
+    "stage1": first,
+    "joint": second,
+    "stage1_time": first_time,
+    "stage2_time": second_time,
+}
+# Report the absolute field errors in the original units.
 for x, stage, label in [(fixed, "stage1", "initial"), (joint, "joint", "optimized")]:
     field, axis = unpack(x)
     b, db = errors(field, axis)
