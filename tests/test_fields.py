@@ -1400,6 +1400,27 @@ def test_near_axis_field_preserves_custom_provider_with_helical_coefficients():
     np.testing.assert_allclose(jax.grad(field.AbsB)(x), [0.2, 0., 0.])
 
 
+def test_near_axis_field_helical_basis_without_optional_solver(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from essos.fields import NearAxisField
+
+    class Helix:
+        nfp, iota, iotaN = 4, .5, -3.5
+        B0, G0, I2, etabar, spsi = 2., -3., .25, -.5, -1
+
+    monkeypatch.setitem(sys.modules, "pyqsc_jax.near_axis", SimpleNamespace(near_axis=Helix))
+    field = NearAxisField(Helix())
+    # theta - 4 varphi = pi/2, so B = B0 and dB/dvarphi = -4r.
+    x = jnp.array([.1, jnp.pi / 2 + 1., .25])
+    np.testing.assert_allclose(field.AbsB(x), 2.)
+    np.testing.assert_allclose(jax.grad(field.AbsB)(x)[2], -.4)
+    np.testing.assert_allclose(field.B_covariant(x), [0., .0025, -3.])
+    factor = (-3. + .5 * .0025) / 4.
+    np.testing.assert_allclose(field.B_contravariant(x), np.array([0., .5, 1.]) / factor)
+    np.testing.assert_allclose(field.sqrtg(x), -.2 * factor)
+
+
 def test_near_axis_field_with_pyqsc():
     near_axis = pytest.importorskip("pyqsc_jax.near_axis").near_axis
     from essos.fields import NearAxisField
