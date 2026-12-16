@@ -85,3 +85,51 @@ def test_outputs(tmp_path, monkeypatch):
         assert archive["equilibrium"] == "circular.nc"
         assert archive["B_T"].shape == (2, 5, 9)
         np.testing.assert_array_equal(archive["contour_in_sampled_range"], [[True, False], [False, True]])
+
+
+@pytest.mark.parametrize("species,harmonic,mhz", [("electron", 2, 84000.), ("proton", 1, 23.)])
+def test_detuning_gradients(species, harmonic, mhz):
+    import jax
+    from essos.cyclotron import cold_detuning
+
+    class Scaled(CircularEquilibrium):
+        def __init__(self, scale):
+            self.scale = scale
+
+        def AbsB(self, point):
+            return self.scale * super().AbsB(point)
+
+    enable_x64 = jax.enable_x64 if hasattr(jax, 'enable_x64') else jax.experimental.enable_x64
+    with enable_x64():
+        def response(x):
+            f, b, phi = x
+            points = jnp.stack([jnp.array([s, 0., phi]) for s in (0.2, 0.8)])
+            delta = cold_detuning(Scaled(b), points, mhz * 1e6 * f, species, harmonic)
+            return 0.2 - 0.6 * delta[0] / (delta[1] - delta[0])
+
+        x = jnp.array([1., 1., 0.1])
+        target = cold_resonant_field(mhz * 1e6, species, harmonic)
+        expected = target - 1 - np.sin(0.1)
+        assert 0.2 < expected < 0.8
+        assert float(response(x)) == pytest.approx(expected, abs=1e-12, rel=0)
+        grad = jax.jit(jax.grad(response))(x)
+        np.testing.assert_allclose(grad, [target, -target, -np.cos(0.1)], rtol=1e-12)
+        for h in (1e-4, 1e-5):
+            fd = np.array([(response(x + h*d) - response(x - h*d))/(2*h) for d in np.eye(3)])
+            np.testing.assert_allclose(grad, fd, rtol=2e-8)
+
+
+def test_detuning_edge():
+    import jax
+    from essos.cyclotron import cold_detuning
+
+    field = CircularEquilibrium()
+    def edge(f):
+        return cold_detuning(field, jnp.array([1., 0., 0.]), f, "electron", 2)
+
+    f = 2 / cold_resonant_field(1., "electron", 2)
+    assert edge(f * 0.999) > 0 > edge(f * 1.001)
+    assert abs(edge(f)) < 1e-6
+    assert jax.grad(edge)(f) < 0
+    for invalid in (0., -1., np.inf, np.nan):
+        assert np.isnan(edge(invalid))

@@ -42,6 +42,31 @@ def cold_resonant_field(frequency_hz, species, harmonic):
     return float(frequency_hz) * (2 * pi * mass / abs(charge)) / int(harmonic)
 
 
+def cold_detuning(field, points, frequency_hz, species, harmonic):
+    """Return |B| minus the cold target in tesla for VMEC points (..., 3).
+
+    Differentiate with respect to a positive scalar frequency, smooth field
+    parameters or coordinates away from the axis. Species and harmonic are
+    static. Invalid frequencies give NaN. Zero marks a resonance. Derivatives
+    of a crossing location require a simple root on a tracked branch.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    if getattr(field, "coordinates", None) != "vmec":
+        raise ValueError("Cyclotron sections require a VMEC-coordinate equilibrium")
+    scale = cold_resonant_field(1.0, species, harmonic)
+    f = jnp.asarray(frequency_hz)
+    if f.ndim or f.dtype.kind not in "iuf":
+        raise ValueError("frequency_hz must be a real scalar")
+    target = jnp.where(jnp.isfinite(f) & (f > 0), f, jnp.nan) * scale
+    points = jnp.asarray(points)
+    if points.shape[-1:] != (3,):
+        raise ValueError("points must have shape (..., 3)")
+    b = jax.lax.map(field.AbsB, points.reshape(-1, 3), batch_size=32)
+    return b.reshape(points.shape[:-1]) - target
+
+
 def validate_cyclotron(settings):
     """Validate cyclotron settings from Python or a parsed TOML table."""
     if not isinstance(settings, Mapping):
