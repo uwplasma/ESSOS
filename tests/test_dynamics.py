@@ -144,6 +144,26 @@ def test_arclength_in_flux_coordinates_follows_the_metric_norm():
     assert bool(jnp.all(jnp.isfinite(gradient)))
 
 
+def test_guiding_center_particle_parameter_gradients():
+    """The drift and parallel motion depend on all three particle parameters."""
+    field = MockField()
+
+    def endpoint(params):
+        mass, charge, energy = params
+        particles = Particles(jnp.zeros((1, 3)), jnp.array([0.4]), mass=mass, charge=charge, energy=energy)
+        tracing = Tracing(field=field, model="GuidingCenterAdaptative", particles=particles,
+                          maxtime=0.1, timestep=0.01, times_to_trace=3, max_steps=64, progress=False)
+        return tracing.trajectories[0, -1, :2].sum()
+
+    x = jnp.array([1.2, 1.5, 2.])
+    evaluate = jax.jit(endpoint)
+    grad = jax.jit(jax.grad(endpoint))(x)
+    h = 1e-5
+    fd = jnp.stack([(evaluate(x + h*d) - evaluate(x - h*d))/(2*h) for d in jnp.eye(3)])
+    assert jnp.all(jnp.abs(fd) > 1e-4)
+    np.testing.assert_allclose(grad, fd, rtol=1e-6, atol=1e-9)
+
+
 def test_tracing_is_differentiable_in_its_initial_conditions():
     """Tracing inside jax.grad, as in the coil-optimization losses, must not move
     traced initial conditions to the host."""
