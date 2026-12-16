@@ -5,7 +5,12 @@ import numpy as np
 import pytest
 
 from essos.__main__ import Outputs
-from essos.cyclotron import cold_resonant_field, cyclotron_layers, run_cyclotron, validate_cyclotron
+from essos.cyclotron import (
+    cold_resonant_field,
+    cyclotron_layers,
+    run_cyclotron,
+    validate_cyclotron,
+)
 
 
 class CircularEquilibrium:
@@ -90,6 +95,7 @@ def test_outputs(tmp_path, monkeypatch):
 @pytest.mark.parametrize("species,harmonic,mhz", [("electron", 2, 84000.), ("proton", 1, 23.)])
 def test_detuning_gradients(species, harmonic, mhz):
     import jax
+
     from essos.cyclotron import cold_detuning
 
     class Scaled(CircularEquilibrium):
@@ -121,6 +127,7 @@ def test_detuning_gradients(species, harmonic, mhz):
 
 def test_detuning_edge():
     import jax
+
     from essos.cyclotron import cold_detuning
 
     field = CircularEquilibrium()
@@ -133,3 +140,51 @@ def test_detuning_edge():
     assert jax.grad(edge)(f) < 0
     for invalid in (0., -1., np.inf, np.nan):
         assert np.isnan(edge(invalid))
+
+
+def test_section_input_contract():
+    from essos.cyclotron import cold_detuning
+
+    field = CircularEquilibrium()
+    with pytest.raises(ValueError, match="must be a table"):
+        validate_cyclotron([])
+    with pytest.raises(ValueError, match="unknown keys"):
+        validate_cyclotron(dict(SETTINGS, frequency_hz=84e9))
+    with pytest.raises(ValueError, match="requires frequency_hz"):
+        validate_cyclotron(dict(SETTINGS, resonances=[{"species": "alpha", "harmonic": 1}]))
+    point = jnp.array([0.5, 0., 0.])
+    with pytest.raises(ValueError, match="real scalar"):
+        cold_detuning(field, point, [84e9], "electron", 2)
+    with pytest.raises(ValueError, match="points must have shape"):
+        cold_detuning(field, point[:2], 84e9, "electron", 2)
+    field.coordinates = "cartesian"
+    with pytest.raises(ValueError, match="VMEC-coordinate"):
+        cold_detuning(field, point, 84e9, "electron", 2)
+    with pytest.raises(ValueError, match="VMEC-coordinate"):
+        cyclotron_layers(field, SETTINGS)
+
+
+def test_nonfinite_section_is_rejected():
+    class InvalidField(CircularEquilibrium):
+        def AbsB(self, point):
+            return jnp.where(point[0] == 1, jnp.nan, super().AbsB(point))
+
+    with pytest.raises(ValueError, match="nonfinite"):
+        cyclotron_layers(InvalidField(), SETTINGS)
+
+
+def test_single_crossing_matches_detuning(tmp_path):
+    from essos.cyclotron import cold_detuning
+
+    field = CircularEquilibrium()
+    line = SETTINGS["resonances"][0]
+    settings = dict(SETTINGS, toroidal_angles_deg=[0], resonances=[line])
+    out = Outputs(str(tmp_path / "single"), {"figures": True})
+    summary = run_cyclotron(field, settings, out)
+    assert summary["sections"][0]["contour_in_sampled_range"] == [True]
+    with np.load(tmp_path / "single_cyclotron_layers.npz") as data:
+        s = data["s"]
+        points = jnp.stack((s, jnp.zeros_like(s), jnp.zeros_like(s)), axis=-1)
+        detuning = cold_detuning(field, points, **line)
+        np.testing.assert_allclose(detuning, data["B_T"][0, :, 0] - data["resonant_B_T"][0], atol=2e-7)
+        assert np.count_nonzero(np.diff(np.signbit(detuning))) == 1
