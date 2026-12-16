@@ -1,4 +1,5 @@
 import os
+import sys
 import jax
 jax.config.update("jax_enable_x64", True)
 from essos.coils import Curves
@@ -927,6 +928,11 @@ class Vmec():
 class NearAxisField(MagneticField):
     """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
 
+    For a pyqsc_jax.near_axis.near_axis instance, use the first-order
+    magnitude at the helical angle and express both tensors in ordinary
+    Boozer coordinates. Other providers, including subclasses, must supply
+    ordinary Boozer components, magnitude and Jacobian themselves.
+
     Construct a new field for each equilibrium. Spatial derivatives use JAX.
     """
     coordinates = "near-axis"
@@ -934,10 +940,36 @@ class NearAxisField(MagneticField):
     def __init__(self, qsc):
         self.qsc = qsc
         self.nfp = qsc.nfp
-        self.B_covariant = qsc.B_covariant
-        self.B_contravariant = qsc.B_contravariant
-        self.AbsB = qsc.AbsB
-        self.sqrtg = qsc.jacobian
+        # A pyQSC instance already has its defining module loaded. Avoid
+        # importing an optional dependency for unrelated providers.
+        module = sys.modules.get("pyqsc_jax.near_axis")
+        if type(qsc) is not getattr(module, "near_axis", None):
+            self.B_covariant = qsc.B_covariant
+            self.B_contravariant = qsc.B_contravariant
+            self.AbsB = qsc.AbsB
+            self.sqrtg = qsc.jacobian
+
+    def AbsB(self, points):
+        # The first-order magnitude uses the helical angle. Keep the
+        # components in ordinary Boozer coordinates, as in to_xyz.
+        r, theta, varphi = points
+        q = self.qsc
+        return q.B0 * (1 + r * q.etabar * jnp.cos(theta - (q.iota - q.iotaN) * varphi))
+
+    def B_covariant(self, points):
+        """Tangential first-order model retaining I = I2 r² and constant G."""
+        return jnp.array([0., self.qsc.I2 * points[0]**2, self.qsc.G0])
+
+    def _flux_factor(self, points):
+        q = self.qsc
+        return (q.G0 + q.iota * q.I2 * points[0]**2) / self.AbsB(points)**2
+
+    def B_contravariant(self, points):
+        return jnp.array([0., self.qsc.iota, 1.]) / self._flux_factor(points)
+
+    def sqrtg(self, points):
+        q = self.qsc
+        return q.spsi * points[0] * q.B0 * self._flux_factor(points)
 
     def to_xyz(self, points):
         r, theta, varphi = points
