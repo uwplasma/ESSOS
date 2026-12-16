@@ -9,6 +9,11 @@ import jax.numpy as jnp
 from pyqsc_jax.near_axis import near_axis
 from scipy.optimize import minimize
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 from essos.objective_functions import (
@@ -16,10 +21,12 @@ from essos.objective_functions import (
     loss_gradB_difference_coils_near_axis,
 )
 
-nfp, order, ncoils = 3, 5, 3
-length_limit, curvature_limit = 4.0, 6.0
-max_calls, tolerance = 100, 1e-8
-rc, zs, etabar = [1.0, 0.045], [0.0, -0.045], -0.9
+with Path(__file__).with_suffix(".toml").open("rb") as case_file:
+    case = tomllib.load(case_file)
+nfp, order, ncoils = case["nfp"], case["order"], case["ncoils"]
+length_limit, curvature_limit = case["length_limit"], case["curvature_limit"]
+max_calls, tolerance = case["max_calls"], case["tolerance"]
+rc, zs, etabar = case["rc"], case["zs"], case["etabar"]
 
 initial = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=nfp)
 curves = CreateEquallySpacedCurves(
