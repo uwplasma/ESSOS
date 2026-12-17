@@ -1276,8 +1276,9 @@ def _wall_function(field, wall):
 class _ParticlesNode:
     """A ``Particles`` as a pytree whose arrays are children, for the shared solver (``Particles`` itself is opaque)."""
 
-    names = ("initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz", "particle_index", "random_keys",
-             "initial_vparallel_over_v", "total_speed", "initial_vparallel", "initial_vperpendicular")
+    names = ("mass", "charge", "energy", "initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz",
+             "particle_index", "random_keys", "initial_vparallel_over_v",
+             "total_speed", "initial_vparallel", "initial_vperpendicular")
 
     def __init__(self, particles):
         self.particles = particles
