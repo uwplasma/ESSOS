@@ -47,6 +47,7 @@ explanation/guiding-centre-and-full-orbit
 explanation/integrators-and-gradients
 explanation/collisions
 explanation/losses
+explanation/alfven-perturbations
 explanation/field-evaluation
 explanation/rotational-transform
 explanation/helium-ash

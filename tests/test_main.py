@@ -1,6 +1,7 @@
 """The command line ``essos case.toml``: every example is valid, the reference in the docs is the one the code
 validates against, bad input names the table and key, and reduced cases run end to end."""
 import io
+import re
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from essos.tasks import Heartbeat, clock
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
 WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
+WAVE_CASES = sorted((INPUTS.parent / "particle_tracing").glob("alfven_perturbation_*.toml"))
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -23,7 +25,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE, *WAVE_CASES], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -70,7 +72,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and s"),
     (TRACE + 'birth = "line"\n', '[trace] birth: expected "surface" or "volume"'),
     (TRACE + 'birth = "volume"\ns = 0.3\n', '[trace] s: not used by birth = "volume"'),
-    (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
+    (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "boozer", "full_orbit" or "field_line"'),
     (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
     (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
     (TRACE + 'model = "full_orbit"\n', 'model "full_orbit" needs coils'),
@@ -548,8 +550,7 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     for name in ("lines_poincare.png", "lines_summary.json"):
         (tmp_path / name).write_text("old")
 
-    def fail(*args):
-        out = args[-1]
+    def fail(o, species, vmec, coils, electric_field, out, wave=None, wout=None):
         Path(out.path("trace.npz")).write_bytes(b"new")
         out.path("poincare.png")
         raise RuntimeError("figure failed")
@@ -597,14 +598,17 @@ REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times
 FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
          "optimize": {"coils.json", "coils.png", "optimization.png"}}
 UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
-            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec",
+            WINDING_CASE.stem, *(case.stem for case in WAVE_CASES)] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
                                   ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
 
 
 @pytest.mark.parametrize("name", UNTESTED)
 def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path):
     """Each deck, with its own settings except the sizes above, writes its files and figures and a summary."""
-    deck = WINDING_CASE if name == WINDING_CASE.stem else INPUTS / f"{name}.toml"
+    deck = next((c for c in [WINDING_CASE, *WAVE_CASES] if c.stem == name), INPUTS / f"{name}.toml")
+    if name.endswith("boozer"):
+        pytest.importorskip("booz_xform_jax")
     case = tomllib.loads(deck.read_text())
     if "electric_field" in case["field"]:
         pytest.importorskip("h5py")  # Er files are HDF5: the efield extra
@@ -622,3 +626,37 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
     assert expected <= set(summary["files"]), sorted(summary["files"])
     assert all((tmp_path / f"case_{file}").stat().st_size > 0 for file in summary["files"])
     assert (tmp_path / "case_summary.json").is_file()
+    if "perturbation" in case:  # the wave does work on the particles: the kinetic energy changes
+        assert summary["trace"]["max_relative_energy_change"] > 1e-6
+
+
+@pytest.mark.parametrize("extra, message", [
+    ("[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\n", "[perturbation] needs amplitude_V"),
+    ("[perturbation]\nm = 1.5\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n", "[perturbation] m: expected a non-negative integer"),
+    ("[perturbation]\nm = 1\nn = 1\nomega_rad_s = 0\namplitude_V = 1\n", "[perturbation] omega_rad_s: expected a non-zero number"),
+    ("[perturbation]\nm = 1\nn = -1\nomega_rad_s = 1e5\namplitude_V = 1\nradial_width = 0\n", "radial_width: expected a positive number"),
+    ('[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n\n[[species]]\ncharge_e = 1\nmass_amu = 2\n'
+     'density_m3 = 1e19\ntemperature_eV = 1e3\n', "[perturbation] needs a [trace] with model"),
+    ('[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n', None),
+])
+def test_perturbation_table_rules(extra, message):
+    case = tomllib.loads(TRACE + extra)
+    if message is None:
+        check(case, INPUTS)
+        check({**case, "trace": {**case["trace"], "model": "boozer"}}, INPUTS)
+        return
+    with pytest.raises(ValueError, match=re.escape(message)):
+        check(case, INPUTS)
+
+
+def test_perturbation_and_boozer_model_need_a_wout_without_coils_and_a_plain_particle_trace():
+    wave = "\n[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n"
+    with_coils = f'{FIELD}coils = "{COILS}"\n[trace]\npositions = [[1.2, 0, 0]]\n'
+    for text, message in [(with_coils + wave, "[perturbation] needs a [trace]"),
+                          (FIELD + '[trace]\nmodel = "field_line"\n' + wave, "[perturbation] needs a [trace]"),
+                          (TRACE + 'model = "boozer"\nbirth = "volume"\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + 'model = "boozer"\npositions = [[0.3, 0, 0]]\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + "boozer_modes = 8\n", "boozer_modes: not used by model guiding_center")]:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            check(tomllib.loads(text), INPUTS)
+    check(tomllib.loads(TRACE + 'model = "boozer"\nboozer_modes = 8\n'), INPUTS)

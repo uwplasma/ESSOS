@@ -262,6 +262,20 @@ take one to two minutes on a laptop CPU.
 optional collisions
 ([Boozer tracing](docs/howto/trace-alphas.md#boozer-coordinates)).
 
+### Prescribed shear-Alfven waves
+
+An analytical wave `delta A = alpha B0` with a potential `Phi` can be added to the guiding-centre
+equations, in VMEC angles (`Tracing(..., perturbation=wave)`) or in Boozer coordinates
+(`trace_boozer(..., perturbation=wave)`). The magnetic moment is constant and the kinetic energy changes
+by the work of the wave ([equations and tests](docs/explanation/alfven-perturbations.md)). From the command line,
+a `[perturbation]` table adds the wave to a `guiding_center` trace or to `model = "boozer"`:
+
+```console
+cd examples/particle_tracing
+essos alfven_perturbation_vmec.toml
+essos alfven_perturbation_boozer.toml
+```
+
 ### Thermal-helium residence
 
 `essos.ash` solves the radial transport of helium ash,

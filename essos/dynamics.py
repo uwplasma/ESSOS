@@ -509,16 +509,36 @@ def _gc_quantities(field, points, t=0.0):
             field.sqrtg(points))
 
 
-def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None, t=0.0):
-    """Guiding-center dx/dt and dv_par/dt, at magnetic moment ``mu`` or, if None, at ``energy``."""
+def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None, *, t=0.,
+                             perturbation=None):
+    """Guiding-center dx/dt and dv_par/dt, at magnetic moment ``mu`` or, if None, at ``energy``.
+
+    A prescribed ``perturbation`` (alpha [m], Phi [V]) at time ``t`` adds q alpha B to the one-form and q Phi to the
+    Hamiltonian, in the native coordinates of ``field``; it needs ``mu``.
+    """
     # One evaluation of every field quantity (fused for Biot-Savart fields).
     B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
+    if perturbation is not None and mu is None:
+        raise ValueError("a perturbation needs the conserved magnetic moment")
     mu = (energy - m*vpar**2/2)/AbsB if mu is None else mu
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points)
     F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
+    if perturbation is not None:
+        (alpha, _), derivative = perturbation.derivatives(field, points, t)
+        # Curls and cross products are contravariant, gradients and E covariant; B_cov keeps the radial component of VMEC.
+        curl_B = AbsB*curl_b-jnp.cross(B_cov, dAbsB)/(AbsB*sqrtg)
+        delta_B = jnp.cross(derivative[0, :3], B_cov)/sqrtg+alpha*curl_B
+        delta_E = -derivative[1, :3]-derivative[0, 3]*B_cov
+        Bstar += delta_B
+        # The perpendicular flutter streaming, with the updated denominator of the guiding-centre drift.
+        Ustar += vpar*(AbsB*delta_B-B_contra*jnp.dot(B_cov, delta_B)/AbsB)/jnp.dot(B_cov, Bstar)
+        F_gc -= q*delta_E
     dxdt =  Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg
     dvdt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m
+    if perturbation is not None:
+        # The curvature drift is already in Bstar: its contraction with delta_B is not a further parallel force.
+        dvdt += AbsB*vpar**2*jnp.dot(delta_B, kappa)/jnp.dot(B_cov, Bstar)
     return dxdt, dvdt
 
 
@@ -542,10 +562,12 @@ def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """Collisionless guiding center with state (x, y, z, v_par, mu), mu in J/T and constant.
 
     Conserves m v_par^2 / 2 + mu ``|B|`` + q Phi, so the kinetic energy changes in an electric potential Phi.
+    ``args`` is ``(field, particles, electric_field)``, with a prescribed perturbation as a fourth entry.
     """
-    field, particles, electric_field = args
+    field, particles, electric_field, *perturbation = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
-                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4], t=t)
+                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4],
+                                          t=t, perturbation=perturbation[0] if perturbation else None)
     return jnp.concatenate([dxdt, jnp.array([dvdt, 0.0])])
 
 
@@ -806,13 +828,15 @@ VMEC_STATUS = {
     3: "struck the wall",
     4: "failed: non-finite state or solver failure",
     5: "stopped after max_returns re-entries",
+    6: "stopped at the inner boundary of the prescribed perturbation",
 }
 
 # Event times are refined to |dt| < 1e-8 t + 1e-11 s. Every event function
 # starts on one side of zero, so its first sign change is the crossing sought.
 _EVENT_ROOT_FINDER = optx.Newton(rtol=1e-8, atol=1e-11)
 _VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
-                      "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies")
+                      "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies",
+                      "axis_stop_times", "axis_stop_states", "axis_stopped")
 
 
 @eqx.filter_custom_vjp
@@ -1406,8 +1430,17 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None):
+                 particle_batch_size=None, adjoint=None, perturbation=None):
 
+        if perturbation is not None:
+            from essos.perturbations import GuidingCenterPerturbation
+            if not isinstance(perturbation, GuidingCenterPerturbation):
+                raise TypeError("perturbation must be a GuidingCenterPerturbation, with potentials in the native coordinates of the field")
+            if model not in ('GuidingCenter', 'GuidingCenterAdaptative'):
+                raise ValueError("a perturbation needs the model GuidingCenter or GuidingCenterAdaptative")
+            if exterior_field is not None or wall is not None:
+                raise ValueError("a perturbation does not continue outside the LCFS: leave out exterior_field and wall")
+        self.perturbation = perturbation
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
         if condition is not None and stopping_criteria is not None:
@@ -1538,11 +1571,11 @@ class Tracing():
         # in the state, conserving m v_par^2 / 2 + mu |B| + q Phi when d|B|/dt = dPhi/dt = 0; without either,
         # the state stays (x, v_par) at fixed energy.
         self._mu_state = model in ('GuidingCenter', 'GuidingCenterAdaptative') and (
-            not isinstance(self.electric_field, Electric_field_zero) or isinstance(self.field, TimeDependentField)
+            perturbation is not None or not isinstance(self.electric_field, Electric_field_zero) or isinstance(self.field, TimeDependentField)
         )
         if model == 'GuidingCenter' or model=='GuidingCenterAdaptative':
             self.ODE_term = ODETerm(self._vector_field(GuidingCenterMu if self._mu_state else GuidingCenter))
-            self.args = (self.field, self.particles,self.electric_field)
+            self.args = (self.field, self.particles,self.electric_field) + ((perturbation,) if perturbation is not None else ())
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz, self.particles.initial_vparallel[:, None]], axis=1)
             if self._mu_state:
                 B = vmap(lambda x: _AbsB(self.field, x, 0.0))(self.particles.initial_xyz)
@@ -1895,7 +1928,7 @@ class Tracing():
             return tracing.ODE_term.vector_field(t, y, tracing.args)
         rtol, atol = self._adaptive_tolerances()
         if self._vmec_default:
-            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays, serial)
+            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays, serial, build)
 
         def values(t, y, arrays):
             tracing = build(arrays)
@@ -1905,26 +1938,44 @@ class Tracing():
             serial=serial)
         return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
 
-    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False):
-        """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
-        start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
-        chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
+    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False, build=None):
+        """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS or,
+        with a singular perturbation, its inner boundary (a second criterion, status 6)."""
+        wave = self.perturbation is not None
+        axis = wave and self.perturbation.axis_stop_threshold() is not None
+        cutoff = build(arrays).perturbation.axis_stop_threshold() if axis else None
+        outside = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
+        within = ((cutoff > 0) & (y0[:, 0] <= cutoff)) if axis else jnp.zeros_like(outside)  # one that starts inside the cutoff stops at once
+        chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(outside | within, 0.25, y0[:, 0])))
+
+        def values(t, y, arrays):
+            s = y[0] ** 2 + y[1] ** 2
+            if not axis:
+                return (1.0 - s)[None]
+            stop = build(arrays).perturbation.axis_stop_threshold()
+            # A zero cutoff (zero amplitude) is a criterion that never changes sign.
+            return jnp.stack([1.0 - s, jnp.where(stop > 0, s - stop, 1.0)])
         ys, t_end, end, hit, failed = pool.trace(
-            rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
+            rhs, chart, self.times, self.timestep, rtol, atol, values,
             self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
-        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
-        crossed = (hit[:, 0] & ~failed) | start
-        t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)
+        begun = outside | within
+        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~begun
+        crossed = (hit[:, 0] & ~failed) | outside
+        inner = (hit[:, 1] & ~failed | within) if axis else jnp.zeros_like(outside)
+        t_end, end = jnp.where(begun, 0.0, t_end), jnp.where(begun[:, None], y0, end)
         window = (self.times <= t_end[:, None]) & jnp.isfinite(saves).all(-1)
         points = jnp.where(window[..., None], saves[..., :3], 0.5).reshape(-1, 3)
         xyz = lax.map(self.field.to_xyz, points, batch_size=4096).reshape(window.shape + (3,))
         x, energy = vmap(self._vmec_to_exterior)(end)
-        return dict(t=t_end, y=y0, x=x, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
-                    returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
-                    lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
-                    traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
-                    region=jnp.where(window, 0, -1).astype(jnp.int8))
+        result = dict(t=t_end, y=y0, x=x, status=jnp.select([failed, inner, crossed], [4, 6, 1], 0).astype(jnp.int8),
+                      returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
+                      lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
+                      traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
+                      region=jnp.where(window, 0, -1).astype(jnp.int8))
+        if wave:
+            result.update(axis_stop_time=jnp.where(inner, t_end, jnp.inf), axis_stop_state=jnp.where(inner[:, None], end, jnp.nan))
+        return result
 
     def _adaptive_tolerances(self, flag=False):
         """Use a fixed one-radian scale for periodic angles, independent of winding.
@@ -2025,9 +2076,14 @@ class Tracing():
         change adds or removes a crossing or a re-entry, the result jumps (it is finite, not smoothed).
         """
         T, times, ext = self.maxtime, self.times, self.exterior_field
+        wave = self.perturbation is not None
+        cutoff = self.perturbation.axis_stop_threshold() if wave else None
         lcfs = lambda y: 1.0 - y[0]**2 - y[1]**2
-        inside = (*self._terms(key, flag=True, events=(lcfs,)), self.args,
-                  Event((lambda t, y, args, **kwargs: lcfs(y), _failed_event),
+        boundaries, events = (lcfs,), (lcfs,)
+        if cutoff is not None:  # the inner boundary of a singular perturbation; a zero cutoff never changes sign
+            boundaries += (lambda y: jnp.where(cutoff > 0, y[0]**2 + y[1]**2 - cutoff, 1.0),)
+        inside = (*self._terms(key, flag=True, events=boundaries), self.args,
+                  Event((*(lambda t, y, args, g=g, **kwargs: g(y) for g in boundaries), _failed_event),
                         root_finder=_EVENT_ROOT_FINDER))
         if ext is not None:
             wall = self.wall if self.wall is not None else (lambda x: jnp.ones(()))
@@ -2066,16 +2122,21 @@ class Tracing():
             # Inside; an orbit that starts outside the LCFS crosses at once.
             run = o["active"] & o["inside"]
             out = o["y"][0] >= 1.0
-            o, t_end, end, (crossed,), failed = segment(o, run & ~out, inside, _to_axis_regular(o["y"]), 0,
-                                                       _from_axis_regular)
-            crossed, end = crossed | (run & out), jnp.where(out, o["y"], end)
+            within = jnp.zeros_like(out) if cutoff is None else (cutoff > 0) & (o["y"][0] <= cutoff)
+            o, t_end, end, hits, failed = segment(o, run & ~out & ~within, inside, _to_axis_regular(o["y"]), 0,
+                                                  _from_axis_regular)
+            crossed, end = hits[0] | (run & out), jnp.where(out | within, o["y"], end)
+            inner = (hits[1] | (run & within)) if cutoff is not None else jnp.zeros_like(out)
             x, E = self._vmec_to_exterior(end)
             first = crossed & jnp.isinf(o["lcfs_time"])
             o.update(t=t_end, lcfs_time=jnp.where(first, t_end, o["lcfs_time"]),
                      lcfs_state=jnp.where(first, end, o["lcfs_state"]), lcfs_energy=jnp.where(first, E, o["lcfs_energy"]),
-                     status=jnp.select([failed, run & ~crossed, crossed & (ext is None)], [4, 0, 1], o["status"]),
-                     active=o["active"] & ~(failed | (run & ~crossed) | (crossed & (ext is None))),
+                     status=jnp.select([failed, inner, run & ~crossed, crossed & (ext is None)], [4, 6, 0, 1], o["status"]),
+                     active=o["active"] & ~(failed | inner | (run & ~crossed) | (crossed & (ext is None))),
                      inside=o["inside"] & ~crossed, x=jnp.where(crossed, x, o["x"]))
+            if wave:
+                o.update(axis_stop_time=jnp.where(inner, t_end, o["axis_stop_time"]),
+                         axis_stop_state=jnp.where(inner, end, o["axis_stop_state"]))
             if ext is None:
                 return o
             # Outside, to the wall, maxtime, or back inside.
@@ -2095,6 +2156,8 @@ class Tracing():
                  status=jnp.zeros((), jnp.int8), returns=jnp.zeros((), int), lcfs_time=jnp.full((), jnp.inf),
                  lcfs_state=jnp.full(d, jnp.nan), lcfs_energy=jnp.full((), jnp.nan), traj=jnp.full((nt, d), jnp.inf),
                  xyz=jnp.full((nt, 3), jnp.nan), region=jnp.full(nt, -1, dtype=jnp.int8))
+        if wave:
+            o.update(axis_stop_time=jnp.full((), jnp.inf), axis_stop_state=jnp.full(d, jnp.nan))
         # Every pass ends an inside and an outside segment, so max_returns + 1 passes finish every orbit. A bounded scan
         # (not a while loop) differentiates in reverse mode; the cond, taken once no orbit of the batch is active, skips
         # the remaining passes, so the forward cost is that of the loop.
@@ -2153,6 +2216,9 @@ class Tracing():
         r.update(failed=r["status"] == 4, wall_hits=r["status"] == 3, lcfs_times=o["lcfs_time"],
                  lcfs_states=o["lcfs_state"], lcfs_energies=o["lcfs_energy"], _trajectories=o["traj"],
                  trajectories_xyz=o["xyz"], axis_hits=jnp.zeros(len(o["t"]), dtype=bool))
+        if "axis_stop_time" in o:
+            r.update(axis_stop_times=o["axis_stop_time"], axis_stop_states=o["axis_stop_state"],
+                     axis_stopped=r["status"] == 6)
         r.update(failure_times=jnp.where(r["failed"], o["t"], jnp.inf), wall_times=jnp.where(r["wall_hits"], o["t"], jnp.inf),
                  lcfs_positions=jnp.where(boundary[:, None], vmap(self.field.to_xyz)(jnp.where(boundary[:, None], o["lcfs_state"][:, :3], 0.5)), jnp.nan),
                  wall_positions=jnp.where(r["wall_hits"][:, None], o["x"][:, :3], jnp.nan),

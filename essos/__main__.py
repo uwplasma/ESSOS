@@ -77,6 +77,8 @@ KINDS = {
     "text": ("a string", lambda v: isinstance(v, str)),
     "flag": ("true or false", lambda v: isinstance(v, bool)),
     "count": ("a positive integer", lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0),
+    "signed": ("an integer", lambda v: isinstance(v, int) and not isinstance(v, bool)),
+    "real": ("a number", _number),
     "integer": ("a non-negative integer", lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
     "positive": ("a positive number", lambda v: _number(v) and v > 0),
     "weight": ("a non-negative number", lambda v: _number(v) and v >= 0),
@@ -92,8 +94,8 @@ KINDS = {
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
     "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
-    "model": ('"guiding_center", "full_orbit" or "field_line"',
-              lambda v: v in ("guiding_center", "full_orbit", "field_line")),
+    "model": ('"guiding_center", "boozer", "full_orbit" or "field_line"',
+              lambda v: v in ("guiding_center", "boozer", "full_orbit", "field_line")),
 }
 
 SCHEMA = {
@@ -154,7 +156,9 @@ SCHEMA = {
                      "birth_temperature_keV (1 - s)"),
         "birth_density_exponent": Key("positive", 5.0, "", "volume births: D and T densities ~ 1 - s^k"),
         "birth_temperature_keV": Key("positive", 11.5, "keV", "volume births: on-axis ion temperature"),
-        "model": Key("model", "guiding_center", "", "guiding_center, full_orbit (needs coils) or field_line"),
+        "model": Key("model", "guiding_center", "", "guiding_center, boozer (guiding centers in Boozer coordinates, "
+                     "from the wout), full_orbit (needs coils) or field_line"),
+        "boozer_modes": Key("count", 16, "", "model boozer: poloidal and toroidal harmonics of the Boozer transform"),
         "particles": Key("count", 500, "", "particles (field lines) launched"),
         "time_s": Key("positive", 1e-2, "s", "time traced"),
         "toroidal_turns": Key("positive", 50.0, "", "field lines: toroidal turns traced"),
@@ -170,6 +174,16 @@ SCHEMA = {
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),
+    },
+    "perturbation": {
+        "m": Key("integer", REQUIRED, "", "poloidal mode number of the wave"),
+        "n": Key("signed", REQUIRED, "", "toroidal mode number, including the field-period factor: the phase is m theta - n phi + omega t"),
+        "omega_rad_s": Key("nonzero", REQUIRED, "rad/s", "angular frequency"),
+        "amplitude_V": Key("real", REQUIRED, "V", "coefficient of the electrostatic potential Phi = amplitude s^(m/2) sin(phase); the "
+                           "vector potential alpha follows from E_parallel = 0"),
+        "phase_rad": Key("real", 0.0, "rad", "phase at t = 0"),
+        "radial_center": Key("real", 0.5, "", "center in s of the Gaussian envelope"),
+        "radial_width": Key("positive", None, "", "width in s of the Gaussian envelope; without it the wave has none"),
     },
     "qfm": {
         "s": Key("positive", 1.0, "", "flux surface of the wout where the search starts, 0 < s <= 1; it also sets "
@@ -198,6 +212,7 @@ SCHEMA = {
     },
 }
 LINE_ONLY = {"toroidal_turns"}
+BOOZER_ONLY = {"boozer_modes"}
 PARTICLE_ONLY = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
                  "charge_e", "pitch", "timestep_s"}
 TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps"}
@@ -295,13 +310,24 @@ def check(parameters, folder="."):
     if species and trace is None:
         raise ValueError("[[species]] needs a [trace] table")
     if trace is None:
+        if "perturbation" in parameters:
+            raise ValueError("[perturbation] needs a [trace] table")
         return
     model = trace.get("model", "guiding_center")
     wrong = set(trace) & (PARTICLE_ONLY if model == "field_line" else LINE_ONLY)
+    wrong |= set(trace) & (BOOZER_ONLY if model != "boozer" else set())
     if wrong:
         raise ValueError(f"[trace] {', '.join(sorted(wrong))}: not used by model {model}")
     if model == "field_line" and (species or "electric_field" in field):
         raise ValueError("field lines take no [[species]] or electric_field")
+    if model == "boozer" and ("wout" not in field or "coils" in field or "optimize" in parameters or species
+                              or "electric_field" in field or "positions" in trace or trace.get("birth") == "volume"):
+        raise ValueError('[trace] model "boozer" needs [field] wout and no coils; it takes surface births from s and no '
+                         "[[species]], electric_field or positions")
+    if "perturbation" in parameters and (model not in ("guiding_center", "boozer") or species or "wout" not in field
+                                         or "coils" in field):
+        raise ValueError('[perturbation] needs a [trace] with model "guiding_center" or "boozer", [field] wout, no coils '
+                         "and no [[species]]")
     if model == "full_orbit" and "coils" not in field and "optimize" not in parameters:
         raise ValueError('[trace] model "full_orbit" needs coils: [field] coils or an [optimize] table')
     if trace.get("birth") == "volume" and "s" in trace:
@@ -544,23 +570,34 @@ def _polylines(path, xyz, point_data, cell_data):
                    cellData=cell_data)
 
 
-def _births(vmec, s, n, rng):
+def _births(vmec, s, n, rng, jacobian=None):
     """Angles (theta, phi) of ``n`` births on the surface ``s`` of ``vmec``, with a density proportional to the volume
-    element sqrt(g): the weight of the births of a uniform source. One field period is sampled on a 128 x 128 grid of
-    cells and repeated."""
+    element sqrt(g), or to ``jacobian(point)``: the weight of the births of a uniform source. One field period is
+    sampled on a 128 x 128 grid of cells and repeated."""
     import jax
     import jax.numpy as jnp
     import numpy as np
     theta, phi = np.meshgrid((np.arange(128) + 0.5) * 2 * np.pi / 128, (np.arange(128) + 0.5) * 2 * np.pi / vmec.nfp / 128)
-    weight = np.abs(np.asarray(jax.vmap(vmec.sqrtg)(jnp.stack([np.full(theta.size, s), theta.ravel(), phi.ravel()], 1))))
+    weight = np.abs(np.asarray(jax.vmap(jacobian or vmec.sqrtg)(jnp.stack([np.full(theta.size, s), theta.ravel(), phi.ravel()], 1))))
     cell = rng.choice(weight.size, n, p=weight / weight.sum())
     jitter = rng.uniform(-0.5, 0.5, (2, n)) * np.array([[2 * np.pi / 128], [2 * np.pi / vmec.nfp / 128]])
     return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
 
 
-def trace(o, species, vmec, coils, electric_field, out):
+def _wave(table, boozer):
+    """The prescribed wave of a ``[perturbation]`` table, in Boozer angles or in the VMEC angles of the wout."""
+    from essos.perturbations import AnalyticalAlfvenMode, AnalyticalVmecAlfvenMode
+    table = settings("perturbation", table)
+    return (AnalyticalAlfvenMode if boozer else AnalyticalVmecAlfvenMode)(
+        table["m"], table["n"], table["omega_rad_s"], table["amplitude_V"], phase=table["phase_rad"],
+        radial_center=table["radial_center"], radial_width=table.get("radial_width"))
+
+
+def trace(o, species, vmec, coils, electric_field, out, wave=None, wout=None):
     """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
-    naming the failed orbits, or None."""
+    naming the failed orbits, or None. ``wave`` is the ``[perturbation]`` table."""
+    if o["model"] == "boozer":
+        return trace_in_boozer_coordinates(o, vmec, out, wave, wout)
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -622,6 +659,8 @@ def trace(o, species, vmec, coils, electric_field, out):
         if coils is not None and vmec is not None:
             from essos.surfaces import SurfaceClassifier
             kwargs["boundary"] = SurfaceClassifier(vmec.surface)
+        if wave is not None:
+            kwargs["perturbation"] = _wave(wave, False)
         if electric_field:
             from essos.electric_field import Electric_field_flux
             kwargs["electric_field"] = Electric_field_flux(electric_field, vmec)
@@ -662,7 +701,7 @@ def trace(o, species, vmec, coils, electric_field, out):
         print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
               f"{paths} at {times[-1]:.3g} {unit}: {summary['loss_fraction']:.4g}")
     if not lines and np.isfinite(summary["mean_final_energy_eV"]):
-        change = "change" if species else "error"
+        change = "change" if species or wave is not None else "error"
         print(f"Energy: {E0:.4g} eV at launch, mean {summary['mean_final_energy_eV']:.4g} eV at the end of each orbit; "
               f"largest relative {change} {summary['max_relative_energy_change']:.3g}")
     nfp = vmec.nfp if vmec is not None else coils.nfp
@@ -688,6 +727,88 @@ def trace(o, species, vmec, coils, electric_field, out):
             _boundary_vtk(out, vmec, coils)
     if out.settings["figures"]:
         _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, coils is None, summary)
+    if failed.any():
+        return (f"{int(failed.sum())} of {n} trajectories failed (non-finite state or max_steps, not lost): particles "
+                f"{np.flatnonzero(failed).tolist()}")
+    return None
+
+
+def trace_in_boozer_coordinates(o, vmec, out, wave, wout):
+    """``model = "boozer"``: alphas from the surface births in the Boozer field of the wout, traced by
+    ``essos.boozer.trace_boozer`` with the wave of ``[perturbation]``, if any. States are (s, theta, zeta, v_par, v)
+    in Boozer angles. Returns a message naming the failed orbits, or None."""
+    import jax.numpy as jnp
+    import numpy as np
+    from netCDF4 import Dataset
+
+    from essos import constants
+    from essos.boozer import BoozerField, trace_boozer
+
+    try:
+        from booz_xform_jax import Booz_xform
+    except ImportError as error:
+        raise ImportError('model "boozer" needs booz_xform_jax: pip install "essos[booz]"') from error
+    n, rng = o["particles"], np.random.default_rng(o["seed"])
+    print(f"Transforming the wout to Boozer coordinates ({o['boozer_modes']} x {o['boozer_modes']} harmonics).")
+    booz = Booz_xform(verbose=0, mboz=o["boozer_modes"], nboz=o["boozer_modes"])
+    booz.read_wout(wout, flux=False)
+    booz.run()
+    scale = out.summary.get("aries_cs_scaling", {})  # the field of the scaled equilibrium: B times b, lengths times a
+    b, a = scale.get("b_scale", 1.0), scale.get("r_scale", 1.0)
+    with Dataset(wout) as nc:
+        dpsi_ds = float(nc.variables["phi"][-1]) / (2 * np.pi) * a * a * b
+    field = BoozerField.from_booz(booz.s_b, np.asarray(booz.bmnc_b) * b, booz.xm_b, booz.xn_b, booz.iota,
+                                  np.asarray(booz.Boozer_G) * a * b, np.asarray(booz.Boozer_I) * a * b,
+                                  dpsi_ds=dpsi_ds, nfp=int(booz.nfp), angle_grid=None)
+    print(f"Preparing {n} particle starts.")
+    s = np.resize(o["s"], n)
+    angles = np.zeros((2, n))
+    for value in np.unique(s):
+        on = s == value
+        angles[:, on] = _births(field, value, on.sum(), rng, lambda p: 1 / field.modB(*p) ** 2)
+    pitch = np.broadcast_to(o["pitch"], n) if "pitch" in o else rng.uniform(-1, 1, n)
+    mass, charge = o["mass_amu"] * constants.ATOMIC_MASS_UNIT, o["charge_e"] * constants.ELEMENTARY_CHARGE
+    speed = np.sqrt(2 * o["energy_eV"] * constants.ONE_EV / mass)
+    perturbation = None if wave is None else _wave(wave, True)
+    result = trace_boozer(field, s, angles[0], angles[1], pitch, speed=speed, mass=mass, charge=charge,
+                          tmax=o["time_s"], timestep=o["timestep_s"], n_save=o.get("saved_times", 100),
+                          method="adaptive8", tolerance=o["tolerance"], seed=o["seed"], perturbation=perturbation)
+    energy = 0.5 * mass * result.states[:, :, 4] ** 2 / constants.ONE_EV
+    change = result.kinetic_energy_change if wave is not None else result.energy_error
+    failed = result.failed
+    saved = {"times": result.times, "trajectories": result.states.astype(np.float32),
+             "start": np.stack([s, *angles], 1), "failed": failed, "pitch": np.asarray(pitch, dtype=float),
+             "energy_eV": energy, "lost_times": np.where(failed, np.nan, result.loss_times),
+             "loss_fractions": result.loss_fractions()}
+    lost = result.lost
+    summary = {"inputs": {**o, "library_model": "trace_boozer", "maxtime": float(o["time_s"])}, "launched": n,
+               "lost": int(lost.sum()), "loss_fraction": float(saved["loss_fractions"][-1]),
+               "unresolved": int(failed.sum()), "mean_final_energy_eV": float(np.mean(energy[:, -1])),
+               "max_relative_energy_change": float(np.max(change))}
+    print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved orbits "
+          f"at {result.times[-1]:.3g} s: {summary['loss_fraction']:.4g}")
+    kind = "change" if wave is not None else "error"
+    print(f"Energy: {o['energy_eV']:.4g} eV at launch, mean {summary['mean_final_energy_eV']:.4g} eV at the end of each "
+          f"orbit; largest relative {kind} {summary['max_relative_energy_change']:.3g}")
+    np.savez_compressed(out.path("trace.npz"), **saved)
+    out.summary["trace"] = summary
+    if out.settings["figures"]:
+        import matplotlib.pyplot as plt
+        fig, radial = plt.subplots(figsize=(4.6, 3.2))
+        for i in range(n):
+            state = "failed" if failed[i] else "lost" if lost[i] else "confined"
+            radial.plot(result.times, result.states[i, :, 0], color=COLORS[state], lw=0.6, alpha=0.6)
+        radial.axhline(1, color="0.3", ls="--", lw=0.8)
+        radial.set(xlabel="time (s)", ylabel="$s$ (normalized toroidal flux)", title="radial position")
+        out.figure("orbits", fig)
+        fig, loss = plt.subplots(figsize=(4.6, 3.2))
+        loss.step(result.times, 100 * saved["loss_fractions"], where="post", color=COLORS["lost"])
+        loss.set(xlabel="time (s)", ylabel="lost (%)", title=f"lost {summary['lost']} of {n}")
+        out.figure("losses", fig)
+        fig, work = plt.subplots(figsize=(4.6, 3.2))
+        work.plot(result.times, (energy / o["energy_eV"] - 1).T, color="tab:blue", lw=0.5, alpha=0.5)
+        work.set(xlabel="time (s)", ylabel="$E/E_0 - 1$", title="kinetic energy")
+        out.figure("energy", fig)
     if failed.any():
         return (f"{int(failed.sum())} of {n} trajectories failed (non-finite state or max_steps, not lost): particles "
                 f"{np.flatnonzero(failed).tolist()}")
@@ -800,8 +921,11 @@ def _show(value):
 def _unused(trace):
     """Keys of the resolved ``[trace]`` table that this run does not read: those of the other model and birth mode."""
     lines, given = trace["model"] == "field_line", "positions" in trace
+    if trace["model"] == "boozer":
+        return {"toroidal_turns", "birth", "birth_density_exponent", "birth_temperature_keV", "max_steps"}
     unused = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
               "charge_e", "pitch", "seed"} if lines else {"toroidal_turns"}
+    unused.add("boozer_modes")
     if given:
         unused |= {"particles", "s", "birth", "birth_density_exponent", "birth_temperature_keV"}
     elif not lines and trace.get("birth") == "volume":
@@ -814,7 +938,7 @@ def _unused(trace):
 def echo(parameters, device, output):
     """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
-    for table in ("field", "optimize", "qfm", "trace"):
+    for table in ("field", "optimize", "qfm", "trace", "perturbation"):
         if table in parameters:
             values = settings(table, parameters[table])
             if table == "trace":
@@ -872,7 +996,7 @@ def run(parameters, folder=".", name="essos"):
             if "trace" in parameters:
                 t = time.perf_counter()
                 failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                                files.get("electric_field"), out)
+                                files.get("electric_field"), out, parameters.get("perturbation"), files.get("wout"))
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     except Exception:
         _written(out, failed=True)
