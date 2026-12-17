@@ -377,3 +377,10 @@ def test_zero_amplitude_singular_mode_neither_stops_nor_fails_on_axis():
     out = trace_boozer(equilibrium(), [0., 1e-10], [0., .3], [0., 0.], [1., 1.], tmax=1e-10, timestep=1e-11,
                        n_save=3, method="rk4", perturbation=singular(amplitude=0.), compact=False, **KW)
     assert not out.axis_stopped.any() and not out.failed.any() and np.isfinite(out.states).all()
+
+
+@pytest.mark.parametrize("speed", [0., -1., np.nan, np.inf, [SPEED, 0.]])
+def test_invalid_speed_before_default_timestep(speed):
+    with pytest.raises(ValueError, match="speed"):
+        trace_boozer(equilibrium(), [.3]*2, [.2]*2, [0.]*2, [.4]*2, tmax=1e-8,
+                     n_save=3, method="rk4", perturbation=mode(), **dict(KW, speed=speed))

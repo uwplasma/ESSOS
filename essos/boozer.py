@@ -836,16 +836,16 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         birth_speed = np.broadcast_to(np.asarray(speed, float), (n,))
     except ValueError as error:
         raise ValueError("speed must be a scalar or have one value per particle") from error
-    if timestep is None and np.all(birth_speed > 0):
+    if (not all(np.ndim(x) == 0 and np.isfinite(x) for x in (mass, charge)) or not np.all(np.isfinite(birth_speed))
+            or np.any(birth_speed <= 0) or mass <= 0 or charge == 0):
+        raise ValueError("speed and mass must be positive; charge must be nonzero and finite")
+    if timestep is None:
         G = float(field.profiles(0.0)[0][1])
         timestep = 0.5 * abs(G / float(field.modB(0.0, 0.0, 0.0))) / (field.nfp * float(birth_speed.max()))
     if not (np.isfinite(tmax) and tmax > 0 and np.isfinite(timestep) and timestep > 0
             and np.ndim(n_save) == 0 and np.isfinite(n_save)
             and n_save >= 2 and n_save == int(n_save)):
         raise ValueError("tmax and timestep must be positive and finite; n_save >= 2")
-    if (not all(np.ndim(x) == 0 and np.isfinite(x) for x in (mass, charge)) or not np.all(np.isfinite(birth_speed))
-            or np.any(birth_speed <= 0) or mass <= 0 or charge == 0):
-        raise ValueError("speed and mass must be positive; charge must be nonzero and finite")
     if progress is True and os.environ.get("ESSOS_PROGRESS", "1") != "0":
         from tqdm.auto import tqdm
         bar = tqdm(total=max(int(n_save) - 1, 1), desc="Tracing", unit="interval")
