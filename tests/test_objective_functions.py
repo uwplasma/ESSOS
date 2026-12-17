@@ -904,3 +904,21 @@ def test_fullorbit_radial_drift_is_the_guiding_centre_drift_whatever_the_gyropha
     values = np.array(list(losses.values()))
     np.testing.assert_allclose(values, expected, rtol=0.03)
     assert values.max() / values.min() < 1.02
+
+
+def test_fixed_axis_example_gradient(monkeypatch):
+    from pathlib import Path
+
+    pytest.importorskip("pyqsc_jax.near_axis")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "examples" / "convergence_tests"))
+    from _fixed_axis import setup
+
+    _, coils, evaluate = setup(3, 3, 3, [1.0, 0.045], [0.0, -0.045], -0.9, 4.0, 6.0)
+    x = coils.dofs
+    direction = jnp.sin(jnp.arange(x.size) + 1.0).reshape(x.shape)
+    direction /= jnp.linalg.norm(direction)
+    (_, _), grad = evaluate(x)
+    h = 1e-6
+    fd = (evaluate(x + h * direction)[0][0] - evaluate(x - h * direction)[0][0]) / (2 * h)
+    assert abs(fd) > 1e-6
+    np.testing.assert_allclose(jnp.vdot(grad, direction), fd, rtol=1e-6, equal_nan=False)
