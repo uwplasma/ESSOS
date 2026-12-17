@@ -230,6 +230,13 @@ class TestObjectiveFunctions(unittest.TestCase):
             unitnormal=jnp.ones((2, 3, 3), dtype=jnp.float64),
         )
 
+    def test_near_axis_gradient_preserves_component_and_coordinate(self):
+        # A nonzero curl distinguishes dB_i/dx_j from its transpose.
+        matrix = jnp.array([[0., 2., 0.], [-1., 0., 0.], [0., 0., 0.]])
+        field = SimpleNamespace(dB_by_dX=jax.jacfwd(lambda x: matrix @ x))
+        target = DummyField(grad_B_axis=jnp.stack([matrix, matrix], axis=-1))
+        self.assertEqual(objf.loss_gradB_difference_coils_near_axis(field, target), 0.0)
+
     def test_near_axis_losses(self):
         points, B_nearaxis, gradB_nearaxis = objf.near_axis_field_quantities(self.field_nearaxis)
         self.assertEqual(points.shape, (3, 2))
