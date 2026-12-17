@@ -53,15 +53,24 @@ def optimize_dipoles(target, background, positions, directions, max_moment, max_
         residual = G @ x + bn0
         return 0.5 * np.sum(weights * residual**2), G.T @ (weights * residual)
 
+    # Scale only the solver inputs so its stopping tests are independent of the field and area units.
+    x0 = np.zeros(len(positions))
+    initial = float(objective(x0)[0])
+    scale = initial if initial > 0 else 1.0
+
+    def relative_objective(x):
+        value, gradient = objective(x)
+        return value / scale, gradient / scale
+
     step = [0]
 
     def report(x):
         step[0] += 1
         if progress is not None:
             progress(step[0], objective(x)[0])
-    result = minimize(objective, np.zeros(len(positions)), jac=True, method="L-BFGS-B", bounds=[(-1.0, 1.0)] * len(positions),
-                      callback=report, options=dict(maxiter=max_iterations))
-    if not np.isfinite(result.fun) or not np.all(np.isfinite(result.x)):
+    result = minimize(relative_objective, x0, jac=True, method="L-BFGS-B", bounds=[(-1.0, 1.0)] * len(positions),
+                      callback=report, options=dict(maxiter=max_iterations, gtol=1e-10, ftol=1e-14))
+    if not np.isfinite(initial) or not np.isfinite(result.fun) or not np.all(np.isfinite(result.x)):
         raise ValueError("Dipole fit produced a non-finite objective or moment")
     amplitudes = result.x * max_moment
     field = PointDipoleField(positions, amplitudes[:, None] * directions)
@@ -75,8 +84,8 @@ def optimize_dipoles(target, background, positions, directions, max_moment, max_
                     rms_Bn_T=float(np.sqrt(np.sum(w * bn**2) / w.sum())))
     from essos.fields import CombinedField
     metrics = dict(before=normal_field(background), after=normal_field(CombinedField(background, field)),
-                   objective_initial_T2_m2=float(objective(np.zeros(len(positions)))[0]),
-                   objective_final_T2_m2=float(result.fun), iterations=int(result.nit),
+                   objective_initial_T2_m2=initial,
+                   objective_final_T2_m2=float(objective(result.x)[0]), iterations=int(result.nit),
                    converged=bool(result.success), message=str(result.message),
                    dipoles=len(positions), total_moment_A_m2=float(np.sum(np.abs(amplitudes))),
                    fraction_at_bound=float(np.mean(np.abs(result.x) > 1 - 1e-6)))

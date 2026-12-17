@@ -142,3 +142,34 @@ def test_dipoles_reject_nonfinite_optimizer_output(monkeypatch):
         monkeypatch.setattr("scipy.optimize.minimize", lambda *args, result=result, **kwargs: result)
         with pytest.raises(ValueError, match="non-finite objective or moment"):
             optimize_dipoles(target, toroidal_field(1.0, 1.0), positions, directions, 1e4)
+
+
+def test_dipole_fit_scales_with_field_and_reports_physical_objectives():
+    wout = Path(__file__).resolve().parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    target = SurfaceRZFourier.from_vmec(Vmec(str(wout)), s=1, ntheta=4, nphi=8, close=False)
+    positions, directions = dipole_sites(target, 0.1)
+
+    def fit(scale):
+        history = []
+        _, amplitudes, metrics = optimize_dipoles(
+            target, toroidal_field(scale, 1.0), positions, directions, scale * 1e4,
+            max_iterations=5, progress=lambda i, value: history.append(value))
+        assert history and history[-1] < metrics["objective_initial_T2_m2"]
+        expected = 0.5 * float(target.area) * metrics["after"]["rms_Bn_T"]**2
+        np.testing.assert_allclose([metrics["objective_final_T2_m2"], history[-1]], expected, rtol=1e-9, atol=0)
+        return amplitudes / scale
+
+    np.testing.assert_allclose(fit(1e-6), fit(1.), rtol=1e-7, atol=1e-7)
+
+
+def test_dipole_fit_accepts_exactly_tangent_background(monkeypatch):
+    from types import SimpleNamespace
+
+    target = SimpleNamespace(gamma=jnp.array([[[1., 0., 0.]]]), unitnormal=jnp.array([[[1., 0., 0.]]]),
+                             area_element=jnp.ones((1, 1)), area=1.)
+    monkeypatch.setattr("essos.dipoles.B_on_surface", lambda surface, field: jnp.array([[[0., 1., 0.]]]))
+    positions, directions = dipole_sites(target, 0.1)
+    _, amplitudes, metrics = optimize_dipoles(target, toroidal_field(1., 1.), positions, directions, 1.)
+    assert metrics["iterations"] == 0 and metrics["converged"]
+    assert metrics["objective_initial_T2_m2"] == metrics["objective_final_T2_m2"] == 0
+    np.testing.assert_array_equal(amplitudes, [0.])

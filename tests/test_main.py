@@ -634,7 +634,8 @@ def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
                 output=dict(directory=str(tmp_path), figures=False))
     fit = run(case, INPUTS, "fit")["dipoles"]
     assert fit["background"].endswith(" coils")
-    assert fit["objective_final_T2_m2"] <= fit["objective_initial_T2_m2"]
+    assert fit["iterations"] > 0
+    assert fit["objective_final_T2_m2"] < fit["objective_initial_T2_m2"]
     with np.load(tmp_path / "fit_dipoles.npz") as data:
         moments = data["moments_A_m2"]
         assert moments.shape == data["positions_m"].shape == (32, 3)
