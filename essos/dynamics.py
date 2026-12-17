@@ -1923,10 +1923,12 @@ class Tracing():
         """``solve(y0, keys)`` with the results of ``_pool_solve``, from the coil kernels."""
         model = "gc" if self.model == "GuidingCenterAdaptative" else "lorentz"
 
+        batch = coil_kernel.batch_solver(
+            self.field, self.particles.mass, self.particles.charge, self.particles.energy, model, self.times,
+            self.timestep, self.rtol, self.atol, self.max_steps)
+
         def solve(y0, keys):
-            ys, t_end, y_end, hit, failed = coil_kernel.trace(
-                self.field, self.particles.mass, self.particles.charge, self.particles.energy, model, y0, self.times,
-                self.timestep, self.rtol, self.atol, self.max_steps)
+            ys, t_end, y_end, hit, failed = batch(y0)
             return ys, hit, t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
         return solve
 

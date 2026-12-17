@@ -227,3 +227,21 @@ def test_magnetic_moment_state_stays_on_the_general_solver(capsys):
     assert "magnetic moment" in capsys.readouterr().err
     assert tr.trajectories.shape[-1] == 5
     assert np.isfinite(np.asarray(tr.trajectories)).all()
+
+
+def test_one_kernel_build_for_padded_batches(monkeypatch):
+    particles = _particles([[0.3, 0.1, 0.1], [0.2, -0.2, -0.1], [0.1, 0.3, 0.2]], [0.3, -0.6, 0.9])
+    field = _circle()
+    model = "GuidingCenterAdaptative"
+    expected = _tracing(field, particles, model, True).trajectories
+    build = coil_kernel._coil_solver
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs["model"])
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(coil_kernel, "_coil_solver", counted)
+    actual = _tracing(field, particles, model, True, particle_batch_size=2)
+    assert calls == ["gc"]
+    np.testing.assert_allclose(actual.trajectories, expected, rtol=1e-12, atol=1e-12)

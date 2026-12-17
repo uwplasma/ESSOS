@@ -99,7 +99,8 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     def settle(s, h, y1, e, ks):
         """Accept or reject the step of slot ``s``: its new state and a code (0 on, 1 end, 2 crossing, 3 failed before acceptance, 4 failed after acceptance)."""
         g0, g1 = s["g"], values(s["t"] + h, y1)
-        ok = jnp.isfinite(y1).all() & jnp.isfinite(e) & jnp.isfinite(g1).all()  # a NaN criterion is a failure, not a crossing
+        valid_start = jnp.isfinite(g0).all()
+        ok = valid_start & jnp.isfinite(y1).all() & jnp.isfinite(e) & jnp.isfinite(g1).all()
         m = jnp.minimum(jnp.abs(g0), jnp.abs(g1))  # a shallow crossing inside the step, see the docstring
         coarse = jnp.any((g0 * g1 > 0) & (m > 1e-10) & (jnp.abs(g1 - g0) > 0.5 * m))
         accept = ok & (e <= 1) & ~coarse
@@ -109,7 +110,8 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
         last = h >= tmax - s["t"]
         crossed = accept & jnp.any(g0 * g1 <= 0)
         stalled = ~(h1 > 8 * eps * jnp.abs(s["t"]))  # as dynamics._EventSteps: a step that cannot advance time
-        stalled |= s["trials"] + 1 >= max_steps
+        # A smaller trial cannot repair the level at the unchanged starting point.
+        stalled |= ~valid_start | (s["trials"] + 1 >= max_steps)
         code = jnp.where(crossed, 2, jnp.where(accept & last, 1, jnp.where(stalled, jnp.where(accept, 4, 3), 0)))
         new = dict(s, t=jnp.where(accept, jnp.where(last, tmax, s["t"] + h), s["t"]), y=jnp.where(accept, y1, s["y"]),
                    h=h1, k=jnp.where(accept, ks[-1], s["k"]), ep=jnp.where(accept, e, s["ep"]),

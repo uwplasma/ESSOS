@@ -277,13 +277,23 @@ def trace(field, mass, charge, energy, model, y0, times, dt0, rtol, atol, max_st
     A failed orbit (step budget spent, a step that cannot advance, or a non-finite state or level) has hit False and a
     non-finite end state when its last trial was non-finite.
     """
-    n = y0.shape[1]
+    solve = batch_solver(field, mass, charge, energy, model, times, dt0, rtol, atol, max_steps, event)
+    return solve(y0)
+
+
+def batch_solver(field, mass, charge, energy, model, times, dt0, rtol, atol, max_steps, event=None):
+    """Build one mapped kernel for all equally padded batches of a trace."""
     size = _PADDED[model]
     solve = jax.jit(jax.vmap(_coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
                                           model=model, event=event)))
-    ys, t, y, status = solve(jnp.pad(y0, ((0, 0), (0, size - n))))
-    y = jnp.where((status == 4)[:, None], jnp.nan, y)[:, :n]
-    return ys[..., :n], t, y, status == 1, (status >= FAILED)
+
+    def batch(y0):
+        n = y0.shape[1]
+        ys, t, y, status = solve(jnp.pad(y0, ((0, 0), (0, size - n))))
+        y = jnp.where((status == 4)[:, None], jnp.nan, y)[:, :n]
+        return ys[..., :n], t, y, status == 1, (status >= FAILED)
+
+    return batch
 
 
 @lru_cache(maxsize=1)

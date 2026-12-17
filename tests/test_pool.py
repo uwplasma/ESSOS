@@ -393,3 +393,14 @@ def test_vmec_pool_separates_nonfinite_from_exhausted_and_lost(monkeypatch):
     np.testing.assert_array_equal(result["failed"], [True, True, False])
     np.testing.assert_array_equal(result["boundary_hits"], [False, False, True])
     np.testing.assert_array_equal(result["nonfinite"], [True, False, False])
+
+
+def test_nonfinite_launch_level_fails_only_its_own_orbit():
+    def level(t, y):
+        return jnp.where((t == 0) & (y < 0), jnp.nan, 1.)
+
+    _, times, states, hit, failed = trace(lambda t, y: jnp.zeros_like(y),
+                                          [[-1.], [1.]], level)
+    assert failed.tolist() == [True, False] and not hit.any()
+    np.testing.assert_array_equal(times, [0., 2.])
+    assert jnp.isnan(states[0]).all() and states[1, 0] == 1.
