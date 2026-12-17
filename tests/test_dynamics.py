@@ -2825,6 +2825,8 @@ def test_weighted_birth_profile_gradient():
         sqrtg = staticmethod(lambda x: 1.0)
 
     key = jax.random.key(8)
+    with pytest.raises(ValueError, match="at least one marker"):
+        sample_births(Uniform(), 0, key, weighted=True)
 
     def mean_s(t):
         births, weights = sample_births(Uniform(), 512, key, temperature_keV=lambda s: t * (1 - s), weighted=True)
