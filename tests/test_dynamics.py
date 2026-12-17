@@ -2836,3 +2836,27 @@ def test_neutral_table_energy_warning_is_checked_only_for_concrete_energies():
     with pytest.warns(UserWarning, match="Mean electron energy 20 eV"):
         speed = check(20.*ELEMENTARY_CHARGE)
     np.testing.assert_allclose(jax.jit(check)(20.*ELEMENTARY_CHARGE), speed)
+
+
+def test_weighted_birth_profile_gradient():
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        sqrtg = staticmethod(lambda x: 1.0)
+
+    key = jax.random.key(8)
+    with pytest.raises(ValueError, match="at least one marker"):
+        sample_births(Uniform(), 0, key, weighted=True)
+
+    def mean_s(t):
+        births, weights = sample_births(Uniform(), 512, key, temperature_keV=lambda s: t * (1 - s), weighted=True)
+        return weights @ births[:, 0]
+
+    g = jax.jit(jax.grad(mean_s))(11.5)
+    assert abs(g) > 1e-5
+    for h in (1e-2, 1e-3):
+        np.testing.assert_allclose(g, (mean_s(11.5 + h) - mean_s(11.5 - h)) / (2*h), rtol=2e-6)
+    assert jnp.isnan(mean_s(0.))
+    surface, w = sample_births(Uniform(), 7, key, s=.3, weighted=True)
+    np.testing.assert_allclose(surface[:, 0], .3)
+    np.testing.assert_allclose(w, 1/7)
