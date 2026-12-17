@@ -20,6 +20,7 @@ from essos.coil_perturbation import perturb_curves_systematic, perturb_curves_st
 
 ########################## NEAR-AXIS FIELD LOSSES ##########################
 def near_axis_field_quantities(field_nearaxis):
+    """Return points, fields and gradients with gradB[n, i, j] = dB_i/dx_j."""
     Raxis = field_nearaxis.R0
     Zaxis = field_nearaxis.Z0
     phi = field_nearaxis.phi
@@ -27,7 +28,7 @@ def near_axis_field_quantities(field_nearaxis):
     Yaxis = Raxis*jnp.sin(phi)
     points = jnp.array([Xaxis, Yaxis, Zaxis])
     B_nearaxis = field_nearaxis.B_axis.T
-    gradB_nearaxis = field_nearaxis.grad_B_axis.T
+    gradB_nearaxis = jnp.moveaxis(field_nearaxis.grad_B_axis, -1, 0)
     return points, B_nearaxis, gradB_nearaxis
 
 
