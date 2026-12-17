@@ -1891,13 +1891,21 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _default_trace_precision(self):
+        dtype = jnp.asarray(0.0).dtype
+        return (self.initial_conditions.dtype == dtype and self.times.dtype == dtype
+                and jnp.asarray(self.timestep).dtype == dtype)
+
     def _trace_backend(self, traced):
         if self.collision_solver == "native":
             if self.model != "GuidingCenterCollisionsMuAdaptative":
                 raise ValueError("collision_solver='native' requires GuidingCenterCollisionsMuAdaptative")
-            if (traced or self.condition is not _never or self.solver is not None or self._axis_regular
+            if (traced or self.condition is not _never or self.solver is not None
+                    or getattr(self.field, "coordinates", "cartesian") != "cartesian"
                     or getattr(self.species, "has_neutrals", False) or isinstance(self.field, TimeDependentField)):
                 return "Diffrax", "native collisions need untraced Cartesian Coulomb orbits without events or a solver"
+            if not self._default_trace_precision():
+                return "Diffrax", "nondefault state or time dtype"
             return "native collisions", None
         if self.model == "FullOrbit_Boris":
             return "Boris", None
@@ -1911,9 +1919,7 @@ class Tracing():
             return "Diffrax", "custom criterion"
         if self.exterior_field is not None or self.wall is not None:
             return "Diffrax", "VMEC exterior field or wall"
-        dtype = jnp.asarray(0.0).dtype
-        if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
-                or jnp.asarray(self.timestep).dtype != dtype):
+        if not self._default_trace_precision():
             return "Diffrax", "nondefault state or time dtype"
         return "slot pool", None
 

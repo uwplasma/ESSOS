@@ -973,3 +973,20 @@ def test_kick_rejects_nonfinite_coefficients(monkeypatch):
 
     result = jax.jit(jax.vmap(kick))(jnp.arange(5))
     assert jnp.isnan(result[:4]).all() and jnp.isfinite(result[4]).all()
+
+
+@pytest.mark.parametrize("case", ["float32", "near-axis"])
+def test_native_collision_fallback_matches_diffrax(case, monkeypatch):
+    from essos.dynamics import Particles
+
+    species, markers = _electron_on_heavy_ions(1)
+    if case == "float32":
+        markers = Particles(X0[None].astype(jnp.float32), jnp.full(1, 0.6, dtype=jnp.float32),
+                            mass=markers.mass, charge=markers.charge, energy=markers.energy)
+    else:
+        monkeypatch.setattr(FIELD, "coordinates", "near-axis", raising=False)
+    expected, _ = _adaptive_mu_trace(species, markers, 1e-7)
+    actual, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native")
+    assert trace._trace_backend(False)[0] == "Diffrax"
+    assert not trace.failed.any()
+    np.testing.assert_array_equal(actual, expected)

@@ -26,7 +26,8 @@ For collisional guiding centres in a coil field, add ``spatial_diffusion = true`
 to include the local cross-field displacement from Coulomb collisions. The default updates velocity
 only. For adaptive guiding centres in a static Cartesian field with Coulomb collisions and no
 stopping event, set ``collision_solver = "native"`` in ``[trace]`` to use SOLVAX for the orbit step.
-The default ``"diffrax"`` also handles VMEC, stopping events and differentiated traces. The two
+Tracing falls back to the default ``"diffrax"`` for non-Cartesian fields, stopping events,
+differentiated traces, or state and time arrays outside the default JAX precision. The two
 solvers use different random paths for a given seed. Compare statistics over many particles.
 Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
 because the displacement changes the number of random increments per step.
