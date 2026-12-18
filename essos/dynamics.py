@@ -1530,6 +1530,8 @@ class Tracing():
         # attribute, so it is resolved at trace time and does not affect
         # differentiability of the traced trajectories.
         self.solver = solver
+        use_boundary = (isinstance(boundary, SurfaceClassifier)
+                        and getattr(self.field, "coordinates", None) == "cartesian")
         if condition is None:
             self.condition = _never
             if isinstance(field, MRXField):
@@ -1537,17 +1539,13 @@ class Tracing():
             elif isinstance(field, Vmec):
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
-            elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
-                self._stop_boundary = boundary  # the stop event is the crossing of this surface, see loss_fraction
-                if model in _GUIDING_CENTER_COLLISION_MODELS:
-                    def condition_BioSavart(t, y, args, **kwargs):
-                        xx, yy, zz, _,_ = y
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.                      
-                else:
-                    def condition_BioSavart(t, y, args, **kwargs):                      
-                        xx, yy, zz = y[:3]
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.        
-                self.condition = condition_BioSavart                
+            elif use_boundary:
+                self._stop_boundary = boundary
+
+                def surface_event(t, y, args, **kwargs):
+                    return boundary.evaluate_xyz(y[:3])
+
+                self.condition = surface_event
         elif self._axis_regular:
             self.condition = tree_util.tree_map(
                 lambda c: lambda t, y, args, **kwargs: c(t, _from_axis_regular(y), args, **kwargs),
@@ -1660,8 +1658,6 @@ class Tracing():
                 lambda xyz: vmap(lambda point: self.field.to_xyz(point))(xyz)
             )(trajectory_points)
         
-        use_boundary = (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) \
-            and isinstance(boundary, SurfaceClassifier)
         if isinstance(field, Vmec) or use_boundary:
             result = self.loss_fraction(boundary if use_boundary else None)
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]
