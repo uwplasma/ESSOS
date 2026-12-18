@@ -22,11 +22,6 @@ pitch. A list such as ``s = [0.3, 0.6]`` gives particle ``i`` the surface ``s[i 
 orbit counts as lost at once. The same ``[field]`` table with an empty ``[optimize]`` table optimizes coils for
 that boundary instead.
 
-For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
-to include the local cross-field displacement from Coulomb collisions. The default updates velocity
-only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
-because the displacement changes the number of random increments per step.
-
 ``scale_to_aries_cs`` in ``[field]`` is true by default for a wout without coils. Scaling sets the volume-rms ``|B|``
 of the wout (its ``volavgB``) to 5.8646 T and its minor radius ``Aminor_p`` to 1.7044 m. The equilibrium is the similar
 configuration with every length times ``a_target / Aminor_p`` and the field times ``5.8646 T / volavgB``, so ``s``,
@@ -35,6 +30,11 @@ the rotational transform and beta do not change. Coils have a size of their own:
 currents give its on-axis field; an ``electric_field`` file keeps its units, ``Er`` in V/m of the scaled device. The
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
 like the reactor-scale files of the examples, has factors of 1.
+
+For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
+to include the local cross-field displacement from Coulomb collisions. The default updates velocity
+only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+because the displacement changes the number of random increments per step.
 
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
