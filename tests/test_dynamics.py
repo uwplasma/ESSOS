@@ -645,19 +645,58 @@ def test_zero_valued_user_electric_field_gives_mu_state():
 
 
 def test_electric_field_flux_reads_er_and_maps_to_s():
-    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), zero on the axis; the bundled Er.h5."""
+    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), using the bundled Er.h5."""
     pytest.importorskip("h5py")
     from essos.electric_field import Electric_field_flux
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     efield = Electric_field_flux(str(Path(WOUT_QA).parent / "Er.h5"), vmec)
     rho, Er = np.asarray(efield.rho), np.asarray(efield.Er)
     E_s = [float(efield.E_covariant(jnp.array([r**2, 0.3, 0.1]))[0]) for r in rho[[0, 10, 40]]]
-    np.testing.assert_allclose(E_s, [0.0, *(Er[[10, 40]] * vmec.Aminor_p / (2 * rho[[10, 40]]))], rtol=1e-12)
+    samples = Er[1:] * vmec.Aminor_p / (2 * rho[1:])
+    axis = samples[0] - rho[1]**2 * (samples[1] - samples[0]) / (rho[2]**2 - rho[1]**2)
+    np.testing.assert_allclose(E_s, [axis, samples[9], samples[39]], rtol=1e-12)
     # left='extrapolate' is JAX's extension of np.interp: linear below the first sample; above the last, the edge value.
     s_grid, E_grid = np.asarray(efield.rho) ** 2, np.asarray(efield.Es)
     below = E_grid[0] - 0.01 * (E_grid[1] - E_grid[0]) / (s_grid[1] - s_grid[0])
     got = [float(efield.E_covariant(jnp.array([s, 0.3, 0.1]))[0]) for s in (-0.01, 1.2)]
     np.testing.assert_allclose(got, [below, E_grid[-1]], rtol=1e-12)
+
+
+@pytest.mark.parametrize("radii", [[0., .1, .3, 1.], [.1, .3, 1.], [0., .5]])
+def test_electric_field_flux_regular_limit(tmp_path, radii):
+    from types import SimpleNamespace
+    from essos.electric_field import Electric_field_flux
+
+    h5py = pytest.importorskip("h5py")
+    rho = np.array(radii)
+    slope = 0. if len(rho) == 2 else -3.
+    path = tmp_path / "profile.h5"
+    with h5py.File(path, "w") as f:
+        f["rho"] = rho
+        f["Er"] = 2 * rho * (4 + slope * rho**2) / 1.7
+    field = Electric_field_flux(path, SimpleNamespace(Aminor_p=1.7))
+
+    def value(s):
+        return field.E_covariant(jnp.array([s, 0., 0.]))[0]
+
+    for s in (0., .005, .01, .04):
+        assert float(value(s)) == pytest.approx(4 + slope * s)
+    h = 1e-6
+    fd = (value(.005 + h) - value(.005 - h)) / (2 * h)
+    assert float(jax.grad(value)(.005)) == pytest.approx(float(fd), abs=1e-8)
+
+
+def test_electric_field_flux_rejects_duplicate_radii(tmp_path):
+    from types import SimpleNamespace
+    from essos.electric_field import Electric_field_flux
+
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "duplicate.h5"
+    with h5py.File(path, "w") as f:
+        f["rho"] = [0., 0., 1.]
+        f["Er"] = [0., 0., 1.]
+    with pytest.raises(ValueError, match="increasing"):
+        Electric_field_flux(path, SimpleNamespace(Aminor_p=1.))
 
 
 def test_vmec_guiding_center_energy_with_electric_potential():

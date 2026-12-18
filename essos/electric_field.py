@@ -13,23 +13,35 @@ class Electric_field_flux():
 
     The file needs datasets ``rho`` (normalized minor radius) and ``Er``.
     ``E_covariant`` returns ``(E_s, 0, 0)``, with ``E_s = Er / (2 rho) * a``
-    and ``a`` the VMEC ``Aminor_p``; ``E_s`` is set to zero on the axis.
+    and ``a`` the VMEC ``Aminor_p``. For a regular field, ``Er`` vanishes
+    linearly or faster at the axis. Estimate the axis limit of ``E_s``
+    by linear extrapolation in ``s`` from the first two positive radii,
+    or by the sole positive sample for a two-point grid starting at zero.
     ``Er`` must be in V/m: the guiding-center force adds ``-q E_s`` in J to ``mu dB/ds``.
     The bundled ``examples/input_files/Er.h5`` carries no unit, so its unit is not established.
     Needs ``h5py`` (``pip install 'essos[efield]'``).
     """
     def __init__(self, Er_filename, vmec):
         self.Er_filename = Er_filename
+        import numpy as np
         from h5py import File
         with File(self.Er_filename, 'r') as h5:
-            self.rho = jnp.array(h5['rho'][()])
+            rho = h5['rho'][()]
+            self.rho = jnp.array(rho)
             self.Er = jnp.array(h5['Er'][()])
         self.E_theta = 0.0 * self.Er
         self.E_phi = 0.0 * self.Er
         self.Aminor_p = vmec.Aminor_p
-        self.Es = self.Er * 0.5 / self.rho * self.Aminor_p
-        # Setting E_s(0) = 0, because the transformation is singular
-        self.Es = self.Es.at[0].set(0.0)
+        if (self.rho.ndim != 1 or self.Er.shape != self.rho.shape or self.rho.size < 2
+                or rho[0] < 0 or not np.all(np.isfinite(rho)) or not np.all(rho[1:] > rho[:-1])):
+            raise ValueError("Expected matching Er and rho vectors with at least two increasing nonnegative radii.")
+        self.Es = self.Er * 0.5 / jnp.where(self.rho == 0, 1., self.rho) * self.Aminor_p
+        if rho[0] == 0:
+            axis = self.Es[1]
+            if self.rho.size > 2:
+                s1, s2 = self.rho[1:3] ** 2
+                axis -= s1 * (self.Es[2] - self.Es[1]) / (s2 - s1)
+            self.Es = self.Es.at[0].set(axis)
 
     @partial(jit, static_argnames=['self'])
     def E_covariant(self, points):
