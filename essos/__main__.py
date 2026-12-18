@@ -92,6 +92,7 @@ KINDS = {
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
     "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
+    "collision_solver": ('"native" or "diffrax"', lambda v: v in ("native", "diffrax")),
     "model": ('"guiding_center", "full_orbit" or "field_line"',
               lambda v: v in ("guiding_center", "full_orbit", "field_line")),
 }
@@ -170,6 +171,8 @@ SCHEMA = {
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),
+        "collision_solver": Key("collision_solver", Library("Tracing", "collision_solver"), "",
+                                "native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise"),
         "spatial_diffusion": Key("flag", Library("Tracing", "spatial_diffusion"), "",
                                  "collisions: the cross-field step of the guiding centre (requires coils and species)"),
     },
@@ -203,7 +206,7 @@ LINE_ONLY = {"toroidal_turns"}
 PARTICLE_ONLY = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
                  "charge_e", "pitch", "timestep_s"}
 TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps",
-           "spatial_diffusion": "spatial_diffusion"}
+           "spatial_diffusion": "spatial_diffusion", "collision_solver": "collision_solver"}
 PARTICLES = {"energy_eV": ("energy", "ONE_EV"), "mass_amu": ("mass", "ATOMIC_MASS_UNIT"),
              "charge_e": ("charge", "ELEMENTARY_CHARGE")}
 
@@ -300,6 +303,8 @@ def check(parameters, folder="."):
     if trace is None:
         return
     model = trace.get("model", "guiding_center")
+    if trace.get("collision_solver") == "native" and (not species or model != "guiding_center"):
+        raise ValueError("[trace] collision_solver = 'native' requires guiding_center with [[species]]")
     if trace.get("spatial_diffusion") and (not species or model != "guiding_center" or
                                             not ("coils" in field or "optimize" in parameters)):
         raise ValueError("[trace] spatial_diffusion requires guiding_center with coils and [[species]]")
