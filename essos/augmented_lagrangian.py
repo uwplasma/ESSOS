@@ -545,10 +545,10 @@ def apply_mu_tolerance_per_constraint(constraint_dict, grad_dict, constraint_inf
         )
     
     elif model_lagrangian == 'Squared':
-        # For Squared lagrangian: lambda update differs
+        # The projected residual gives the dual step before weighting or reduction.
         updated_dict = jax.tree_util.tree_map(
             lambda x, y: LagrangeMultiplier(
-                jnp.where(is_satisfied, x.penalty * (y.value - x.value / x.penalty), 0.0 * x.value),  # lambda update
+                jnp.where(is_satisfied, -x.penalty * constraint_info, 0.0 * x.value),  # lambda update
                 jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),  # penalty change
                 jnp.where(is_satisfied, -x.omega+omega_updated, -x.omega+omega_updated_false),  # omega
                 jnp.where(is_satisfied, -x.eta+eta_updated, -x.eta+eta_updated_false),  # eta
@@ -615,7 +615,7 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
     else:
         grad_map_full = grad_dicts_map
 
-    def _update_single(cdict, gdict):
+    def _update_single(cdict, gdict, residual=None):
         if model_lagrangian == 'Standard':
             return jax.tree_util.tree_map(
                 lambda x, y: LagrangeMultiplier(
@@ -630,7 +630,7 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
         else:
             return jax.tree_util.tree_map(
                 lambda x, y: LagrangeMultiplier(
-                    jnp.where(is_satisfied, x.penalty * (y.value - x.value / x.penalty), 0.0 * x.value),
+                    jnp.where(is_satisfied, x.penalty * (y.value - x.value / x.penalty if residual is None else -residual), 0.0 * x.value),
                     jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),
                     jnp.where(is_satisfied, -x.omega + omega_updated, -x.omega + omega_updated_false),
                     jnp.where(is_satisfied, -x.eta + eta_updated, -x.eta + eta_updated_false),
@@ -640,8 +640,9 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
             )
 
     # Map over constraint dicts, treating dicts as leaves (not LagrangeMultipliers)
-    updated_map = jax.tree_util.tree_map(_update_single, constraint_dicts_map, grad_map_full, is_leaf=lambda x: isinstance(x, dict))
-    return updated_map
+    residuals = () if constraint_infos_map is None else (constraint_infos_map,)
+    return jax.tree_util.tree_map(_update_single, constraint_dicts_map, grad_map_full, *residuals,
+                                  is_leaf=lambda x: isinstance(x, dict))
 
 
 
@@ -716,8 +717,12 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
     history_size=10,           #L-BFGS memory of the inner solve
     **kargs,                   #Extra key arguments for loss
 ):
+    """Minimize a signed scalar or the Euclidean norm of an array in Standard mode.
 
-
+    Squared mode minimizes the squared norm in either case. Constraint weights
+    scale the primal loss. The Squared multiplier step uses the projected
+    violation directly so the previous multiplier retains unit coefficient.
+    """
     @jax.jit
     def init_fn(params,**kargs):
         main_params,lagrange_params=params
@@ -729,7 +734,8 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
 
     if model_lagrangian=='Standard':
         def lagrangian(main_params,lagrange_params,**kargs):
-            main_loss = optax.safe_norm(loss(main_params,**kargs), 0.)
+            value = jnp.asarray(loss(main_params, **kargs))
+            main_loss = value if value.ndim == 0 and not jnp.iscomplexobj(value) else optax.safe_norm(value, 0.)
             mdmm_loss, inf = constraints.loss(lagrange_params, main_params)  
             return  main_loss+mdmm_loss, (main_loss,main_loss+mdmm_loss, inf)
     elif model_lagrangian=='Squared':

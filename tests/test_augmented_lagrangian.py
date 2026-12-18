@@ -405,3 +405,31 @@ def test_alm_lbfgs_reports_whether_the_inner_solve_converged():
         params, state, gradient, info = solver.update(params, state, gradient, info)
         assert bool(info[3]["converged"]) is converged
         assert 1 <= int(info[3]["steps"]) <= inner_maxiter
+
+
+def test_standard_signed_scalar_minimum():
+    x = jnp.array([-0.5])
+    constraint = ineq(lambda x: x[0] + 2.)
+    solver = ALM_model_lbfgs(constraint, loss=lambda x: x[0])
+    params = x, constraint.init(x)
+    state, grad, info = solver.init(params)
+    for _ in range(25):
+        params, state, grad, info = solver.update(params, state, grad, info)
+    assert float(params[0][0]) == pytest.approx(-2., abs=1e-5)
+    assert float(info[0]) == pytest.approx(-2., abs=1e-5)
+
+
+@pytest.mark.parametrize("mu", ["Mu_Tolerance", "Mu_Adaptative_1"])
+@pytest.mark.parametrize("equality", [True, False])
+def test_squared_weight_does_not_multiply_dual_iterate(mu, equality):
+    x = jnp.array([3.])
+    build = eq if equality else ineq
+    sign = 1. if equality else -1.
+    constraint = build(lambda x: sign * (x[0] - 1.), model_lagrangian="Squared", weight=3., multiplier=2.)
+    solver = ALM_model_lbfgs(constraint, loss=lambda x: x - 3., model_lagrangian="Squared", model_mu=mu)
+    params = x, constraint.init(x)
+    state, grad, info = solver.init(params)
+    for _ in range(25):
+        params, state, grad, info = solver.update(params, state, grad, info)
+    assert float(params[0][0]) == pytest.approx(1., abs=1e-5)
+    assert float(params[1]["lambda"].value) == pytest.approx(-sign * 4./3., abs=1e-4)
