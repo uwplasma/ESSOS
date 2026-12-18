@@ -419,17 +419,49 @@ def test_standard_signed_scalar_minimum():
     assert float(info[0]) == pytest.approx(-2., abs=1e-5)
 
 
-@pytest.mark.parametrize("mu", ["Mu_Tolerance", "Mu_Adaptative_1"])
+@pytest.mark.parametrize("mu", ["Mu_Tolerance", "Mu_Adaptative_1", "Mu_Adaptative_2"])
 @pytest.mark.parametrize("equality", [True, False])
-def test_squared_weight_does_not_multiply_dual_iterate(mu, equality):
+@pytest.mark.parametrize("mode", ["Standard", "Squared"])
+def test_weight_does_not_multiply_dual_iterate(mu, equality, mode):
     x = jnp.array([3.])
     build = eq if equality else ineq
     sign = 1. if equality else -1.
-    constraint = build(lambda x: sign * (x[0] - 1.), model_lagrangian="Squared", weight=3., multiplier=2.)
-    solver = ALM_model_lbfgs(constraint, loss=lambda x: x - 3., model_lagrangian="Squared", model_mu=mu)
+    constraint = build(lambda x: sign * (x[0] - 1.), model_lagrangian=mode, weight=3., multiplier=2.)
+
+    def loss(x):
+        return (x[0] - 3.) ** 2 if mode == "Standard" else x - 3.
+
+    solver = ALM_model_lbfgs(constraint, loss=loss, model_lagrangian=mode, model_mu=mu)
     params = x, constraint.init(x)
     state, grad, info = solver.init(params)
     for _ in range(25):
         params, state, grad, info = solver.update(params, state, grad, info)
     assert float(params[0][0]) == pytest.approx(1., abs=1e-5)
     assert float(params[1]["lambda"].value) == pytest.approx(-sign * 4./3., abs=1e-4)
+
+
+@pytest.mark.parametrize("mu", ["Mu_Tolerance", "Mu_Adaptative_1", "Mu_Adaptative_2"])
+@pytest.mark.parametrize("mode", ["Standard", "Squared"])
+def test_inactive_weighted_inequality_projects_multiplier_to_zero(mu, mode):
+    x = jnp.array([3.])
+    constraint = ineq(lambda x: x[0] - 1., model_lagrangian=mode, weight=3., multiplier=0.25)
+    solver = ALM_model_lbfgs(constraint, loss=lambda x: x - 3., model_lagrangian=mode, model_mu=mu)
+    params = x, constraint.init(x)
+    state, grad, info = solver.init(params)
+    for _ in range(3):
+        params, state, grad, info = solver.update(params, state, grad, info)
+        # The decrease policy can raise the penalty before accepting a dual step.
+        assert float(params[1]["lambda"].value) >= 0.
+    assert float(params[1]["lambda"].value) == 0.
+
+
+@pytest.mark.parametrize("mode", ["Standard", "Squared"])
+def test_direct_dual_gradient_without_residual(mode):
+    from essos.augmented_lagrangian import apply_mu_tolerance_all_constraints
+
+    constraint = eq(lambda x: x, model_lagrangian=mode, multiplier=2.)
+    x = jnp.array(0.25)
+    params = constraint.init(x)
+    grad = jax.grad(lambda p: constraint.loss(p, x)[0])(params)
+    updates = apply_mu_tolerance_all_constraints(params, grad, model_lagrangian=mode)
+    assert float(updates["lambda"].value) == pytest.approx(-0.25)
