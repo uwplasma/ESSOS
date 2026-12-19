@@ -2198,7 +2198,8 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
     assert float(tracing.loss_fractions[-1]) == 1.0
 
 
-def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge():
+@pytest.mark.parametrize("external", [False, True])
+def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge(external):
     """Newton cycles on sign(d) sqrt|d| (the kinks of an interpolated signed distance do the same): the solve ends with
     nonlinear_max_steps_reached inside the step that crosses the boundary. The orbit has reached it, so it is lost at
     that time and not failed. 39 of 128 alphas born at s = 0.8 in fitted coils ended like this."""
@@ -2219,8 +2220,11 @@ def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_
 
     jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
     coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    from essos.fields import ExternalField
+
     boundary = Kinked()
-    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
+    field = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([1., 0., 0.]), xyz.shape)) if external else Field(coils)
+    tracing = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
                       maxtime=0.4, timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6)
     assert tracing.stopped.tolist() == [True, False] and tracing.failed.tolist() == [False, False]
     assert int(tracing.total_particles_lost) == 1 and int(tracing.total_particles_unresolved) == 0
