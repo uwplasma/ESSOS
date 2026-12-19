@@ -347,7 +347,7 @@ def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
     assert seen == [True]
 
 
-def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch):
+def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blocks(monkeypatch, capsys):
     """The VMEC path takes the same width: on CPU devices one slot at a time, with the end states, fates and loss
     times of the vmapped blocks up to lane rounding over a short trace."""
     from pathlib import Path
@@ -366,9 +366,41 @@ def test_a_vmec_trace_on_cpu_steps_one_slot_at_a_time_with_the_orbits_of_the_blo
         monkeypatch.setattr(pool, "trace", record)
         _compiled_solver.cache_clear()  # a cached solve would not reach the pool again
         return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5,
-                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False)
+                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False, gpu_kernel=serial)
     blocks, one = run(False), run(True)
+    assert capsys.readouterr().err.count("it needs a coil field") == 1
     assert seen == [True, True]  # CPU placement asks for one slot at a time
     np.testing.assert_array_equal(one.lost_times >= 0, blocks.lost_times >= 0)
     # rtol 1e-8 per step: the lanes differ at rounding, which this short trace grows to about 2e-9 (measured)
     np.testing.assert_allclose(one.trajectories, blocks.trajectories, rtol=1e-7, atol=1e-12)
+
+
+def test_vmec_pool_separates_nonfinite_from_exhausted_and_lost(monkeypatch):
+    from types import SimpleNamespace
+
+    def trace(rhs, chart, times, *args, **kwargs):
+        # Nonfinite endpoint, finite budget failure, and an outside launch.
+        end = chart.at[0].set(jnp.nan).at[2].set(jnp.nan)
+        return chart[:, None], jnp.ones(3), end, jnp.zeros((3, 1), bool), jnp.ones(3, bool)
+
+    monkeypatch.setattr(pool, "trace", trace)
+    obj = SimpleNamespace(field=SimpleNamespace(to_xyz=lambda x: x), exterior_field=None,
+                          _vmec_to_exterior=lambda y: (y, y[0]), times=jnp.zeros(1),
+                          timestep=0.1, max_steps=1, maxtime=1., model="GuidingCenterAdaptative")
+    starts = jnp.zeros((3, 4)).at[:, 0].set(jnp.array([0.5, 0.5, 1.1]))
+    output = Tracing._pool_vmec(obj, None, starts, None, None, None, ())
+    result = Tracing._vmec_results(obj, output)
+    np.testing.assert_array_equal(result["failed"], [True, True, False])
+    np.testing.assert_array_equal(result["boundary_hits"], [False, False, True])
+    np.testing.assert_array_equal(result["nonfinite"], [True, False, False])
+
+
+def test_nonfinite_launch_level_fails_only_its_own_orbit():
+    def level(t, y):
+        return jnp.where((t == 0) & (y < 0), jnp.nan, 1.)
+
+    _, times, states, hit, failed = trace(lambda t, y: jnp.zeros_like(y),
+                                          [[-1.], [1.]], level)
+    assert failed.tolist() == [True, False] and not hit.any()
+    np.testing.assert_array_equal(times, [0., 2.])
+    assert jnp.isnan(states[0]).all() and states[1, 0] == 1.

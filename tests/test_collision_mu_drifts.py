@@ -765,7 +765,7 @@ def test_adaptive_mu_model_steps_at_timestep_when_collisions_are_unresolved():
     np.testing.assert_allclose(h, 1e-8, rtol=1e-6)
 
 
-def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_exactly():
+def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_exactly(capsys):
     """Electrons on cold heavy ions over nu_D t = 0.5, where the speed, and so nu, changes by less than 1e-4: every
     step but the last, which ends on the save time, lies between timestep and 0.02 / nu_D (to that 1e-4). Tracing twice gives the same states bit for
     bit, and one marker traced alone gives the state it has in a batch of eight (one noise key per marker)."""
@@ -784,7 +784,9 @@ def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_e
                               stepsize_controller=controller, max_steps=1000, saveat=diffrax.SaveAt(steps=True))
     h = np.diff(np.concatenate([[0.0], np.asarray(sol.ts)[np.isfinite(np.asarray(sol.ts))]]))
     assert (h[:-1] >= tr.timestep * (1 - 1e-9)).all() and (h <= 0.02 / nu * (1 + 1e-4)).all()
-    again, _ = _adaptive_mu_trace(species, particles, 0.5 / nu)
+    # A collisionless kernel request must keep the stochastic step and the same marker keys.
+    again, _ = _adaptive_mu_trace(species, particles, 0.5 / nu, gpu_kernel=True)
+    assert capsys.readouterr().err.count("gpu_kernel=True is not used") == 1
     np.testing.assert_array_equal(again, y)
     one = Particles(X0[None], jnp.full(1, 0.6), charge=-Q, mass=ELECTRON_MASS, energy=1e3 * JOULE_PER_EV)
     one.random_keys = particles.random_keys[3:4]
