@@ -170,6 +170,8 @@ SCHEMA = {
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),
+        "spatial_diffusion": Key("flag", Library("Tracing", "spatial_diffusion"), "",
+                                 "collisions: the cross-field step of the guiding centre (requires coils and species)"),
     },
     "qfm": {
         "s": Key("positive", 1.0, "", "flux surface of the wout where the search starts, 0 < s <= 1; it also sets "
@@ -213,7 +215,8 @@ SCHEMA = {
 LINE_ONLY = {"toroidal_turns"}
 PARTICLE_ONLY = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
                  "charge_e", "pitch", "timestep_s"}
-TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps"}
+TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps",
+           "spatial_diffusion": "spatial_diffusion"}
 PARTICLES = {"energy_eV": ("energy", "ONE_EV"), "mass_amu": ("mass", "ATOMIC_MASS_UNIT"),
              "charge_e": ("charge", "ELEMENTARY_CHARGE")}
 
@@ -315,6 +318,9 @@ def check(parameters, folder="."):
     if trace is None:
         return
     model = trace.get("model", "guiding_center")
+    if trace.get("spatial_diffusion") and (not species or model != "guiding_center" or
+                                            not ("coils" in field or "optimize" in parameters)):
+        raise ValueError("[trace] spatial_diffusion requires guiding_center with coils and [[species]]")
     wrong = set(trace) & (PARTICLE_ONLY if model == "field_line" else LINE_ONLY)
     if wrong:
         raise ValueError(f"[trace] {', '.join(sorted(wrong))}: not used by model {model}")
