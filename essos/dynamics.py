@@ -11,14 +11,45 @@ jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
 # within a process; maxtime and the save times are constants of it, so a new one compiles: about 4 s on a CPU and
 # 20 s on a GPU. XLA's persistent cache, keyed by the compiled program, serves it from disk in a rerun.
-# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10:
-# older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes.
+# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10
+# (older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes), in the
+# user cache directory of the platform, if that can be created and written; otherwise traces compile every run.
+# A directory JAX was already given (JAX_COMPILATION_CACHE_DIR) is kept.
 def _jaxlib_reloads_cache():
     import jaxlib.version
     match = re.match(r"(\d+)\.(\d+)", jaxlib.version.__version__)
     return bool(match) and (int(match[1]), int(match[2])) >= (0, 10)
-_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
-                            if _jaxlib_reloads_cache() else "")
+def _user_cache_dir():
+    """``essos/xla/cpus-<n>`` in the platform's per-user cache directory, or None if it cannot be created and written:
+    ``~/Library/Caches`` on macOS, ``%LOCALAPPDATA%`` on Windows, else ``$XDG_CACHE_HOME`` (if absolute) or ``~/.cache``.
+    ``n`` is the number of CPUs this process may use: a CPU executable keeps the thread count it was compiled for, so
+    one compiled under another allocation and read back from the cache would run with the wrong number of threads."""
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    base = (os.path.join(os.path.expanduser("~"), "Library", "Caches") if sys.platform == "darwin"
+            else os.environ.get("LOCALAPPDATA", "") if os.name == "nt"
+            else xdg if os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".cache"))
+    if not os.path.isabs(base):
+        return None
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    path = os.path.join(base, "essos", "xla", f"cpus-{cpus}") if base else ""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return None
+    return path if path and os.access(path, os.W_OK | os.X_OK) else None
+def _default_xla_cache():
+    """ESSOS_XLA_CACHE if set, else the user cache directory when jaxlib can reload a cache and JAX has none."""
+    path = os.environ.get("ESSOS_XLA_CACHE")
+    if path is None and _jaxlib_reloads_cache() and not jax.config.jax_compilation_cache_dir:
+        path = _user_cache_dir()
+        if path is None:
+            warnings.warn("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
+                          "(ESSOS_XLA_CACHE=<directory> names one).", stacklevel=3)
+    return path
+_XLA_CACHE = _default_xla_cache()
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
