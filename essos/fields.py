@@ -1621,7 +1621,7 @@ class InterpolatedField(MagneticField):
     free-boundary equilibrium, which differs inside the plasma) cannot be
     splined across the jump. Pass ``exclude=surface`` (anything with ``gamma``,
     e.g. the LCFS): nodes inside it are not evaluated, are filled with the
-    nearest outside value, and every cell whose spline support lies within
+    nearest outside value in periodic grid indices, and every cell with a corner within
     ``guard`` cells of the excluded region is not read from the table: B and its
     Jacobian there come from the source itself (exact, at the cost of a direct
     evaluation, so the shell between the surface and a wall is always right).
@@ -1637,6 +1637,11 @@ class InterpolatedField(MagneticField):
             field = ExternalField(field)  # a batched source, e.g. a VMEX VmecExtender or MgridField
         dims = (nphi, nz, nr) if table is None else table.shape[:3]
         inside = None if exclude is None else _inside(exclude, nfp, dims[0], np.linspace(*Z, dims[1]), np.linspace(*R, dims[2]))
+        if inside is not None:
+            if guard < 0:
+                raise ValueError("guard must be nonnegative")
+            if inside.all():
+                raise ValueError("No exterior grid nodes remain after exclusion")
         if table is None:
             symmetric_grid = nphi % 2 == 0 and np.isclose(self.zmin, -self.zmax)
             if stellsym and not symmetric_grid:
@@ -1664,8 +1669,17 @@ class InterpolatedField(MagneticField):
         self.stellsym = bool(stellsym)  # whether only half a period was evaluated
         self.valid = jnp.ones((dims[0], dims[1] - 1, dims[2] - 1))  # float: a pytree leaf grad can pass through
         if exclude is not None:
-            table = jnp.where(~inside[..., None], table, table[tuple(ndimage.distance_transform_edt(inside, return_distances=False, return_indices=True))])
-            bad = ndimage.binary_dilation(inside, np.ones((3, 3, 3)), iterations=guard)
+            # The nearest exterior point can lie across the toroidal seam.
+            n = dims[0]
+            tiled = np.tile(inside, (3, 1, 1))
+            nearest = ndimage.distance_transform_edt(tiled, return_distances=False, return_indices=True)[:, n:2*n]
+            nearest[0] %= n
+            table = jnp.where(~inside[..., None], table, table[tuple(nearest)])
+            bad = inside
+            if guard:
+                padded = np.pad(inside, ((guard, guard), (0, 0), (0, 0)), mode="wrap")
+                bad = ndimage.binary_dilation(padded, np.ones((3, 3, 3)), iterations=guard)[guard:-guard]
+            bad = bad | np.roll(bad, -1, axis=0)
             self.valid = 1. - jnp.asarray(bad[:, :-1, :-1] | bad[:, 1:, :-1] | bad[:, :-1, 1:] | bad[:, 1:, 1:])
         self.field = field if exclude is not None and field is not None else None  # direct evaluation inside the guard band
         self.table = jnp.asarray(table)  # (nphi, nz, nr, 3) node values of (B_R, B_phi, B_Z), mgrid layout
