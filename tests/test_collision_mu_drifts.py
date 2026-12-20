@@ -908,3 +908,60 @@ def test_spatial_displacement_preserves_kick_energy_in_a_field_gradient():
     displaced = y + _CollisionKick(_kick_mu, None, spatial=True).vf_prod(0., y, args, (h, dw))
     assert displaced[0] > original[0] and displaced[3] == original[3]
     np.testing.assert_allclose(displaced[4]*field.AbsB(displaced[:3]), original[4]*B0, rtol=1e-13, atol=0.)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_spatial_kick_divergence_at_fixed_speed_and_pitch(rotate):
+    """Check div(D) for a strength gradient and a rotating unit vector, both divergence-free B."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0 if rotate else B0*x[0]
+
+        def B_contravariant(self, x):
+            if rotate:
+                return B0*jnp.array([jnp.cos(x[2]), jnp.sin(x[2]), 1.])/jnp.sqrt(2.)
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    v, pitch, h = 2.e6, 0.4, 1e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    species = _species(1000.)
+    args = Varying(), PARTICLE, EFIELD, species, 1.
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    D = (M*v/(2*Q*B0))**2*((1-pitch**2)*nu_par + (1+pitch**2)*nu_D)
+    expected = D*np.array([0., -0.5, 0.] if rotate else [-2., 0., 0.])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        term = _CollisionKick(kick, None, spatial=True)
+        y = jnp.array([1., 0., 0., *state])
+        step = term.vf_prod(0., y, args, (h, jnp.zeros(8)))
+        np.testing.assert_allclose(step[:3]/h, expected, rtol=1e-11, atol=1e-20)
+
+
+def test_spatial_kick_preserves_uniform_density_to_first_order():
+    """The spatial generator applied to cos(x) must average to zero over a period."""
+    from essos.dynamics import _CollisionKick, _kick_speed_pitch
+
+    class Periodic(_UniformField):
+        def AbsB(self, x):
+            return B0*(1. + 0.2*jnp.cos(x[0]))
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    args = Periodic(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = _CollisionKick(_kick_speed_pitch, None, spatial=True)
+    h = 1.e-10
+
+    def generator(x):
+        y = jnp.array([x, 0., 0., 2.e6, 0.4])
+        dw = jnp.zeros(8).at[5].set(jnp.sqrt(h))
+        plus, minus = (term.vf_prod(0., y, args, (h, sign*dw))[0] for sign in (1., -1.))
+        drift = (plus + minus)/(2*h)
+        diffusion = (plus - minus)**2/(8*h)
+        return -drift*jnp.sin(x) - diffusion*jnp.cos(x)
+
+    values = jax.jit(jax.vmap(generator))(2*jnp.pi*jnp.arange(32)/32)
+    assert jnp.max(jnp.abs(values)) > 1.e-4
+    assert jnp.abs(jnp.mean(values)) < 1.e-12

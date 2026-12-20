@@ -33,7 +33,10 @@ like the reactor-scale files of the examples, has factors of 1.
 
 For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
 to include the local cross-field displacement from Coulomb collisions. The default updates velocity
-only. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+only. The spatial step uses divergence-form diffusion at fixed speed and pitch.
+For position noise matrix S, its Itô drift is the divergence of :math:`D = SS^T/2`.
+This requires differentiable field and background profiles and preserves the
+perpendicular energy during the displacement. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
 because the displacement changes the number of random increments per step.
 
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one

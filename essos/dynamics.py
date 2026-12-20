@@ -1124,7 +1124,14 @@ class _CollisionKick(diffrax.AbstractTerm):
         if self.spatial:  # dW 5, 6, 7 drive the position
             field, particles, _, species, _ = args
             v, xi = _speed_pitch_mu(native, args, t) if self.kick is _kick_mu else native[3:5]
-            dx = _spatial_noise_matrix(v, xi, native[:3], field, particles, species, t) @ dW[5:8]
+
+            # Differentiate at fixed speed and pitch, including for the mu state.
+            def diffusion(x):
+                noise = _spatial_noise_matrix(v, xi, x, field, particles, species, t)
+                return 0.5*(noise @ noise.T), noise
+
+            derivative, noise = jax.jacfwd(diffusion, has_aux=True)(native[:3])
+            dx = dt*jnp.einsum("ijj->i", derivative) + noise @ dW[5:8]
             if self.kick is _kick_mu:
                 # The displacement alone must preserve perpendicular energy, mu |B|.
                 ratio = _AbsB(field, native[:3], t)/_AbsB(field, native[:3] + dx, t)
@@ -1419,8 +1426,9 @@ class Tracing():
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
     Set ``spatial_diffusion=True`` for classical cross-field diffusion with the Cartesian guiding-centre
-    collision split. The leading-order local kick uses three independent Wiener increments, with no
-    parallel displacement. Position diffusion is off by default.
+    collision split. Three independent Wiener increments drive perpendicular noise. The Itô drift
+    is the divergence of the spatial diffusion tensor at fixed speed and pitch. Position diffusion
+    is off by default.
 
     ``GuidingCenterCollisionsMuAdaptative`` sets its step from the error of the collisionless part, holds it to
     nu h <= 0.02 for the largest collision rate nu (as ``trace_boozer`` does), and never steps below ``timestep``;
