@@ -37,7 +37,7 @@ import optimistix as optx
 import equinox.internal as eqxi
 from essos import pool, tasks
 from essos.coils import Coils
-from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec
+from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec, _coordinates
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
@@ -1530,8 +1530,7 @@ class Tracing():
         # attribute, so it is resolved at trace time and does not affect
         # differentiability of the traced trajectories.
         self.solver = solver
-        use_boundary = (isinstance(boundary, SurfaceClassifier)
-                        and getattr(self.field, "coordinates", None) == "cartesian")
+        use_boundary = isinstance(boundary, SurfaceClassifier) and _coordinates(self.field) == "cartesian"
         if condition is None:
             self.condition = _never
             if isinstance(field, MRXField):
