@@ -965,3 +965,30 @@ def test_spatial_kick_preserves_uniform_density_to_first_order():
     values = jax.jit(jax.vmap(generator))(2*jnp.pi*jnp.arange(32)/32)
     assert jnp.max(jnp.abs(values)) > 1.e-4
     assert jnp.abs(jnp.mean(values)) < 1.e-12
+
+
+@pytest.mark.parametrize("speed", [0., 2.e6])
+def test_zero_spatial_diffusion_has_zero_displacement_and_gradient(speed, monkeypatch):
+    import essos.dynamics as dyn
+
+    class Gradient(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    if speed:
+        # Moving particle with vanishing spatial collision rates.
+        monkeypatch.setattr(dyn, "_collision_rates", lambda *args: (0., 0., 0., 0.))
+    args = Gradient(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = dyn._CollisionKick(dyn._kick_speed_pitch, None, spatial=True)
+
+    def displacement(x):
+        y = jnp.array([x, 0., 0., speed, 0.4])
+        step = term.vf_prod(0., y, args, (1.e-10, 1.e-5*jnp.ones(8)))
+        return jnp.sum(step[:3]), step[:3]
+
+    slope, shift = jax.jit(jax.grad(displacement, has_aux=True))(1.)
+    np.testing.assert_array_equal(shift, 0.)
+    assert slope == 0.
