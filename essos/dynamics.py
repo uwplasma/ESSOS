@@ -37,7 +37,7 @@ import optimistix as optx
 import equinox.internal as eqxi
 from essos import pool, tasks
 from essos.coils import Coils
-from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec
+from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec, _coordinates
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
 from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
@@ -175,7 +175,7 @@ def dt_reactivity(T_keV):
 
 
 def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature_keV=lambda s: 11.5 * (1 - s),
-                  candidates=256, chunk=64):
+                  candidates=256, chunk=64, *, weighted=False):
     """``(n, 4)`` births ``(s, theta, phi, v_par/v)`` in the flux coordinates of ``field``, with isotropic pitch.
 
     With ``s=None`` they fill the volume with the D-T alpha source ``n_D n_T <sigma v>(T_i) sqrt(g)``,
@@ -184,6 +184,12 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
     :class:`~essos.fields.Vmec` (angles ``theta, phi``) or a :class:`~essos.boozer.BoozerField` (Boozer angles,
     ``sqrt(g) ~ (G + iota I) / B^2``). Births are drawn by rejection: particle ``i`` uses only
     ``fold_in(key, i)``, so a birth does not depend on ``n`` or on batching.
+
+    For profile gradients use ``weighted=True``. This returns uniform proposals
+    and normalized source weights. Differentiate ``weights @ observable(births)``
+    at fixed key. This self-normalized estimate has finite-sample bias. The
+    weights depend on the whole batch and are NaN for an empty source.
+    ``candidates`` applies only to rejection sampling.
     """
     if hasattr(field, "sqrtg"):
         jacobian = lambda x: jnp.abs(field.sqrtg(x))
@@ -196,6 +202,20 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
         if s is not None:
             return jacobian(x)
         return density(x[0]) ** 2 * dt_reactivity(temperature_keV(x[0])) * jacobian(x)
+
+    if weighted:
+        if n < 1:
+            raise ValueError("weighted sampling needs at least one marker")
+
+        def proposal(i):
+            u = random.uniform(random.fold_in(key, i), (4,))
+            x = jnp.array([u[0] if s is None else s, 2 * jnp.pi * u[1], 2 * jnp.pi * u[2]])
+            return jnp.append(x, 2 * u[3] - 1), weight(x)
+
+        births, weights = lax.map(proposal, jnp.arange(n), batch_size=chunk)
+        total = jnp.sum(weights)
+        valid = jnp.isfinite(total) & (total > 0) & jnp.all((births[:, 0] >= 0) & (births[:, 0] < 1))
+        return births, weights / jnp.where(valid, total, jnp.nan)
 
     # Envelope from a grid over one period, with margin; a candidate above it raises below.
     g = jnp.linspace(0, 1, 33)
@@ -1317,8 +1337,9 @@ def _wall_function(field, wall):
 class _ParticlesNode:
     """A ``Particles`` as a pytree whose arrays are children, for the shared solver (``Particles`` itself is opaque)."""
 
-    names = ("initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz", "particle_index", "random_keys",
-             "initial_vparallel_over_v", "total_speed", "initial_vparallel", "initial_vperpendicular")
+    names = ("mass", "charge", "energy", "initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz",
+             "particle_index", "random_keys", "initial_vparallel_over_v",
+             "total_speed", "initial_vparallel", "initial_vperpendicular")
 
     def __init__(self, particles):
         self.particles = particles
@@ -1562,6 +1583,7 @@ class Tracing():
         # attribute, so it is resolved at trace time and does not affect
         # differentiability of the traced trajectories.
         self.solver = solver
+        use_boundary = isinstance(boundary, SurfaceClassifier) and _coordinates(self.field) == "cartesian"
         if condition is None:
             self.condition = _never
             if isinstance(field, MRXField):
@@ -1569,17 +1591,13 @@ class Tracing():
             elif isinstance(field, Vmec):
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
-            elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
-                self._stop_boundary = boundary  # the stop event is the crossing of this surface, see loss_fraction
-                if model in _GUIDING_CENTER_COLLISION_MODELS:
-                    def condition_BioSavart(t, y, args, **kwargs):
-                        xx, yy, zz, _,_ = y
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.                      
-                else:
-                    def condition_BioSavart(t, y, args, **kwargs):                      
-                        xx, yy, zz = y[:3]
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.        
-                self.condition = condition_BioSavart                
+            elif use_boundary:
+                self._stop_boundary = boundary
+
+                def surface_event(t, y, args, **kwargs):
+                    return boundary.evaluate_xyz(y[:3])
+
+                self.condition = surface_event
         elif self._axis_regular:
             self.condition = tree_util.tree_map(
                 lambda c: lambda t, y, args, **kwargs: c(t, _from_axis_regular(y), args, **kwargs),
@@ -1692,8 +1710,6 @@ class Tracing():
                 lambda xyz: vmap(lambda point: self.field.to_xyz(point))(xyz)
             )(trajectory_points)
         
-        use_boundary = (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) \
-            and isinstance(boundary, SurfaceClassifier)
         if isinstance(field, Vmec) or use_boundary:
             result = self.loss_fraction(boundary if use_boundary else None)
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]

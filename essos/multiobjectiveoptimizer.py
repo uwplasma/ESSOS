@@ -5,7 +5,7 @@ import optax
 import matplotlib.pyplot as plt
 from jax import jit
 from functools import partial
-from essos.coils import Coils, Curves, CreateEquallySpacedCurves
+from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
 import numpy as np
 try:
@@ -70,12 +70,7 @@ class MultiObjectiveOptimizer:
         return func(**args)
     
     def _build_available_inputs(self, x):
-        dofs_len = len(jnp.ravel(self.initial_coils.dofs_curves))
-        dofs_curves = jnp.reshape(x[:dofs_len], self.initial_coils.dofs_curves.shape)
-        dofs_currents = x[dofs_len:]
-        curves = Curves(dofs_curves, self.num_points, self.initial_coils.nfp, self.initial_coils.stellsym)
-        coils = Coils(curves=curves, currents=dofs_currents * self.initial_coils.currents_scale,
-                      currents_scale=self.initial_coils.currents_scale)
+        coils = self._build_coils_from_x(x)
         field = BiotSavart(coils)
         inputs = {
             "field": field,
@@ -135,12 +130,7 @@ class MultiObjectiveOptimizer:
         return tuple(losses)
 
     def _build_coils_from_x(self, x):
-        dofs_len = len(jnp.ravel(self.initial_coils.dofs_curves))
-        dofs_curves = jnp.reshape(x[:dofs_len], self.initial_coils.dofs_curves.shape)
-        dofs_currents = x[dofs_len:]
-        curves = Curves(dofs_curves, self.num_points, self.initial_coils.nfp, self.initial_coils.stellsym)
-        return Coils(curves=curves, currents=dofs_currents * self.initial_coils.currents_scale,
-                     currents_scale=self.initial_coils.currents_scale)
+        return self.initial_coils.with_dofs(x)
 
     def run(self, seed: int = 42):
         sampler = optuna.samplers.NSGAIISampler(seed=seed)

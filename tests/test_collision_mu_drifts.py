@@ -719,6 +719,25 @@ def _electron_on_heavy_ions(n, density=1e20, xi0=0.6):
     return species, particles
 
 
+def test_uniform_field_without_coordinate_tag_stops_at_cartesian_surface():
+    """In a uniform field with zero bath density the crossing time is distance / v_parallel."""
+    from essos.surfaces import SurfaceClassifier
+
+    class Plane(SurfaceClassifier):
+        def __init__(self):
+            pass
+
+        def evaluate_xyz(self, xyz):
+            return 0.12 - xyz[2]
+
+    species, particles = _electron_on_heavy_ions(1, density=0.0)
+    _, trace = _adaptive_mu_trace(species, particles, 1e-7, boundary=Plane())
+    assert trace.stopped.all() and not trace.failed.any()
+    assert int(trace.total_particles_lost) == 1
+    speed = trace.initial_conditions[0, 3] * SPEED_OF_LIGHT
+    np.testing.assert_allclose(trace.lost_times[0], 0.12 / speed, rtol=1e-6)
+
+
 def test_adaptive_mu_model_without_collisions_keeps_speed_and_pitch():
     """At zero bath density every rate is zero: the step limit is infinite and the kick changes nothing, so in the
     uniform field v_par and mu keep their start values and the guiding centre moves by v_par t along B, with no
