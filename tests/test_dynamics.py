@@ -144,6 +144,26 @@ def test_arclength_in_flux_coordinates_follows_the_metric_norm():
     assert bool(jnp.all(jnp.isfinite(gradient)))
 
 
+def test_guiding_center_particle_parameter_gradients():
+    """The drift and parallel motion depend on all three particle parameters."""
+    field = MockField()
+
+    def endpoint(params):
+        mass, charge, energy = params
+        particles = Particles(jnp.zeros((1, 3)), jnp.array([0.4]), mass=mass, charge=charge, energy=energy)
+        tracing = Tracing(field=field, model="GuidingCenterAdaptative", particles=particles,
+                          maxtime=0.1, timestep=0.01, times_to_trace=3, max_steps=64, progress=False)
+        return tracing.trajectories[0, -1, :2].sum()
+
+    x = jnp.array([1.2, 1.5, 2.])
+    evaluate = jax.jit(endpoint)
+    grad = jax.jit(jax.grad(endpoint))(x)
+    h = 1e-5
+    fd = jnp.stack([(evaluate(x + h*d) - evaluate(x - h*d))/(2*h) for d in jnp.eye(3)])
+    assert jnp.all(jnp.abs(fd) > 1e-4)
+    np.testing.assert_allclose(grad, fd, rtol=1e-6, atol=1e-9)
+
+
 def test_tracing_is_differentiable_in_its_initial_conditions():
     """Tracing inside jax.grad, as in the coil-optimization losses, must not move
     traced initial conditions to the host."""
@@ -625,19 +645,58 @@ def test_zero_valued_user_electric_field_gives_mu_state():
 
 
 def test_electric_field_flux_reads_er_and_maps_to_s():
-    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), zero on the axis; the bundled Er.h5."""
+    """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), using the bundled Er.h5."""
     pytest.importorskip("h5py")
     from essos.electric_field import Electric_field_flux
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     efield = Electric_field_flux(str(Path(WOUT_QA).parent / "Er.h5"), vmec)
     rho, Er = np.asarray(efield.rho), np.asarray(efield.Er)
     E_s = [float(efield.E_covariant(jnp.array([r**2, 0.3, 0.1]))[0]) for r in rho[[0, 10, 40]]]
-    np.testing.assert_allclose(E_s, [0.0, *(Er[[10, 40]] * vmec.Aminor_p / (2 * rho[[10, 40]]))], rtol=1e-12)
+    samples = Er[1:] * vmec.Aminor_p / (2 * rho[1:])
+    axis = samples[0] - rho[1]**2 * (samples[1] - samples[0]) / (rho[2]**2 - rho[1]**2)
+    np.testing.assert_allclose(E_s, [axis, samples[9], samples[39]], rtol=1e-12)
     # left='extrapolate' is JAX's extension of np.interp: linear below the first sample; above the last, the edge value.
     s_grid, E_grid = np.asarray(efield.rho) ** 2, np.asarray(efield.Es)
     below = E_grid[0] - 0.01 * (E_grid[1] - E_grid[0]) / (s_grid[1] - s_grid[0])
     got = [float(efield.E_covariant(jnp.array([s, 0.3, 0.1]))[0]) for s in (-0.01, 1.2)]
     np.testing.assert_allclose(got, [below, E_grid[-1]], rtol=1e-12)
+
+
+@pytest.mark.parametrize("radii", [[0., .1, .3, 1.], [.1, .3, 1.], [0., .5]])
+def test_electric_field_flux_regular_limit(tmp_path, radii):
+    from types import SimpleNamespace
+    from essos.electric_field import Electric_field_flux
+
+    h5py = pytest.importorskip("h5py")
+    rho = np.array(radii)
+    slope = 0. if len(rho) == 2 else -3.
+    path = tmp_path / "profile.h5"
+    with h5py.File(path, "w") as f:
+        f["rho"] = rho
+        f["Er"] = 2 * rho * (4 + slope * rho**2) / 1.7
+    field = Electric_field_flux(path, SimpleNamespace(Aminor_p=1.7))
+
+    def value(s):
+        return field.E_covariant(jnp.array([s, 0., 0.]))[0]
+
+    for s in (0., .005, .01, .04):
+        assert float(value(s)) == pytest.approx(4 + slope * s)
+    h = 1e-6
+    fd = (value(.005 + h) - value(.005 - h)) / (2 * h)
+    assert float(jax.grad(value)(.005)) == pytest.approx(float(fd), abs=1e-8)
+
+
+def test_electric_field_flux_rejects_duplicate_radii(tmp_path):
+    from types import SimpleNamespace
+    from essos.electric_field import Electric_field_flux
+
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "duplicate.h5"
+    with h5py.File(path, "w") as f:
+        f["rho"] = [0., 0., 1.]
+        f["Er"] = [0., 0., 1.]
+    with pytest.raises(ValueError, match="increasing"):
+        Electric_field_flux(path, SimpleNamespace(Aminor_p=1.))
 
 
 def test_vmec_guiding_center_energy_with_electric_potential():
@@ -2139,7 +2198,8 @@ def test_lost_orbit_that_then_fails_is_lost_and_not_unresolved():
     assert float(tracing.loss_fractions[-1]) == 1.0
 
 
-def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge():
+@pytest.mark.parametrize("external", [False, True])
+def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_not_converge(external):
     """Newton cycles on sign(d) sqrt|d| (the kinks of an interpolated signed distance do the same): the solve ends with
     nonlinear_max_steps_reached inside the step that crosses the boundary. The orbit has reached it, so it is lost at
     that time and not failed. 39 of 128 alphas born at s = 0.8 in fitted coils ended like this."""
@@ -2160,8 +2220,11 @@ def test_orbit_stopped_by_the_boundary_is_lost_when_the_crossing_root_find_does_
 
     jax.tree_util.register_pytree_node(Field, lambda f: ((f.coils,), None), lambda _, c: Field(*c))
     coils = Coils(CreateEquallySpacedCurves(n_curves=1, order=1, R=1., r=0.3, n_segments=8, nfp=1, stellsym=False), [1.])
+    from essos.fields import ExternalField
+
     boundary = Kinked()
-    tracing = Tracing(field=Field(coils), model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
+    field = ExternalField(lambda xyz: jnp.broadcast_to(jnp.array([1., 0., 0.]), xyz.shape)) if external else Field(coils)
+    tracing = Tracing(field=field, model="FieldLineAdaptative", initial_conditions=jnp.array([[1., 0., 0.], [0., 0., 0.]]),
                       maxtime=0.4, timestep=0.01, times_to_trace=21, boundary=boundary, rtol=1e-6)
     assert tracing.stopped.tolist() == [True, False] and tracing.failed.tolist() == [False, False]
     assert int(tracing.total_particles_lost) == 1 and int(tracing.total_particles_unresolved) == 0
@@ -2816,3 +2879,27 @@ def test_neutral_table_energy_warning_is_checked_only_for_concrete_energies():
     with pytest.warns(UserWarning, match="Mean electron energy 20 eV"):
         speed = check(20.*ELEMENTARY_CHARGE)
     np.testing.assert_allclose(jax.jit(check)(20.*ELEMENTARY_CHARGE), speed)
+
+
+def test_weighted_birth_profile_gradient():
+    from essos.dynamics import sample_births
+
+    class Uniform:
+        sqrtg = staticmethod(lambda x: 1.0)
+
+    key = jax.random.key(8)
+    with pytest.raises(ValueError, match="at least one marker"):
+        sample_births(Uniform(), 0, key, weighted=True)
+
+    def mean_s(t):
+        births, weights = sample_births(Uniform(), 512, key, temperature_keV=lambda s: t * (1 - s), weighted=True)
+        return weights @ births[:, 0]
+
+    g = jax.jit(jax.grad(mean_s))(11.5)
+    assert abs(g) > 1e-5
+    for h in (1e-2, 1e-3):
+        np.testing.assert_allclose(g, (mean_s(11.5 + h) - mean_s(11.5 - h)) / (2*h), rtol=2e-6)
+    assert jnp.isnan(mean_s(0.))
+    surface, w = sample_births(Uniform(), 7, key, s=.3, weighted=True)
+    np.testing.assert_allclose(surface[:, 0], .3)
+    np.testing.assert_allclose(w, 1/7)

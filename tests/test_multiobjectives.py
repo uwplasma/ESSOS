@@ -322,3 +322,24 @@ def test_import_without_optuna_names_the_extra(monkeypatch):
         importlib.reload(module)
     monkeypatch.undo()
     importlib.reload(module)
+
+
+def test_supplied_coil_grid_and_scaling_survive_loss_and_reconstruction():
+    import jax
+
+    coeff = jnp.array([[[1., 0., .2], [0., .1, 0.], [0., .05, 0.]]])
+    curves = Curves(coeff, n_segments=37, nfp=2, stellsym=False, scaling_factor=.4, scale_fixed=2.)
+    initial = Coils(curves, currents=jnp.array([3.]), currents_scale=7.)
+    opt = MultiObjectiveOptimizer([_length], _axis_vmec(), coils_init=initial)
+    x = initial.x
+    for rebuilt in (opt._build_available_inputs(x)["coils"], opt._build_coils_from_x(x)):
+        np.testing.assert_allclose(rebuilt.gamma, initial.gamma, atol=1e-13)
+        np.testing.assert_allclose(rebuilt.currents, initial.currents, atol=1e-13)
+
+    def loss(v):
+        return opt.weighted_loss(v, jnp.ones(1))
+
+    np.testing.assert_allclose(loss(x), _length(initial), rtol=1e-12)
+    h = 1e-5
+    fd = (loss(x.at[2].add(h)) - loss(x.at[2].add(-h))) / (2 * h)
+    np.testing.assert_allclose(jax.grad(loss)(x)[2], fd, rtol=1e-7)
