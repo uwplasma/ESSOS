@@ -1,55 +1,117 @@
-"""Joint coils + near-axis optimization (optimize_coils_and_nearaxis).
+"""Fit coils to a fixed axis, then vary coil DOFs, rc, zs and etabar together."""
 
-Two stages with reduced parameters: coils fitted to a fixed near-axis field,
-then coils and near-axis optimized together.
+import json
+from pathlib import Path
+from time import perf_counter
 
-Measured: stage 1 6.2 s, stage 2 6.8 s; iota 0.41831 -> 0.45294,
-max elongation 2.413 -> 2.559, on-axis B error 1.354 -> 1.569.
-"""
-"""Joint coils + near-axis optimization (the second example), reduced params."""
-import matplotlib; matplotlib.use('Agg')
-from time import time
-import jax.numpy as jnp, json
+import jax
+import jax.numpy as jnp
+from pyqsc_jax.near_axis import near_axis
+from scipy.optimize import minimize
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 from essos.coils import Coils, CreateEquallySpacedCurves
-from essos.fields import near_axis, BiotSavart
-from essos.optimization import optimize_loss_function
-from essos.objective_functions import (loss_coils_for_nearaxis, loss_coils_and_nearaxis,
-                                       difference_B_gradB_onaxis)
-nfp=3; MCL=4.; MCC=6.; order=5; nseg=order*10; ncoils=3; TOL=1e-8; NFEV=100
-f0 = near_axis(rc=jnp.array([1,0.045]), zs=jnp.array([0,-0.045]), etabar=-0.9, nfp=nfp)
-cur = 17e5*f0.B0/nfp/2
-curves = CreateEquallySpacedCurves(n_curves=ncoils, order=order, R=f0.R0[0],
-    r=f0.R0[0]/2.0, n_segments=nseg, nfp=nfp, stellsym=True)
-ci = Coils(curves=curves, currents=[cur]*ncoils)
+from essos.fields import BiotSavart
+from essos.objective_functions import (
+    loss_B_difference_coils_near_axis,
+    loss_gradB_difference_coils_near_axis,
+    near_axis_field_quantities,
+)
 
-print('stage 1: coils only ...', flush=True)
-t0=time()
-c1 = optimize_loss_function(loss_coils_for_nearaxis, initial_dofs=ci.x, coils=ci,
-    tolerance_optimization=TOL, maximum_function_evaluations=NFEV, field_nearaxis=f0,
-    max_coil_length=MCL, max_coil_curvature=MCC)
-t1=time()-t0
-print(f'  stage 1 done {t1:.2f}s', flush=True)
+with Path(__file__).with_suffix(".toml").open("rb") as case_file:
+    case = tomllib.load(case_file)
+nfp, order, ncoils = case["nfp"], case["order"], case["ncoils"]
+length_limit, curvature_limit = case["length_limit"], case["curvature_limit"]
+max_calls, tolerance = case["max_calls"], case["tolerance"]
+rc, zs, etabar = case["rc"], case["zs"], case["etabar"]
 
-print('stage 2: joint coils + near-axis ...', flush=True)
-x0 = jnp.concatenate((c1.x, f0.x))
-t0=time()
-res = optimize_loss_function(loss_coils_and_nearaxis, initial_dofs=x0, coils=ci,
-    tolerance_optimization=TOL, maximum_function_evaluations=NFEV, field_nearaxis=f0,
-    max_coil_length=MCL, max_coil_curvature=MCC)
-t2=time()-t0
-c2, f1 = res
-print(f'  stage 2 done {t2:.2f}s', flush=True)
+initial = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=nfp)
+curves = CreateEquallySpacedCurves(
+    n_curves=ncoils,
+    order=order,
+    R=initial.R0[0],
+    r=initial.R0[0] / 2,
+    n_segments=order * 10,
+    nfp=nfp,
+    stellsym=True,
+)
+coils = Coils(curves=curves, currents=[17e5 * initial.B0 / nfp / 2] * ncoils)
+nc = coils.dofs.size
 
-Bd0,Gd0 = difference_B_gradB_onaxis(f0, BiotSavart(c1))
-Bd1,Gd1 = difference_B_gradB_onaxis(f1, BiotSavart(c2))
-out = dict(stage1_time=t1, stage2_time=t2,
-  iota_initial=float(f0.iota), iota_optimized=float(f1.iota),
-  elong_initial=float(max(f0.elongation)), elong_optimized=float(max(f1.elongation)),
-  B_err_stage1=float(jnp.sum(jnp.abs(Bd0))), B_err_joint=float(jnp.sum(jnp.abs(Bd1))),
-  gradB_err_stage1=float(jnp.sum(jnp.abs(Gd0))), gradB_err_joint=float(jnp.sum(jnp.abs(Gd1))))
-print()
-print(f"iota            {out['iota_initial']:.5f}  ->  {out['iota_optimized']:.5f}")
-print(f"max elongation  {out['elong_initial']:.3f}  ->  {out['elong_optimized']:.3f}")
-print(f"B error         {out['B_err_stage1']:.4f}  ->  {out['B_err_joint']:.4f}")
-print(f"gradB error     {out['gradB_err_stage1']:.4f}  ->  {out['gradB_err_joint']:.4f}")
-json.dump(out, open('joint_results.json','w'), indent=1)
+
+def unpack(x):
+    field = BiotSavart(coils.with_dofs(x[:nc]))
+    if x.size == nc:
+        return field, initial
+    if x.size != nc + initial.dofs.size:
+        raise ValueError("Expected coil DOFs followed by rc, zs and etabar")
+    return field, near_axis(
+        rc=x[nc : nc + len(rc)], zs=x[nc + len(rc) : -1], etabar=x[-1], nfp=nfp
+    )
+
+
+def errors(field, axis):
+    return (
+        loss_B_difference_coils_near_axis(field, axis),
+        loss_gradB_difference_coils_near_axis(field, axis),
+    )
+
+
+def objective(x):
+    field, axis = unpack(x)
+    points, target, gradient = near_axis_field_quantities(axis)
+    b = jnp.sum((jax.vmap(field.B)(points.T) - target) ** 2)
+    db = jnp.sum((jax.vmap(field.dB_by_dX)(points.T) - gradient) ** 2)
+    length = field.coils.length
+    curvature = jnp.mean(field.coils.curvature, axis=1)
+    loss = db + 1e3 * (
+        jnp.sum(jax.nn.relu(length - length_limit) ** 2)
+        + jnp.sum(jax.nn.relu(curvature - curvature_limit) ** 2)
+    )
+    if x.size == nc:
+        return loss + b
+    return loss + 3 * b + jnp.sum(axis.elongation) + 30 / jnp.hypot(axis.iota, 1e-6)
+
+
+def fit(x):
+    start = perf_counter()
+    result = minimize(
+        jax.jit(jax.value_and_grad(objective)),
+        x,
+        jac=True,
+        method="L-BFGS-B",
+        tol=tolerance,
+        options={"maxfun": max_calls},
+    )
+    elapsed = perf_counter() - start
+    metrics = {
+        "converged": bool(result.success),
+        "evaluations": int(result.nfev),
+        "message": str(result.message),
+    }
+    print(result.message, result.nfev, result.fun)
+    return jnp.asarray(result.x), metrics, elapsed
+
+
+fixed, first, first_time = fit(coils.dofs)
+joint, second, second_time = fit(jnp.concatenate((fixed, initial.dofs)))
+out = {
+    "stage1": first,
+    "joint": second,
+    "stage1_time": first_time,
+    "stage2_time": second_time,
+}
+# Report the absolute field errors in the original units.
+for x, stage, label in [(fixed, "stage1", "initial"), (joint, "joint", "optimized")]:
+    field, axis = unpack(x)
+    b, db = errors(field, axis)
+    out[f"iota_{label}"] = float(axis.iota)
+    out[f"elong_{label}"] = float(jnp.max(axis.elongation))
+    out[f"B_err_{stage}"] = float(b)
+    out[f"gradB_err_{stage}"] = float(db)
+print(out)
+Path("joint_results.json").write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")

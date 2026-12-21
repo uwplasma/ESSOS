@@ -5,6 +5,7 @@ import sys
 import warnings
 from typing import ClassVar
 import types
+import warnings
 import jax
 jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
@@ -36,15 +37,38 @@ import optimistix as optx
 import equinox.internal as eqxi
 from essos import pool, tasks
 from essos.coils import Coils
-from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, Vmec
+from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec, _coordinates
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
-from essos.electric_field import Electric_field_flux, Electric_field_zero
-from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT
+from essos.electric_field import Electric_field_flux, Electric_field_zero, eval_electric_field
+from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY,ELEMENTARY_CHARGE,SPEED_OF_LIGHT,PROTON_MASS
 from essos.plot import fix_matplotlib_3d
 from essos.poincare import _plot_sections
 from essos.background_species import nu_s_ab,nu_D_ab,nu_par_ab, d_nu_par_ab,d_nu_D_ab, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
 from essos.boozer import MAX_COLLISIONAL_STEP, _collisional_step_limit, _velocity_kick
+
+
+def _B_contravariant(field, points, t=0.0):
+    return field.B_contravariant(points, t) if isinstance(field, TimeDependentField) else field.B_contravariant(points)
+
+
+def _AbsB(field, points, t=0.0):
+    return field.AbsB(points, t) if isinstance(field, TimeDependentField) else field.AbsB(points)
+
+
+def _eval_E(electric_field, field, points, t=0.0):
+    E = eval_electric_field(electric_field, points, t)
+    if isinstance(field, TimeDependentField) and field.inductive:
+        E = E + field.E_inductive(points, t)
+    return E
+
+
+def _db_dt_force(field, points, t, m, vpar):
+    """m v_par db/dt, the force added to F_gc by a time-dependent field direction b: the guiding-centre
+    E* = E - (mu grad|B| + m v_par db/dt) / q (Cary & Brizard 2009, Rev. Mod. Phys. 81, 693)."""
+    if not isinstance(field, TimeDependentField):
+        return 0.0
+    return m*vpar*jax.jacfwd(lambda tau: field.B_covariant(points, tau)/field.AbsB(points, tau))(t)
 
 
 
@@ -56,9 +80,12 @@ def gc_to_fullorbit(field, initial_xyz, initial_vparallel, total_speed, mass, ch
     The full-orbit start satisfies ``x - b x v / Omega = X`` with the signed
     gyrofrequency ``Omega = charge |B| / mass``, so the guiding center of the
     returned state is the requested point for either sign of the charge.
+    The velocity has no E x B drift: with an electric field (including the
+    induced field of a TimeDependentField) add it, or the full orbit starts
+    with a magnetic moment different from the guiding centre's.
     """
     def compute_orbit_params(xyz, vpar):
-        Bs = field.B_contravariant(xyz)
+        Bs = _B_contravariant(field, xyz, 0.0)
         AbsBs = jnp.linalg.norm(Bs)
         eB = Bs / AbsBs
         p1 = eB
@@ -148,7 +175,7 @@ def dt_reactivity(T_keV):
 
 
 def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature_keV=lambda s: 11.5 * (1 - s),
-                  candidates=256, chunk=64):
+                  candidates=256, chunk=64, *, weighted=False):
     """``(n, 4)`` births ``(s, theta, phi, v_par/v)`` in the flux coordinates of ``field``, with isotropic pitch.
 
     With ``s=None`` they fill the volume with the D-T alpha source ``n_D n_T <sigma v>(T_i) sqrt(g)``,
@@ -157,6 +184,12 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
     :class:`~essos.fields.Vmec` (angles ``theta, phi``) or a :class:`~essos.boozer.BoozerField` (Boozer angles,
     ``sqrt(g) ~ (G + iota I) / B^2``). Births are drawn by rejection: particle ``i`` uses only
     ``fold_in(key, i)``, so a birth does not depend on ``n`` or on batching.
+
+    For profile gradients use ``weighted=True``. This returns uniform proposals
+    and normalized source weights. Differentiate ``weights @ observable(births)``
+    at fixed key. This self-normalized estimate has finite-sample bias. The
+    weights depend on the whole batch and are NaN for an empty source.
+    ``candidates`` applies only to rejection sampling.
     """
     if hasattr(field, "sqrtg"):
         jacobian = lambda x: jnp.abs(field.sqrtg(x))
@@ -169,6 +202,20 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
         if s is not None:
             return jacobian(x)
         return density(x[0]) ** 2 * dt_reactivity(temperature_keV(x[0])) * jacobian(x)
+
+    if weighted:
+        if n < 1:
+            raise ValueError("weighted sampling needs at least one marker")
+
+        def proposal(i):
+            u = random.uniform(random.fold_in(key, i), (4,))
+            x = jnp.array([u[0] if s is None else s, 2 * jnp.pi * u[1], 2 * jnp.pi * u[2]])
+            return jnp.append(x, 2 * u[3] - 1), weight(x)
+
+        births, weights = lax.map(proposal, jnp.arange(n), batch_size=chunk)
+        total = jnp.sum(weights)
+        valid = jnp.isfinite(total) & (total > 0) & jnp.all((births[:, 0] >= 0) & (births[:, 0] < 1))
+        return births, weights / jnp.where(valid, total, jnp.nan)
 
     # Envelope from a grid over one period, with margin; a candidate above it raises below.
     g = jnp.linspace(0, 1, 33)
@@ -191,14 +238,14 @@ def sample_births(field, n, key, s=None, density=lambda s: 1 - s**5, temperature
 
 
 
-def _mu_collision_noise(vpar, mu, points, field, particles, species):
+def _mu_collision_noise(vpar, mu, points, field, particles, species, t=0.0):
     """Noise amplitude sigma of (vpar, mu) in SI units, with sigma sigma^T = 2 D.
 
     The columns are the speed noise v sqrt(nu_par) and the pitch noise
     sqrt((1 - xi^2) nu_D) of the (v, xi) model, mapped by the Jacobian of
     (vpar, mu) = (v xi, m v^2 (1 - xi^2) / 2B). This factor is continuous in
     the state, which the Stratonovich form of the adaptive model needs."""
-    m, B = particles.mass, field.AbsB(points)
+    m, B = particles.mass, _AbsB(field, points, t)
     v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
     xi = vpar/v
     nu_D, nu_par = _collision_rates(v, points, particles, species)[1:3]
@@ -218,13 +265,13 @@ def _collision_rates(v, points, particles, species):
             for f in rates]
 
 
-def _mu_noise_induced_drift(vpar, mu, points, field, particles, species):
+def _mu_noise_induced_drift(vpar, mu, points, field, particles, species, t=0.0):
     """Noise-induced drift (1/2) sum_k sigma_jk d_j sigma_ik of _mu_collision_noise, in closed form.
 
     With the speed and pitch columns g d/dv and h d/dxi and the map phi = (v xi, m v^2 (1 - xi^2)/2B),
     each column contributes X^a X^b d_a d_b phi + d_b phi X^a d_a X^b. With g g' = (v^2 nu_par)'/2 and
     h dh/dxi = -xi nu_D this is finite at |xi| = 1. The rates depend on v only and B is fixed at the point."""
-    m, B = particles.mass, field.AbsB(points)
+    m, B = particles.mass, _AbsB(field, points, t)
     v = jnp.sqrt(vpar**2 + 2.*mu*B/m)
     xi = vpar/v
     _, nu_D, nu_par, dnu_par = _collision_rates(v, points, particles, species)
@@ -244,8 +291,10 @@ def GuidingCenterCollisionsDiffusionMu(t,
     vpar=SPEED_OF_LIGHT*vpar
     mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)  # a stage of the adaptive solver can step past mu = 0
     points = jnp.array([x, y, z])
-    I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(field.B_contravariant(points),jnp.reshape(field.B_contravariant(points),(3,1))))/field.AbsB(points)**2
-    sigma=_mu_collision_noise(vpar, mu, points, field, particles, species)
+    B_contra = _B_contravariant(field, points, t)
+    AbsB = _AbsB(field, points, t)
+    I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(B_contra,jnp.reshape(B_contra,(3,1))))/AbsB**2
+    sigma=_mu_collision_noise(vpar, mu, points, field, particles, species, t)
     Diffusion_x=0.0#((Diffusion_par-Diffusion_perp)*(1.-xi**2)/2.+Diffusion_perp)/(m*omega_mod)**2
     dxdt = jnp.sqrt(2.*Diffusion_x)*I_bb_tensor
     sigma=sigma.at[0,:].set(sigma.at[0,:].get()/SPEED_OF_LIGHT)
@@ -267,13 +316,14 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
     mu=SPEED_OF_LIGHT**2*particles.mass*jnp.abs(mu)
     m = particles.mass
     q=particles.charge
-    points = jnp.array([x, y, z]) 
-    v=jnp.sqrt(2./m*(0.5*m*vpar**2+mu*field.AbsB(points)))
+    points = jnp.array([x, y, z])
+    B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
+    v=jnp.sqrt(2./m*(0.5*m*vpar**2+mu*AbsB))
     p=m*v
     xi=vpar/v
-    Bstar=field.B_contravariant(points)+vpar*m/q*field.curl_b(points)#+m/q*flow.curl_U0(points)
-    Ustar=vpar*field.B_contravariant(points)/field.AbsB(points)#+flow.U0(points) 
-    F_gc=mu*field.dAbsB_by_dX(points)+m*vpar**2*field.kappa(points)-q*electric_field.E_covariant(points)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
+    Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
+    Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
     indeces_species=species.species_indeces
     nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -290,18 +340,18 @@ def GuidingCenterCollisionsDriftMuStratonovich(t,
 
     d_Dmuv_dvpar=2.*mu/p**2*((Diffusion_par-Diffusion_perp)+xi**2*p*(d_Diffusion_par_dp-d_Diffusion_perp_dp)-2.*xi**2*(Diffusion_par-Diffusion_perp))
     d_Dmuv_dmu=2.*vpar/p**2*((Diffusion_par-Diffusion_perp)+(1.-xi**2)*p/2.*(d_Diffusion_par_dp-d_Diffusion_perp_dp)-(1.-xi**2)*(Diffusion_par-Diffusion_perp))
-    d_Dmumu_dmu=2.*Diffusion_perp/(m*field.AbsB(points))+2.*mu/p**2*(4.*(Diffusion_par-Diffusion_perp)
+    d_Dmumu_dmu=2.*Diffusion_perp/(m*AbsB)+2.*mu/p**2*(4.*(Diffusion_par-Diffusion_perp)
                                                                         +(1.-xi**2)*p*(d_Diffusion_par_dp-d_Diffusion_perp_dp)
                                                                         -2.*(1.-xi**2)*(Diffusion_par-Diffusion_perp)
                                                                         +p*d_Diffusion_perp_dp)
     d_Dvv_dvpar=2.*vpar/p**2*(p/2.*d_Diffusion_par_dp-(1.-xi**2)*p/2.*(d_Diffusion_par_dp-d_Diffusion_perp_dp)+(1.-xi**2)*(Diffusion_par-Diffusion_perp))
     # Stratonovich drift: the Ito drift minus the noise-induced drift.
-    Avpar_corr, Amu_corr = -_mu_noise_induced_drift(vpar, mu, points, field, particles, species)
+    Avpar_corr, Amu_corr = -_mu_noise_induced_drift(vpar, mu, points, field, particles, species, t)
 
     Avpar=-nu_s*vpar+d_Dvv_dvpar+d_Dmuv_dmu+Avpar_corr
     Amu=-nu_s*2.*mu+d_Dmumu_dmu+d_Dmuv_dvpar+Amu_corr
-    dxdt =  tag_gc*(Ustar + jnp.cross(field.B_covariant(points), F_gc)/jnp.dot(field.B_covariant(points),Bstar)/q/field.sqrtg(points))
-    dvpardt = (-jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m*tag_gc+Avpar)/SPEED_OF_LIGHT
+    dxdt =  tag_gc*(Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg)
+    dvpardt = (-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m*tag_gc+Avpar)/SPEED_OF_LIGHT
 
     dmudt = Amu/(SPEED_OF_LIGHT**2*particles.mass)  
     return jnp.append(dxdt,jnp.append(dvpardt,dmudt))
@@ -319,14 +369,15 @@ def GuidingCenterCollisionsDriftMuIto(t,
     mu=SPEED_OF_LIGHT**2*particles.mass*mu
     m = particles.mass
     q=particles.charge
-    points = jnp.array([x, y, z]) 
-    v=jnp.sqrt(2./m*(0.5*m*vpar**2+mu*field.AbsB(points)))
+    points = jnp.array([x, y, z])
+    B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
+    v=jnp.sqrt(2./m*(0.5*m*vpar**2+mu*AbsB))
     p=m*v
     xi=vpar/v
 
-    Bstar=field.B_contravariant(points)+vpar*m/q*field.curl_b(points)#+m/q*flow.curl_U0(points)
-    Ustar=vpar*field.B_contravariant(points)/field.AbsB(points)#+flow.U0(points) 
-    F_gc=mu*field.dAbsB_by_dX(points)+m*vpar**2*field.kappa(points)-q*electric_field.E_covariant(points)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
+    Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
+    Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)        
     indeces_species=species.species_indeces
     nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
     nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
@@ -340,7 +391,7 @@ def GuidingCenterCollisionsDriftMuIto(t,
 
     d_Dmuv_dvpar=2.*mu/p**2*((Diffusion_par-Diffusion_perp)+xi**2*p*(d_Diffusion_par_dp-d_Diffusion_perp_dp)-2.*xi**2*(Diffusion_par-Diffusion_perp))
     d_Dmuv_dmu=2.*vpar/p**2*((Diffusion_par-Diffusion_perp)+(1.-xi**2)*p/2.*(d_Diffusion_par_dp-d_Diffusion_perp_dp)-(1.-xi**2)*(Diffusion_par-Diffusion_perp))
-    d_Dmumu_dmu=2.*Diffusion_perp/(m*field.AbsB(points))+2.*mu/p**2*(4.*(Diffusion_par-Diffusion_perp)
+    d_Dmumu_dmu=2.*Diffusion_perp/(m*AbsB)+2.*mu/p**2*(4.*(Diffusion_par-Diffusion_perp)
                                                                         +(1.-xi**2)*p*(d_Diffusion_par_dp-d_Diffusion_perp_dp)
                                                                         -2.*(1.-xi**2)*(Diffusion_par-Diffusion_perp)
                                                                         +p*d_Diffusion_perp_dp)
@@ -348,11 +399,28 @@ def GuidingCenterCollisionsDriftMuIto(t,
 
     Avpar=-nu_s*vpar+d_Dvv_dvpar+d_Dmuv_dmu
     Amu=-nu_s*2.*mu+d_Dmumu_dmu+d_Dmuv_dvpar
-    dxdt =  tag_gc*(Ustar + jnp.cross(field.B_covariant(points), F_gc)/jnp.dot(field.B_covariant(points),Bstar)/q/field.sqrtg(points))
-    dvpardt = (-jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m*tag_gc+Avpar)/SPEED_OF_LIGHT
+    dxdt =  tag_gc*(Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg)
+    dvpardt = (-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m*tag_gc+Avpar)/SPEED_OF_LIGHT
 
     dmudt = Amu/(SPEED_OF_LIGHT**2*particles.mass) 
     return jnp.append(dxdt,jnp.append(dvpardt,dmudt))
+
+def _speed_pitch(v, xi):
+    """Physical speed |v|, sign of v and pitch of the extended (v, xi) state of GuidingCenterCollisions.
+
+    The stochastic (v, xi) equations are continued past the edges of their domain: v < 0 is the velocity
+    reversed through the origin (rates at |v|, drifts odd in v), and xi is reflected at +-1 (a triangle wave of
+    period 4, whose slope flips the sign of the xi drift). A step that leaves the domain then lands on its mirror
+    image, and the reported state is (|v|, sign(v) tri(xi))."""
+    w = jnp.mod(xi + 1.0, 4.0)
+    return jnp.abs(v), jnp.where(v < 0, -1.0, 1.0), 1.0 - jnp.abs(w - 2.0), jnp.where(w < 2.0, 1.0, -1.0)
+
+
+def _fold_speed_pitch(states):
+    """Report extended GuidingCenterCollisions states as (x, y, z, |v|, xi) with |xi| <= 1."""
+    u, sign, xi, _ = _speed_pitch(states[..., 3], states[..., 4])
+    return states.at[..., 3].set(u).at[..., 4].set(sign * xi)
+
 
 @eqx.filter_jit
 def GuidingCenterCollisionsDiffusion(t,
@@ -365,17 +433,28 @@ def GuidingCenterCollisionsDiffusion(t,
     m = particles.mass
 
     points = jnp.array([x, y, z])
-    I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(field.B_contravariant(points),jnp.reshape(field.B_contravariant(points),(3,1))))/field.AbsB(points)**2
-    p=m*v
+    B_contra = _B_contravariant(field, points, t)
+    AbsB = _AbsB(field, points, t)
+    I_bb_tensor=jnp.identity(3)-jnp.diag(jnp.multiply(B_contra,jnp.reshape(B_contra,(3,1))))/AbsB**2
+    u, _, xi, _ = _speed_pitch(v, xi)
+    v_pos = u > 0
+    u_safe = jnp.where(v_pos, u, 1.0)
     indeces_species=species.species_indeces
-    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    Diffusion_par=p**2/2.*nu_par
-    Diffusion_perp=p**2/2.*nu_D 
-    Diffusion_x=0.0#((Diffusion_par-Diffusion_perp)*(1.-xi**2)/2.+Diffusion_perp)/(m*omega_mod)**2
-    dxdt = jnp.sqrt(2.*Diffusion_x)*I_bb_tensor
-    dvdt=jnp.sqrt(2.*Diffusion_par)/m   #equation format was in p=m*v so we divide by m)
-    dxidt=jnp.sqrt((1.-xi**2)*2.*Diffusion_perp/p**2)
+    nu_D = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0),
+        0.0,
+    )
+    nu_par = jnp.where(
+        v_pos,
+        jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0),
+        0.0,
+    )
+    d_v = jnp.where(v_pos, u_safe**2 * nu_par, 0.0)
+    d_xi = jnp.where(v_pos, jnp.maximum(1.0 - xi**2, 0.0) * nu_D, 0.0)
+    dxdt = jnp.zeros((3, 3), dtype=initial_condition.dtype)
+    dvdt = jnp.where(d_v > 0, jnp.sqrt(jnp.where(d_v > 0, d_v, 1.0)), 0.0)
+    dxidt = jnp.where(d_xi > 0, jnp.sqrt(jnp.where(d_xi > 0, d_xi, 1.0)), 0.0)
     #Off diagonals between position an dvelocity are zero at zeroth order
     Dxv=jnp.zeros((2,3))
     Dvx=jnp.zeros((3,2))
@@ -390,43 +469,58 @@ def GuidingCenterCollisionsDrift(t,
     field, particles,electric_field,species,tag_gc = args
     q = particles.charge
     m = particles.mass
+    u, sign, xi, slope = _speed_pitch(v, xi)  # rates at u = |v|; v keeps its sign in the odd drift terms
+    v_pos = u > 0
+    u_safe = jnp.where(v_pos, u, 1.0)
+    v_safe = sign * u_safe
 
     vpar=xi*v
 
     points = jnp.array([x, y, z])
-    mu = (m*v**2/2 - m*vpar**2/2)/field.AbsB(points)
-    p=m*v
-    Bstar=field.B_contravariant(points)+vpar*m/q*field.curl_b(points)#+m/q*flow.curl_U0(points)
-    Ustar=vpar*field.B_contravariant(points)/field.AbsB(points)#+flow.U0(points) 
-    F_gc=mu*field.dAbsB_by_dX(points)+m*vpar**2*field.kappa(points)-q*electric_field.E_covariant(points)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
+    B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
+    mu = (m*v**2/2 - m*vpar**2/2)/AbsB
+    p_safe = m * v_safe
+    Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
+    Ustar=vpar*B_contra/AbsB#+flow.U0(points) 
+    E_vec = _eval_E(electric_field, field, points, t)
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*E_vec+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)    
     indeces_species=species.species_indeces
-    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    dnu_par=jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,v, points,species),axis=0)
-    Diffusion_par=p**2/2.*nu_par
-    Diffusion_perp=p**2/2.*nu_D 
-    d_Diffusion_par_dp=p*nu_par+p**2/2.*dnu_par/m
-    dxdt =  tag_gc*(Ustar + jnp.cross(field.B_covariant(points), F_gc)/jnp.dot(field.B_covariant(points),Bstar)/q/field.sqrtg(points))
+    nu_s=jnp.sum(jax.vmap(nu_s_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    nu_D=jnp.sum(jax.vmap(nu_D_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    nu_par=jnp.sum(jax.vmap(nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    dnu_par=sign*jnp.sum(jax.vmap(d_nu_par_ab,in_axes=(None,None,0,None,None,None))(m, q,indeces_species,u_safe, points,species),axis=0)
+    Diffusion_par=p_safe**2/2.*nu_par
+    d_Diffusion_par_dp=p_safe*nu_par+p_safe**2/2.*dnu_par/m
+    dxdt =  tag_gc*(Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg)
 
-    # Collisionless rates at fixed mu: d(m v^2/2)/dt = q E . dX/dt, and xi = v_par/v gives
-    # dxi/dt = (dv_par/dt - xi dv/dt)/v; both are singular at v = 0.
-    dvdt_gc = q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v)
-    dvpardt_gc = -jnp.dot(Bstar,F_gc)/jnp.dot(field.B_covariant(points),Bstar)*field.AbsB(points)/m*tag_gc
-    dvdt=dvdt_gc+(-nu_s*p+2.*Diffusion_par/p+d_Diffusion_par_dp*0.5)/m  #equation format was in p=m*v so we divide by m)
-    dxidt = (dvpardt_gc-xi*dvdt_gc)/v-xi*2.*Diffusion_perp/p**2*0.5
+    # Work done by E and by d|B|/dt at fixed mu, d(m v^2/2)/dt = q E.dx/dt + mu d|B|/dt, which changes v and xi = v_par/v.
+    dAbsB_dt = jax.jacfwd(lambda tau: field.AbsB(points, tau))(t) if isinstance(field, TimeDependentField) else 0.0
+    power = jnp.where(
+        v_pos,
+        (q*jnp.dot(E_vec, dxdt) + tag_gc*mu*dAbsB_dt)/(m*v_safe),
+        tag_gc*q*xi*jnp.dot(E_vec, B_contra/AbsB)/m,
+    )
+    coll_dvdt = jnp.where(v_pos, (-nu_s*p_safe+2.*Diffusion_par/p_safe+d_Diffusion_par_dp*0.5)/m, 0.0)
+    dvdt = coll_dvdt + power
+    dxidt = jnp.where(
+        v_pos,
+        slope*(-jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/(m*v_safe)*tag_gc-0.5*xi*nu_D-xi*power/v_safe),
+        0.0,
+    )
 
     return jnp.append(dxdt,jnp.append(dvdt,dxidt))
 
 
 
 
-def _gc_quantities(field, points):
+def _gc_quantities(field, points, t=0.0):
     """Guiding-center field quantities, fused when the field provides them.
 
     Fields that do not override ``MagneticField.gc_quantities`` use their
     individual methods; the choice is made at trace time.
     """
+    if isinstance(field, TimeDependentField):
+        return field.gc_quantities(points, t)
     fused = getattr(type(field), "gc_quantities", None)
     if fused is not None and fused is not MagneticField.gc_quantities:
         return field.gc_quantities(points)
@@ -435,14 +529,14 @@ def _gc_quantities(field, points):
             field.sqrtg(points))
 
 
-def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None):
+def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None, t=0.0):
     """Guiding-center dx/dt and dv_par/dt, at magnetic moment ``mu`` or, if None, at ``energy``."""
     # One evaluation of every field quantity (fused for Biot-Savart fields).
-    B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points)
+    B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
     mu = (energy - m*vpar**2/2)/AbsB if mu is None else mu
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points)
-    F_gc=mu*dAbsB+m*vpar**2*kappa-q*electric_field.E_covariant(points)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
+    F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
     dxdt =  Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg
     dvdt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m
     return dxdt, dvdt
@@ -459,7 +553,7 @@ def GuidingCenter(t,
     x, y, z, vpar = initial_condition
     field, particles,electric_field = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
-                                          jnp.array([x, y, z]), vpar, energy=particles.energy)
+                                          jnp.array([x, y, z]), vpar, energy=particles.energy, t=t)
     return jnp.append(dxdt,dvdt)
 
 
@@ -471,7 +565,7 @@ def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """
     field, particles, electric_field = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
-                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4])
+                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4], t=t)
     return jnp.concatenate([dxdt, jnp.array([dvdt, 0.0])])
 
 
@@ -500,7 +594,14 @@ def _full_orbit_collision_coefficients(m, q, v_vector, points, species):
         q_par = 2 * gamma_n * c / vtb
         q_perp = gamma_n * (e - c) / vtb
         dq_par_ds = 2 * gamma_n / vtb * (dlog_ds * c + dc / vtb**2)
-        return nu_s, q_par, q_perp, gamma_n * j / vtb**3, dq_par_ds
+        coulomb = nu_s, q_par, q_perp, gamma_n * j / vtb**3, dq_par_ds
+        if not getattr(species, "has_neutrals", False):
+            return coulomb
+        # A neutral gas: its rates at the speed v, with q = v^2 nu and dq_par/ds = nu_par + v dnu_par/dv / 2.
+        rate = lambda f: f(m, q, b, v_safe, points, species)
+        n_s, n_D, n_par, dn_par = rate(nu_s_ab), rate(nu_D_ab), rate(nu_par_ab), rate(d_nu_par_ab)
+        gas = n_s, s * n_par, s * n_D, n_par - n_D, n_par + 0.5 * v_safe * dn_par
+        return tuple(jnp.where(species.charge[b] == 0, g, c_) for g, c_ in zip(gas, coulomb))
 
     nu_s, q_par, q_perp, difference, dq_par_ds = (
         jnp.sum(x) for x in jax.vmap(per_species)(species.species_indeces))
@@ -524,7 +625,7 @@ def LorentzCollisionsDiffusion(t,
     The velocity block is ``v sqrt(nu_par) P + v sqrt(nu_D) (I - P)`` with ``P = v v^T / v^2``, written as
     ``r_perp I + (r_par - r_perp) v v^T / v^2`` with ``(r_par - r_perp) / v^2`` finite at ``v = 0``.
     """
-    field, particles, species = args
+    field, particles, species, *_ = args
     points, v_vector = initial_condition[:3], initial_condition[3:]
     _, _, r_perp, split, _ = _full_orbit_collision_coefficients(
         particles.mass, particles.charge, v_vector, points, species)
@@ -543,11 +644,13 @@ def LorentzCollisionsDrift(t,
     ``-nu_s v + sigma_ik d_j sigma_jk / 2``. For ``sigma = r_par P + r_perp (I - P)`` this last term is
     ``[(r_par^2)'/4 + r_par (r_par - r_perp)/v] v / v``, evaluated in closed form.
     """
-    field, particles, species = args
+    field, particles, species, *rest = args
+    electric_field = rest[0] if rest else None
     points, v_vector = initial_condition[:3], initial_condition[3:]
     q, m = particles.charge, particles.mass
     nu_s, _, _, _, noise_drift = _full_orbit_collision_coefficients(m, q, v_vector, points, species)
-    dvdt = q / m * jnp.cross(v_vector, field.B_contravariant(points)) + (noise_drift - nu_s) * v_vector
+    force = _eval_E(electric_field, field, points, t) + jnp.cross(v_vector, _B_contravariant(field, points, t))
+    dvdt = q / m * force + (noise_drift - nu_s) * v_vector
     return jnp.append(v_vector, dvdt)
 
 
@@ -560,13 +663,15 @@ def Lorentz(t,
             args) -> jnp.ndarray:
     """Full-orbit equations of motion for the state ``(x, y, z, vx, vy, vz)``: ``dx/dt = v`` and ``dv/dt = (q / m) v x B``."""
     x, y, z, vx, vy, vz = initial_condition
-    field, particles = args
+    field, particles, *rest = args
+    electric_field = rest[0] if rest else None
     q = particles.charge
     m = particles.mass
     points = jnp.array([x, y, z])
-    B_contravariant = field.B_contravariant(points)
+    B_contravariant = _B_contravariant(field, points, t)
+    E = _eval_E(electric_field, field, points, t)
     dxdt = jnp.array([vx, vy, vz])
-    dvdt = q / m * jnp.cross(dxdt, B_contravariant)
+    dvdt = q / m * (E + jnp.cross(dxdt, B_contravariant))
     return jnp.append(dxdt, dvdt)
 
 @eqx.filter_jit
@@ -807,6 +912,126 @@ def _keep_energy(vpar, mu, E, B, m):
     return jnp.sign(vpar) * jnp.where(positive, jnp.sqrt(jnp.where(positive, kinetic, 1.0)), 0.0), mu
 
 
+def _deflection_cosine(mean_cos, key):
+    """cos of a random deflection with mean ``mean_cos``, from the von Mises-Fisher distribution on the sphere
+    (Nanbu 1997, Phys. Rev. E 55, 4642): concentration A with coth A - 1/A = mean_cos, by Newton steps in log A
+    from the Pade inverse A = mu (3 - mu^2) / (1 - mu^2), and cos = 1 + log(1 - (1 - U)(1 - e^{-2A})) / A."""
+    q = jnp.clip(1.0 - mean_cos, 1e-6, 1.0 - 1e-4)  # 1 - <cos>; A = 1/q to 1e-12 below, isotropic above
+    A = (1.0 - q) * (3.0 - (1.0 - q)**2) / (q * (2.0 - q))
+    for _ in range(4):
+        em = jnp.exp(-2.0 * A)
+        h = 1.0 / A - 2.0 * em / (1.0 - em) - q
+        A = A * jnp.exp(jnp.clip(-h / (A * (-1.0 / A**2 + 4.0 * em / (1.0 - em)**2)), -2.0, 2.0))
+    A = jnp.where(1.0 - mean_cos < 1e-6, 1.0 / jnp.maximum(1.0 - mean_cos, 1e-300), A)
+    u = jax.random.uniform(key, minval=1e-300)
+    return jnp.clip(1.0 + jnp.log1p((1.0 - u) * jnp.expm1(-2.0 * A)) / A, -1.0, 1.0)
+
+
+def _collide(v, x, key, dt, particles, species):
+    """Velocity after collisions with the background over ``dt``, with |v| unchanged by deflection.
+
+    The Fokker-Planck operator nu_D L(f) + v^-2 d_v[v^3 (nu_s f + nu_par v d_v f / 2)] is split into pitch-angle
+    scattering at the rate nu_D - nu_par, applied as an exact rotation whose mean cosine is exp(-(nu_D - nu_par) dt),
+    and the isotropic Langevin process dv = (-nu_s v + grad D) dt + sqrt(2 D) dW, D = nu_par v^2 / 2, whose own
+    deflection rate is nu_par, applied as an Ornstein-Uhlenbeck step with the rates frozen over dt. For constant
+    rates that step is exact, and a Maxwellian at the background temperature is its stationary state."""
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    v2 = jnp.dot(v, v)
+    moving = v2 > 0
+    u = jnp.sqrt(jnp.where(moving, v2, 1.0))
+    rate = lambda f: jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+    nu_s, nu_D, nu_par, d_nu_par = rate(nu_s_ab), rate(nu_D_ab), rate(nu_par_ab), rate(d_nu_par_ab)
+    k_cos, k_phi, k_kick = jax.random.split(key, 3)
+    cos = _deflection_cosine(jnp.exp(-jnp.maximum(nu_D - nu_par, 0.0) * dt), k_cos)
+    sin, phi = jnp.sqrt(jnp.maximum(1.0 - cos**2, 1e-300)), 2.0 * jnp.pi * jax.random.uniform(k_phi)
+    vhat = v / u
+    e1 = jnp.where(jnp.abs(vhat[0]) < 0.9, jnp.array([1.0, 0.0, 0.0]), jnp.array([0.0, 1.0, 0.0]))
+    e1 = e1 - jnp.dot(e1, vhat) * vhat
+    e1 = e1 / jnp.linalg.norm(e1)
+    v = jnp.where(moving, u * (cos * vhat + sin * (jnp.cos(phi) * e1 + jnp.sin(phi) * jnp.cross(vhat, e1))), v)
+    D, dD = 0.5 * nu_par * u**2, nu_par * u + 0.5 * u**2 * d_nu_par
+    slow = nu_s * dt > 1e-12
+    rate_s = jnp.where(slow, nu_s, 1.0)
+    drift = jnp.where(slow, -jnp.expm1(-nu_s * dt) / rate_s, dt)
+    spread = jnp.where(slow, -jnp.expm1(-2.0 * nu_s * dt) / (2.0 * rate_s), dt)
+    kick = jnp.sqrt(jnp.where(D > 0, 2.0 * D * spread, 1.0)) * (D > 0) * jax.random.normal(k_kick, (3,))
+    return v * jnp.exp(-nu_s * dt) + jnp.where(moving, dD * drift / u, 0.0) * v + kick
+
+
+def _warn_relativistic(particles, model):
+    """Warn above a kinetic energy of 2% of the rest energy (10 keV for electrons; 3.5 MeV alphas are at 9.4e-4):
+    every model is non-relativistic, with errors of order gamma - 1."""
+    try:
+        if model.startswith('FullOrbit') and particles.initial_vxvyvz is not None:
+            kinetic = 0.5 * particles.mass * float(jnp.max(jnp.sum(jnp.square(particles.initial_vxvyvz), axis=-1)))
+        else:
+            kinetic = float(jnp.max(jnp.asarray(particles.energy)))
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if kinetic > 0.02 * particles.mass * SPEED_OF_LIGHT**2:
+        warnings.warn(f"Kinetic energy {kinetic / ELEMENTARY_CHARGE:.3g} eV is {kinetic / (particles.mass * SPEED_OF_LIGHT**2):.2g} "
+                      "of the rest energy; ESSOS is non-relativistic and errs by about that fraction.", stacklevel=3)
+
+
+def _warn_electron_table_range(particles, species, model):
+    """Warn when the mean electron energy is outside 0.01-12 eV in a built-in gas: inside it the Ar momentum-transfer table is
+    within 6% of Biagi's (Magboltz 11.17), 20% at the 0.2-0.3 eV Ramsauer minimum; above 100 eV it is 1.35-4.5
+    times larger, as integral elastic data would be."""
+    if particles.mass > 0.01 * PROTON_MASS or not getattr(species, "named_gases", ()):
+        return
+    try:
+        if model.startswith('FullOrbit') and particles.initial_vxvyvz is not None:
+            kinetic = 0.5 * particles.mass * jnp.sum(jnp.square(particles.initial_vxvyvz), axis=-1)
+        else:
+            kinetic = jnp.asarray(particles.energy)
+        mean = float(jnp.mean(kinetic)) / ELEMENTARY_CHARGE
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if not 0.01 <= mean <= 12.0:
+        warnings.warn(f"Mean electron energy {mean:.3g} eV is outside 0.01-12 eV, where the built-in electron "
+                      "cross sections are checked; elastic collisions alone are also not physical above a few eV.",
+                      stacklevel=3)
+
+
+def _warn_unresolved_gc_collisions(particles, species, timestep):
+    """Warn when the stochastic (v, xi) guiding centre takes nu_m dt > 0.03: at nu_m dt = 0.05 (timestep 0.1/nu_mt
+    for Ar+ in Ar) a Maxwellian at the gas temperature heats by about 5%. nu_m is the ensemble-mean
+    momentum-transfer rate at the initial speed."""
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    def rate(x, u):
+        f = lambda g: jnp.sum(jax.vmap(g, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        return f(nu_s_ab) + f(nu_D_ab) - f(nu_par_ab)
+    try:
+        speeds = jnp.broadcast_to(particles.total_speed, (particles.initial_xyz.shape[0],))
+        r = float(jnp.mean(jax.vmap(rate)(particles.initial_xyz, speeds))) * timestep
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return
+    if r > 0.03:
+        warnings.warn(f"GuidingCenterCollisions: nu_m*timestep = {r:.3g}; above 0.03 the (v, xi) step heats a "
+                      "Maxwellian by percents (5% at 0.05); reduce the timestep.", stacklevel=3)
+
+
+def _warn_unresolved_full_orbit_collisions(field, particles, species, timestep):
+    """Warn when the split step of FullOrbitCollisions errs by more than about 1%: the Boris gyration
+    frequency by (omega_c dt)^2 / 12 at omega_c dt > 0.35, and the Strang splitting of acceleration and drag,
+    which biases a drift velocity by (nu_m dt)^2 / 24 for the momentum-transfer rate nu_m = nu_s + nu_D - nu_par,
+    at nu_m dt > 0.5. Both are ensemble means at the initial state."""
+    m, q, b = particles.mass, particles.charge, species.species_indeces
+    def ratios(x, v):
+        u = jnp.where(jnp.dot(v, v) > 0, jnp.linalg.norm(v), 1.0)
+        rate = lambda f: jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, b, u, x, species))
+        nu_m = rate(nu_s_ab) + rate(nu_D_ab) - rate(nu_par_ab)
+        return nu_m * timestep, jnp.abs(q) / m * jnp.linalg.norm(_B_contravariant(field, x)) * timestep
+    try:
+        r, w = (float(jnp.mean(a)) for a in jax.vmap(ratios)(particles.initial_xyz_fullorbit, particles.initial_vxvyvz))
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return  # traced inside jit or grad: no concrete rates to check
+    if r > 0.5 or w > 0.35:
+        warnings.warn(f"FullOrbitCollisions: nu_m*timestep = {r:.3g} and omega_c*timestep = {w:.3g}; above 0.5 and 0.35 "
+                      "the drift velocities and the gyration frequency err by more than 1%; reduce the timestep.",
+                      stacklevel=3)
+
+
 def _safe_sqrt(x):
     """sqrt(x) for x > 0 and 0 otherwise, with zero slope at 0 instead of the infinite one of sqrt."""
     return jnp.where(x > 0, jnp.sqrt(jnp.where(x > 0, x, 1.)), 0.)
@@ -826,23 +1051,29 @@ def _gc_rates_mu(t, initial_condition, args):
     field, particles, electric_field, species, tag_gc = args
     dxdt, dvpardt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
                                              jnp.array([x, y, z]), SPEED_OF_LIGHT*vpar,
-                                             mu=SPEED_OF_LIGHT**2*particles.mass*mu)
+                                             mu=SPEED_OF_LIGHT**2*particles.mass*mu, t=t)
     return jnp.append(tag_gc*dxdt, jnp.array([tag_gc*dvpardt/SPEED_OF_LIGHT, 0.]))
 
 
 def _gc_rates_speed_pitch(t, initial_condition, args):
-    """Collisionless guiding-centre rates of the state (x, y, z, v, xi): d(m v^2/2)/dt = q E . dX/dt at fixed mu,
-    and dxi/dt = (dv_par/dt - xi dv/dt)/v."""
+    """Collisionless guiding-centre rates of the state (x, y, z, v, xi): d(m v^2/2)/dt = q E . dX/dt + mu d|B|/dt at
+    fixed mu, and dxi/dt = (dv_par/dt - xi dv/dt)/v."""
     x, y, z, v, xi = initial_condition
     field, particles, electric_field, species, tag_gc = args
     q, m = particles.charge, particles.mass
     points = jnp.array([x, y, z])
-    dxdt, dvpardt = _guiding_center_velocity(field, electric_field, q, m, points, xi*v, energy=0.5*m*v**2)
+    dxdt, dvpardt = _guiding_center_velocity(field, electric_field, q, m, points, xi*v, energy=0.5*m*v**2, t=t)
     # At v = 0 both rates are 0/0. dv/dt tends to q E_par xi / m, which equals dv_par/dt there, and the pitch
     # rate q E_par (1 - xi^2)/(m v) has no finite limit; take dv/dt = dv_par/dt xi and zero pitch rate at rest.
     moving = v > 0
     v_safe = jnp.where(moving, v, 1.)
-    dvdt = jnp.where(moving, q*jnp.dot(electric_field.E_covariant(points), dxdt)/(m*v_safe), xi*dvpardt)
+    if isinstance(field, TimeDependentField):  # the work of d|B|/dt at fixed mu = m v^2 (1 - xi^2) / 2|B|
+        AbsB, dAbsB_dt = jax.jvp(lambda tau: field.AbsB(points, tau), (t,), (jnp.ones_like(t),))
+        work = 0.5*m*v**2*(1. - xi**2)/AbsB*dAbsB_dt
+    else:
+        work = 0.
+    power = q*jnp.dot(_eval_E(electric_field, field, points, t), dxdt) + work
+    dvdt = jnp.where(moving, power/(m*v_safe), xi*dvpardt)
     dxidt = jnp.where(moving, (dvpardt - xi*dvdt)/v_safe, 0.)
     return tag_gc*jnp.append(dxdt, jnp.array([dvdt, dxidt]))
 
@@ -852,7 +1083,7 @@ def _kick_mu(t, initial_condition, args, dt, dW):
     x, y, z, vpar, mu = initial_condition
     field, particles, _, species, _ = args
     points = jnp.array([x, y, z])
-    m, B = particles.mass, field.AbsB(points)
+    m, B = particles.mass, _AbsB(field, points, t)
     vpar = SPEED_OF_LIGHT*vpar
     v = _safe_sqrt(vpar**2 + 2.*SPEED_OF_LIGHT**2*m*mu*B/m)
     xi = vpar/jnp.where(v > 0, v, 1.)
@@ -990,12 +1221,11 @@ _SDE_MODELS = {
     'GuidingCenterCollisions': (_gc_rates_speed_pitch, _kick_speed_pitch, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuFixed': (_gc_rates_mu, _kick_mu, _CollisionSplitStep, 5),
     'GuidingCenterCollisionsMuAdaptative': (_gc_rates_mu, _kick_mu, _AdaptiveCollisionSplitStep, 5),
-    'FullOrbitCollisions': (LorentzCollisionsDrift, LorentzCollisionsDiffusion, diffrax.SPaRK, 6),
 }
 # Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
 _POOL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FieldLineAdaptative', 'FieldLineArclength',
                 'FieldLineToroidal')
-_ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FullOrbitCollisions',
+_ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative',
                     'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal')
 
 
@@ -1066,8 +1296,9 @@ def _wall_function(field, wall):
 class _ParticlesNode:
     """A ``Particles`` as a pytree whose arrays are children, for the shared solver (``Particles`` itself is opaque)."""
 
-    names = ("initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz", "particle_index", "random_keys",
-             "initial_vparallel_over_v", "total_speed", "initial_vparallel", "initial_vperpendicular")
+    names = ("mass", "charge", "energy", "initial_xyz", "initial_xyz_fullorbit", "initial_vxvyvz",
+             "particle_index", "random_keys", "initial_vparallel_over_v",
+             "total_speed", "initial_vparallel", "initial_vperpendicular")
 
     def __init__(self, particles):
         self.particles = particles
@@ -1299,6 +1530,7 @@ class Tracing():
         # attribute, so it is resolved at trace time and does not affect
         # differentiability of the traced trajectories.
         self.solver = solver
+        use_boundary = isinstance(boundary, SurfaceClassifier) and _coordinates(self.field) == "cartesian"
         if condition is None:
             self.condition = _never
             if isinstance(field, MRXField):
@@ -1306,59 +1538,63 @@ class Tracing():
             elif isinstance(field, Vmec):
                 if model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
                     self.condition = _vmec_edge
-            elif (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) and isinstance(boundary,SurfaceClassifier):
-                self._stop_boundary = boundary  # the stop event is the crossing of this surface, see loss_fraction
-                if model in _GUIDING_CENTER_COLLISION_MODELS:
-                    def condition_BioSavart(t, y, args, **kwargs):
-                        xx, yy, zz, _,_ = y
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.                      
-                else:
-                    def condition_BioSavart(t, y, args, **kwargs):                      
-                        xx, yy, zz = y[:3]
-                        return boundary.evaluate_xyz(jnp.array([xx,yy,zz]))#<0.        
-                self.condition = condition_BioSavart                
+            elif use_boundary:
+                self._stop_boundary = boundary
+
+                def surface_event(t, y, args, **kwargs):
+                    return boundary.evaluate_xyz(y[:3])
+
+                self.condition = surface_event
         elif self._axis_regular:
             self.condition = tree_util.tree_map(
                 lambda c: lambda t, y, args, **kwargs: c(t, _from_axis_regular(y), args, **kwargs),
                 condition)
         else:
             self.condition = condition
-        # An electric field changes the kinetic energy, so mu (J/T) is carried in the state, which
-        # conserves m v_par^2 / 2 + mu |B| + q Phi; without one the state stays (x, v_par) at fixed energy.
-        self._mu_state = model in ('GuidingCenter', 'GuidingCenterAdaptative') and not isinstance(
-            self.electric_field, Electric_field_zero)
+        # An electric field or time-dependent magnetic field changes the kinetic energy, so mu (J/T) is carried
+        # in the state, conserving m v_par^2 / 2 + mu |B| + q Phi when d|B|/dt = dPhi/dt = 0; without either,
+        # the state stays (x, v_par) at fixed energy.
+        self._mu_state = model in ('GuidingCenter', 'GuidingCenterAdaptative') and (
+            not isinstance(self.electric_field, Electric_field_zero) or isinstance(self.field, TimeDependentField)
+        )
         if model == 'GuidingCenter' or model=='GuidingCenterAdaptative':
             self.ODE_term = ODETerm(self._vector_field(GuidingCenterMu if self._mu_state else GuidingCenter))
             self.args = (self.field, self.particles,self.electric_field)
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz, self.particles.initial_vparallel[:, None]], axis=1)
             if self._mu_state:
-                B = vmap(self.field.AbsB)(self.particles.initial_xyz)
+                B = vmap(lambda x: _AbsB(self.field, x, 0.0))(self.particles.initial_xyz)
                 mu = (self.particles.energy - 0.5 * self.particles.mass * self.particles.initial_vparallel**2) / B
                 self.initial_conditions = jnp.concatenate([self.initial_conditions, mu[:, None]], axis=1)
         elif model == 'GuidingCenterCollisions':
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
+            _warn_unresolved_gc_collisions(self.particles, self.species, self.timestep)
             total_speed_temp=self.particles.total_speed*jnp.ones(self.particles.nparticles)
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz,total_speed_temp[:, None], self.particles.initial_vparallel_over_v[:, None]], axis=1)
         elif model == 'GuidingCenterCollisionsMuFixed' or model == 'GuidingCenterCollisionsMuAdaptative':
+            if getattr(self.species, "has_neutrals", False):
+                # Their (v_par, mu) noise is singular at small v_par and mu, where neutral rates stay finite.
+                raise ValueError(f"{model} does not support neutral species; use GuidingCenterCollisions or "
+                                 "FullOrbitCollisions")
             self.args = (self.field, self.particles,self.electric_field,self.species,self.tag_gc)
-            B_particle=jax.vmap(self.field.AbsB,in_axes=0)(self.particles.initial_xyz)
+            B_particle=jax.vmap(lambda x: _AbsB(self.field, x, 0.0),in_axes=0)(self.particles.initial_xyz)
             mu=self.particles.initial_vperpendicular**2*self.particles.mass*0.5/B_particle/(SPEED_OF_LIGHT**2*self.particles.mass)          
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz,self.particles.initial_vparallel[:, None]/SPEED_OF_LIGHT,mu[:, None]],axis=1)        
         elif model == 'FullOrbit' or model == 'FullOrbit_Boris' or model == 'FullOrbitAdaptative':
             self.ODE_term = ODETerm(Lorentz)
-            self.args = (self.field, self.particles)
+            self.args = (self.field, self.particles, self.electric_field)
             if self.particles.initial_xyz_fullorbit is None:
                 raise ValueError("Initial full orbit positions require field input to Particles")
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
         elif model == 'FullOrbitCollisions':
-            self.args = (self.field, self.particles, self.species)
+            self.args = (self.field, self.particles, self.species, self.electric_field)
             if self.particles.initial_xyz_fullorbit is None:
                 raise ValueError("Initial full orbit positions require field input to Particles")
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
+            _warn_unresolved_full_orbit_collisions(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
             field_line_rhs = {
                 'FieldLineArclength': FieldLineArclength,
@@ -1367,6 +1603,10 @@ class Tracing():
             self.ODE_term = ODETerm(field_line_rhs)
             self.args = self.field
         
+        if self.particles is not None and model is not None and not model.startswith('FieldLine'):
+            _warn_relativistic(self.particles, model)
+            if self.species is not None:
+                _warn_electron_table_range(self.particles, self.species, model)
         if model in _ADAPTIVE_MODELS or model == 'GuidingCenterCollisionsMuAdaptative':
             for name, tol in (("rtol", self.rtol), ("atol", self.atol)):
                 shape, state = np.shape(tol), self.initial_conditions.shape[-1]
@@ -1417,8 +1657,6 @@ class Tracing():
                 lambda xyz: vmap(lambda point: self.field.to_xyz(point))(xyz)
             )(trajectory_points)
         
-        use_boundary = (isinstance(field, Coils) or isinstance(self.field, BiotSavart)) \
-            and isinstance(boundary, SurfaceClassifier)
         if isinstance(field, Vmec) or use_boundary:
             result = self.loss_fraction(boundary if use_boundary else None)
             self.loss_fractions, self.total_particles_lost, self.lost_times = result[:3]
@@ -1436,29 +1674,48 @@ class Tracing():
                 return self._vmec_orbit(initial_condition, particle_key)
             if self._axis_regular:
                 initial_condition = _to_axis_regular(initial_condition)
-            if self.model == 'FullOrbit_Boris':
+            if self.model in ('FullOrbit_Boris', 'FullOrbitCollisions'):
                 # Integrate the whole [0, maxtime] span: an inner scan of
                 # Boris pushes between consecutive save times, with dt
                 # adjusted (<= timestep) so the saves land on self.times.
+                # FullOrbitCollisions wraps each push in two half steps of
+                # collisions (Strang splitting), with a key per step.
                 n_saves = len(self.times) - 1
                 per_save = max(1, int(np.ceil(float(self.maxtime) / (n_saves * float(self.timestep)) - 1e-9)))
                 dt = self.maxtime / (n_saves * per_save)
                 charge_over_mass = self.particles.charge / self.particles.mass
                 criteria = self.stopping_criteria
+                has_e = not isinstance(self.electric_field, Electric_field_zero) or (
+                    isinstance(self.field, TimeDependentField) and self.field.inductive)
 
-                def push(state, _):
-                    x = state[:3]
-                    v = state[3:]
-                    t = charge_over_mass * self.field.B_contravariant(x) * 0.5 * dt
-                    s = 2. * t / (1. + jnp.dot(t, t))
-                    vprime = v + jnp.cross(v, t)
-                    v = v + jnp.cross(vprime, s)
-                    x = x + v * dt
-                    return jnp.concatenate((x, v)), None
+                collisions = self.model == 'FullOrbitCollisions'
+
+                def push(carry_step, _):
+                    state, t_cur = carry_step
+                    if collisions:
+                        keys = jax.random.split(jax.random.fold_in(particle_key, jnp.round(t_cur / dt).astype(jnp.int32)))
+                        state = state.at[3:].set(_collide(state[3:], state[:3], keys[0], 0.5 * dt, self.particles, self.species))
+                        (state, t_next), _ = boris(state, t_cur)
+                        return (state.at[3:].set(_collide(state[3:], state[:3], keys[1], 0.5 * dt, self.particles,
+                                                          self.species)), t_next), None
+                    return boris(state, t_cur)
+
+                def boris(state, t_cur):
+                    # Drift-kick-drift Boris: E and B at the midpoint (x + v dt/2, t + dt/2), x and v at whole
+                    # steps, so a zero electric field gives exactly the magnetic push.
+                    x_mid = state[:3] + 0.5 * dt * state[3:]
+                    t_mid = t_cur + 0.5 * dt
+                    half_e = (0.5 * dt * charge_over_mass * _eval_E(self.electric_field, self.field, x_mid, t_mid)
+                              if has_e else 0.0)
+                    t_b = 0.5 * dt * charge_over_mass * _B_contravariant(self.field, x_mid, t_mid)
+                    s_b = 2.0 * t_b / (1.0 + jnp.dot(t_b, t_b))
+                    v = state[3:] + half_e
+                    v = v + jnp.cross(v + jnp.cross(v, t_b), s_b) + half_e
+                    return (jnp.concatenate((x_mid + 0.5 * dt * v, v)), t_cur + dt), None
 
                 def save_interval(carry, time):
                     state, alive, hits, end_time, end_state, failed = carry
-                    advanced, _ = lax.scan(push, state, None, length=per_save)
+                    (advanced, _), _ = lax.scan(push, (state, time - per_save * dt), None, length=per_save)
                     bad = ~jnp.isfinite(advanced).all()
                     outside = (jnp.stack([~_criterion_inside(c, time, advanced, self.args) for c in criteria])
                                if criteria is not None else hits)
@@ -1485,6 +1742,8 @@ class Tracing():
                                    self.args, Event((conditions, _failed_event), root_finder=_EVENT_ROOT_FINDER),
                                    throw=self.model in ('GuidingCenter', 'FullOrbit', 'FieldLine'))
             trajectory, end_state = solution.ys[0][:, :-1], solution.ys[1][0, :-1]
+            if self.model == 'GuidingCenterCollisions':
+                trajectory, end_state = _fold_speed_pitch(trajectory), _fold_speed_pitch(end_state)
             if self._axis_regular:
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
@@ -1747,7 +2006,7 @@ class Tracing():
         elif model in _ADAPTIVE_MODELS:
             rtol, atol = self._adaptive_tolerances(flag)
             controller = _EventSteps(pcoeff=0.4, icoeff=0.3, dcoeff=0, rtol=rtol, atol=atol,
-                                     dtmin=dt0 if model == 'FullOrbitCollisions' else None, events=events)
+                                     events=events)
         return terms, solver, controller
 
     def _solve(self, terms, solver, controller, t0, y0, args, event, throw=False):
@@ -1804,6 +2063,8 @@ class Tracing():
             run, bad, y = run & ok, run & ~ok, jnp.where(ok, y, 0.5)
             solution = self._solve(*spec[:3], jnp.where(run, o["t"], T * (1 - 1e-9)), jnp.append(y, 0.0), *spec[3:])
             saves, end = vmap(to_flux)(solution.ys[0][:, :-1]), to_flux(solution.ys[1][-1, :-1])
+            if self.model == 'GuidingCenterCollisions':
+                saves, end = _fold_speed_pitch(saves), _fold_speed_pitch(end)
             failed = bad | run & (solution.event_mask[-1] | ~((solution.result == diffrax.RESULTS.successful)
                             | (solution.result == diffrax.RESULTS.event_occurred)
                             | (solution.result == diffrax.RESULTS.nonlinear_max_steps_reached)))
@@ -1951,17 +2212,22 @@ class Tracing():
         states = self.trajectories if trajectories is None else trajectories
         assert 'GuidingCenter' in self.model or 'FullOrbit' in self.model or 'FullOrbit_Boris' in self.model, "Energy calculation is only available for GuidingCenter and FullOrbit models"
         mass = self.particles.mass
+        absb_traj = lambda xyz: (
+            vmap(lambda x, t: self.field.AbsB(x, t))(xyz, self.times)
+            if isinstance(self.field, TimeDependentField)
+            else vmap(self.field.AbsB)(xyz)
+        )
 
         if self.model == 'GuidingCenter' or self.model == 'GuidingCenterAdaptative':
             initial_xyz = self.trajectories[:, 0, :3]  # t = 0, on the trajectories' devices
             initial_vparallel = self.trajectories[:, 0, 3]
-            initial_B = vmap(self.field.AbsB)(initial_xyz)
+            initial_B = vmap(lambda x: _AbsB(self.field, x, 0.0))(initial_xyz)
             mu_array = (self.particles.energy - 0.5 * mass * jnp.square(initial_vparallel)) / initial_B
             mu_array = self.trajectories[:, 0, 4] if self._mu_state else mu_array
             def compute_energy(trajectory, mu):
                 xyz = trajectory[:, :3]
                 vpar = trajectory[:, 3]
-                AbsB = vmap(self.field.AbsB)(xyz)                
+                AbsB = absb_traj(xyz)
                 return 0.5 * mass * jnp.square(vpar) + mu * AbsB
             energy = vmap(compute_energy)(states, mu_array)
         elif self.model == 'GuidingCenterCollisionsMuFixed' or self.model == 'GuidingCenterCollisionsMuAdaptative':
@@ -1969,7 +2235,7 @@ class Tracing():
                 xyz = trajectory[:, :3]                
                 vpar = trajectory[:, 3]*SPEED_OF_LIGHT
                 mu = trajectory[:, 4]*self.particles.mass*SPEED_OF_LIGHT**2
-                AbsB = vmap(self.field.AbsB)(xyz)
+                AbsB = absb_traj(xyz)
                 return self.particles.mass * vpar**2 / 2 + mu*AbsB
             energy = vmap(compute_energy)(states)            
         elif self.model == 'GuidingCenterCollisions':
@@ -1990,16 +2256,26 @@ class Tracing():
     def v_perp(self):
         assert 'GuidingCenter' in self.model or 'FullOrbit' in self.model or 'FullOrbit_Boris' in self.model, "Energy calculation is only available for GuidingCenter and FullOrbit models"
         mass = self.particles.mass
+        absb_traj = lambda xyz: (
+            vmap(lambda x, t: self.field.AbsB(x, t))(xyz, self.times)
+            if isinstance(self.field, TimeDependentField)
+            else vmap(self.field.AbsB)(xyz)
+        )
+        b_traj = lambda xyz: (
+            vmap(lambda x, t: self.field.B(x, t))(xyz, self.times)
+            if isinstance(self.field, TimeDependentField)
+            else vmap(self.field.B)(xyz)
+        )
 
         if self.model == 'GuidingCenter' or self.model == 'GuidingCenterAdaptative':
             initial_xyz = self.trajectories[:, 0, :3]  # t = 0, on the trajectories' devices
             initial_vparallel = self.trajectories[:, 0, 3]
-            initial_B = vmap(self.field.AbsB)(initial_xyz)
+            initial_B = vmap(lambda x: _AbsB(self.field, x, 0.0))(initial_xyz)
             mu_array = (self.particles.energy - 0.5 * mass * jnp.square(initial_vparallel)) / initial_B
             mu_array = self.trajectories[:, 0, 4] if self._mu_state else mu_array
             def compute_vperp(trajectory, mu):
                 xyz = trajectory[:, :3]
-                AbsB = vmap(self.field.AbsB)(xyz)                
+                AbsB = absb_traj(xyz)
                 return jnp.sqrt(mu * AbsB/mass*2.)
             v_perp = vmap(compute_vperp)(self.trajectories, mu_array)
 
@@ -2007,7 +2283,7 @@ class Tracing():
             def compute_vperp(trajectory):
                 xyz = trajectory[:, :3]
                 mu = trajectory[:, 4]*self.particles.mass*SPEED_OF_LIGHT**2
-                AbsB = vmap(self.field.AbsB)(xyz)
+                AbsB = absb_traj(xyz)
                 return jnp.sqrt(mu*AbsB/self.particles.mass*2.)
             v_perp = vmap(compute_vperp)(self.trajectories)           
         elif self.model == 'GuidingCenterCollisions':
@@ -2019,7 +2295,7 @@ class Tracing():
             def compute_vperp(trajectory):
                 xyz = trajectory[:, :3]
                 vxvyvz = trajectory[:, 3:]
-                B = vmap(self.field.B)(xyz)
+                B = b_traj(xyz)
                 vperp_squared = jnp.sum(jnp.square(vxvyvz), axis=1) - jnp.square(jnp.sum(vxvyvz * B, axis=1) / jnp.linalg.norm(B, axis=1))
                 return jnp.sqrt(jnp.maximum(vperp_squared, 0.0))
             v_perp = vmap(compute_vperp)(self.trajectories)

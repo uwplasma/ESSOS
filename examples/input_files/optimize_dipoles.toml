@@ -1,0 +1,17 @@
+# Permanent magnets as point dipoles: 16 x 64 dipoles one minor radius outside the boundary of the QA equilibrium
+# (scaled to ARIES-CS size), each normal to that surface with |m| at most 3e7 A m^2, chosen to cancel the normal
+# field of a toroidal field on the boundary; then field lines in the toroidal field plus the dipoles.
+# Moments are continuous: discreteness (full or empty magnets) is not enforced, so this is not a buildable layout.
+# With a toroidal field alone the magnets must supply all the shaping of the equilibrium, so the moments are far
+# larger than in a design where coils do most of the work: give [field] coils for that.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true
+
+[dipoles]
+max_moment_A_m2 = 3e7
+
+[trace]
+model = "field_line"
+particles = 4
+toroidal_turns = 20
