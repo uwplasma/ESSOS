@@ -1560,3 +1560,32 @@ def test_matched_fates_use_first_physical_crossing_or_failure(monkeypatch):
     np.testing.assert_array_equal(loss, [times[2], times[2], np.inf, np.inf, np.inf])
     np.testing.assert_array_equal(failed, [False, False, True, False, True])
     np.testing.assert_array_equal(interior.sum(axis=1), [2, 2, 2, 4, 1])
+
+
+def test_fixed_batch_reverse_mode_with_collisions():
+    field = eqx.tree_at(lambda f: f.psi0, tokamak(), -PSI0)
+    args = dict(speed=V0, mass=M, charge=Q, tmax=4e-7, timestep=2e-8, n_save=3,
+                species=electron_background(), method="rk4", progress=False)
+
+    def trace(p, differentiable=True):
+        return trace_boozer(field, [.3, .999], [0., np.pi / 2], [0., 0.], jnp.stack([p, -p]),
+                            differentiable=differentiable, **args)
+
+    ref = trace(.3, False)
+    out = jax.jit(trace)(.3)
+    np.testing.assert_array_equal(out.lost, [False, True])
+    np.testing.assert_allclose(out.states, ref.states, rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(out.energy_loss_fraction(), ref.energy_loss_fraction())
+
+    def observable(p):
+        r = trace(p)
+        return r.states[0, -1, 3] / V0 + r.loss_times[1] / args["tmax"] + r.energy_loss_fraction()
+
+    h = 1e-5
+    fd = (observable(.3 + h) - observable(.3 - h)) / (2 * h)
+    assert abs(fd) > .1
+    np.testing.assert_allclose(jax.jit(jax.grad(observable))(.3), fd, rtol=1e-6)
+    bad = trace(1.2)
+    assert bad.failed.all() and jnp.isnan(bad.energy_loss_fraction())
+    with pytest.raises(ValueError, match="fixed steps"):
+        trace_boozer(field, [.3], [0.], [0.], [.3], differentiable=True, **dict(args, method="adaptive"))

@@ -346,6 +346,26 @@ def test_axis_segment_intersection_detects_entry_and_pass_through():
     assert not bool(_axis_intersection(jnp.array([.2, 0.]), jnp.array([jnp.nan, 0.]), .01)[0])
 
 
+@pytest.mark.parametrize("wave", [mode, singular])
+def test_differentiable_trace_carries_the_wave_and_its_amplitude_gradient(wave):
+    """The work of the wave after 0.4 us: equal to the host trace, with d/d(amplitude) from central differences."""
+    field = equilibrium()
+    options = {**KW, "devices": None, "method": "rk4", "timestep": 4e-9, "tmax": 4e-7, "n_save": 3}
+    birth = ([.2, .4], [.3, 1.2], [0., .4], [.6, -.5])
+
+    def final_speed(amplitude, **kwargs):
+        return trace_boozer(field, *birth, perturbation=wave(amplitude=amplitude), **options, **kwargs)
+
+    host, traced = final_speed(2e3), final_speed(2e3, differentiable=True)
+    assert np.all(host.kinetic_energy_change > 1e-6)
+    np.testing.assert_allclose(traced.states, host.states, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(traced.kinetic_energy_change, host.kinetic_energy_change, rtol=1e-7)
+    assert traced.energy_error is None and not np.any(traced.axis_stopped)
+    gradient = jax.grad(lambda a: jnp.sum(final_speed(a, differentiable=True).states[:, -1, 4])/SPEED)(2e3)
+    fd = (final_speed(2.2e3).states[:, -1, 4].sum()-final_speed(1.8e3).states[:, -1, 4].sum())/(400*SPEED)
+    np.testing.assert_allclose(gradient, fd, rtol=1e-4)
+
+
 @pytest.mark.parametrize("compact", [False, True])
 def test_births_inside_axis_boundary_stop_and_survive_compaction(compact):
     out = trace_boozer(equilibrium(), [0., 5e-9, .3], [0., 0., .2], [0., 0., 0.], [1., 1., 1.],

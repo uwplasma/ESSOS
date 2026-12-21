@@ -38,7 +38,10 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize], a [qfm] or a [trace] table"),
+    (FIELD, "needs an [optimize], a [qfm], a [dipoles] or a [trace] table"),
+    (f'[field]\ncoils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\n', "[dipoles] needs [field] wout"),
+    (FIELD + f'coils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\ntoroidal_field_T = 2\n',
+     "toroidal_field_T is unused"),
     (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
     (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
@@ -550,7 +553,7 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     for name in ("lines_poincare.png", "lines_summary.json"):
         (tmp_path / name).write_text("old")
 
-    def fail(o, species, vmec, coils, electric_field, out, wave=None, wout=None):
+    def fail(o, species, vmec, coils, electric_field, out, *args, **kwargs):
         Path(out.path("trace.npz")).write_bytes(b"new")
         out.path("poincare.png")
         raise RuntimeError("figure failed")
@@ -594,11 +597,12 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
 # Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
 # slow (each deck compiles its objective) and runs in the full suite.
 REDUCED = {"trace": dict(particles=2, time_s=1e-6, toroidal_turns=2, saved_times=10),
-           "optimize": dict(max_evaluations=2, segments=16, order=2)}
+           "optimize": dict(max_evaluations=2, segments=16, order=2),
+           "dipoles": dict(ntheta=4, nphi=8, plasma_ntheta=8, plasma_nphi=16, max_iterations=3)}
 FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", "orbits.png", "energy.png"},
-         "optimize": {"coils.json", "coils.png", "optimization.png"}}
+         "optimize": {"coils.json", "coils.png", "optimization.png"}, "dipoles": {"dipoles.npz", "dipoles_bn.png"}}
 UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
-            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec",
+            "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", "optimize_dipoles",
             WINDING_CASE.stem, *(case.stem for case in WAVE_CASES)] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
                                   ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
 
@@ -620,7 +624,7 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
                 case[table][key] = value
     case["output"] = dict(case.get("output", {}), directory=str(tmp_path), figures=True)
     summary = run(case, deck.parent, "case")
-    expected = FILES["optimize"] if "optimize" in case else set()
+    expected = set().union(*(FILES[t] for t in ("optimize", "dipoles") if t in case))
     if "trace" in case:
         expected |= FILES["field_line" if case["trace"].get("model") == "field_line" else "particle"]
     assert expected <= set(summary["files"]), sorted(summary["files"])
@@ -654,9 +658,25 @@ def test_perturbation_and_boozer_model_need_a_wout_without_coils_and_a_plain_par
     with_coils = f'{FIELD}coils = "{COILS}"\n[trace]\npositions = [[1.2, 0, 0]]\n'
     for text, message in [(with_coils + wave, "[perturbation] needs a [trace]"),
                           (FIELD + '[trace]\nmodel = "field_line"\n' + wave, "[perturbation] needs a [trace]"),
+                          (TRACE + wave + "[dipoles]\n", "[perturbation] needs a [trace]"),
+                          (TRACE + 'model = "boozer"\n[dipoles]\n', 'model "boozer" needs [field] wout'),
                           (TRACE + 'model = "boozer"\nbirth = "volume"\n', 'model "boozer" needs [field] wout'),
                           (TRACE + 'model = "boozer"\npositions = [[0.3, 0, 0]]\n', 'model "boozer" needs [field] wout'),
                           (TRACE + "boozer_modes = 8\n", "boozer_modes: not used by model guiding_center")]:
         with pytest.raises(ValueError, match=re.escape(message)):
             check(tomllib.loads(text), INPUTS)
     check(tomllib.loads(TRACE + 'model = "boozer"\nboozer_modes = 8\n'), INPUTS)
+
+
+def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
+    case = dict(field=dict(wout=str(WOUT), coils=str(COILS)),
+                dipoles=dict(REDUCED["dipoles"], max_moment_A_m2=1e5),
+                output=dict(directory=str(tmp_path), figures=False))
+    fit = run(case, INPUTS, "fit")["dipoles"]
+    assert fit["background"].endswith(" coils")
+    assert fit["iterations"] > 0
+    assert fit["objective_final_T2_m2"] < fit["objective_initial_T2_m2"]
+    with np.load(tmp_path / "fit_dipoles.npz") as data:
+        moments = data["moments_A_m2"]
+        assert moments.shape == data["positions_m"].shape == (32, 3)
+        assert np.max(np.linalg.norm(moments, axis=1)) <= 1e5 * (1 + 1e-12)

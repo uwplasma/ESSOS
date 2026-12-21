@@ -174,3 +174,28 @@ def test_the_guard_band_evaluates_the_source_only_for_the_points_that_need_it():
     jax.effects_barrier()
     assert sum(calls) == 0
     np.testing.assert_allclose(jax.jacfwd(lambda x: vmap(f.B)(x)[:, 0].sum())(xyz[:40]), np.tile([1.0, 0, 0], (40, 1)), atol=1e-12)  # forward mode through the gather
+
+
+@pytest.mark.parametrize("guard", [0, 1, 3])
+def test_periodic_exclusion_fill_and_both_cell_faces(monkeypatch, guard):
+    inside = np.zeros((16, 6, 6), dtype=bool)
+    inside[:3] = True
+    table = np.broadcast_to(np.arange(16.)[:, None, None, None], (*inside.shape, 3))
+    monkeypatch.setattr("essos.fields._inside", lambda *args: inside)
+    field = InterpolatedField(table=table, exclude=object(), guard=guard)
+    # The unique nearest exterior node to plane zero is across the periodic seam.
+    np.testing.assert_array_equal(field.table[0], table[-1])
+    valid = np.ones(16)
+    valid[:3 + guard] = 0
+    valid[-1 - guard:] = 0
+    np.testing.assert_array_equal(field.valid[:, 2, 2], valid)
+    phi = -np.pi / 16
+    assert np.isnan(field.B(jnp.array([1.5 * np.cos(phi), 1.5 * np.sin(phi), 0.]))).all()
+
+
+def test_invalid_exclusion_grid(monkeypatch):
+    monkeypatch.setattr("essos.fields._inside", lambda *args: np.ones((6, 6, 6), dtype=bool))
+    with pytest.raises(ValueError, match="nonnegative"):
+        InterpolatedField(exclude=object(), guard=-1)
+    with pytest.raises(ValueError, match="exterior grid nodes"):
+        InterpolatedField(exclude=object())
