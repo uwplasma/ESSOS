@@ -45,8 +45,8 @@ def _default_xla_cache():
     if path is None and _jaxlib_reloads_cache() and not jax.config.jax_compilation_cache_dir:
         path = _user_cache_dir()
         if path is None:
-            warnings.warn("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
-                          "(ESSOS_XLA_CACHE=<directory> names one).", stacklevel=3)
+            print("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
+                  "(ESSOS_XLA_CACHE=<directory> names one).", file=sys.stderr)
     return path
 _XLA_CACHE = _default_xla_cache()
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:

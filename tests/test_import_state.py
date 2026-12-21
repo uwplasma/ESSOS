@@ -108,8 +108,8 @@ def test_the_user_cache_directory_of_each_platform(platform, name, variable, par
         assert dynamics._user_cache_dir() is None
 
 
-def test_the_default_falls_back_to_no_cache_with_one_warning(tmp_path, monkeypatch):
-    """In process: a directory that cannot be created gives None, and the default then warns and keeps no cache;
+def test_the_default_falls_back_to_no_cache_with_one_message(tmp_path, monkeypatch, capsys):
+    """In process: a directory that cannot be created gives None, and the default then says so on stderr and keeps no cache;
     ESSOS_XLA_CACHE, empty or named, is taken as it is."""
     import types
     import essos.dynamics as dynamics
@@ -125,10 +125,10 @@ def test_the_default_falls_back_to_no_cache_with_one_warning(tmp_path, monkeypat
     monkeypatch.setattr(dynamics, "jax", types.SimpleNamespace(config=types.SimpleNamespace(jax_compilation_cache_dir=None)))
     monkeypatch.setattr(dynamics, "_jaxlib_reloads_cache", lambda: True)
     monkeypatch.delenv("ESSOS_XLA_CACHE", raising=False)
-    with pytest.warns(UserWarning, match="no writable user cache directory"):
-        assert dynamics._default_xla_cache() is None
+    assert dynamics._default_xla_cache() is None
+    assert capsys.readouterr().err.count("no writable user cache directory") == 1
     monkeypatch.setenv("ESSOS_XLA_CACHE", "")
-    assert dynamics._default_xla_cache() == ""
+    assert dynamics._default_xla_cache() == "" and not capsys.readouterr().err
     monkeypatch.setenv("ESSOS_XLA_CACHE", str(tmp_path / "named"))
     assert dynamics._default_xla_cache() == str(tmp_path / "named")
 
