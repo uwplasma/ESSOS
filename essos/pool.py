@@ -193,7 +193,9 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     ye = jnp.where(accepted_end[:, None], y_1, jnp.where((code == 2)[:, None], dense(te), y_0))
     saved = jax.vmap(lambda t, y, h, ks: jax.vmap(lambda tn: _dense(y, h, ks, (tn - t) / h))(times))(t0, y_0, h, ks)
     ys = jnp.where(((times > t0[:, None]) & (times <= te[:, None]))[..., None], saved, ys)
-    hit = (jax.vmap(values)(te, ye) * g0 <= 0) & (code == 2)[:, None]
+    # The end of a crossing is a zero to rounding, which may leave every criterion on its old side: the nearest one is hit.
+    margin = jax.vmap(values)(te, ye) * jnp.sign(g0)
+    hit = (margin <= jnp.maximum(jnp.nanmin(margin, 1, keepdims=True), 0)) & (code == 2)[:, None]
     return ys, te, ye, hit, code >= 3
 
 
