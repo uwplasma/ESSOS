@@ -658,8 +658,8 @@ def test_perturbation_and_boozer_model_need_a_wout_without_coils_and_a_plain_par
     with_coils = f'{FIELD}coils = "{COILS}"\n[trace]\npositions = [[1.2, 0, 0]]\n'
     for text, message in [(with_coils + wave, "[perturbation] needs a [trace]"),
                           (FIELD + '[trace]\nmodel = "field_line"\n' + wave, "[perturbation] needs a [trace]"),
-                          (TRACE + wave + "[dipoles]\n", "[perturbation] needs a [trace]"),
-                          (TRACE + 'model = "boozer"\n[dipoles]\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + wave + "[dipoles]\nmax_moment_A_m2 = 1e5\n", "[perturbation] needs a [trace]"),
+                          (TRACE + 'model = "boozer"\n[dipoles]\nmax_moment_A_m2 = 1e5\n', 'model "boozer" needs [field] wout'),
                           (TRACE + 'model = "boozer"\nbirth = "volume"\n', 'model "boozer" needs [field] wout'),
                           (TRACE + 'model = "boozer"\npositions = [[0.3, 0, 0]]\n', 'model "boozer" needs [field] wout'),
                           (TRACE + "boozer_modes = 8\n", "boozer_modes: not used by model guiding_center")]:
