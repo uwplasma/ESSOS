@@ -4,8 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from essos._cross_sections import electron_collisions, read_lxcat
-from essos.background_species import BackgroundSpecies
+from essos.background_species import BackgroundSpecies, electron_collisions, read_lxcat
 from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
 from essos.dynamics import Particles, Tracing, _null_candidate, _null_collide
 

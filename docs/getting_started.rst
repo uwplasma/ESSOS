@@ -193,7 +193,7 @@ modelled, so electrons above a few eV are not physical.
 For electrons with excitation and ionisation, give the gas the channels of an
 LXCat text file::
 
-    from essos._cross_sections import read_lxcat
+    from essos.background_species import BackgroundSpecies, read_lxcat
     gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.]), jnp.array([1e22]),
                             jnp.array([0.026]), cross_sections=[read_lxcat("argon.txt")])
 
@@ -203,7 +203,12 @@ object from arrays. ``FullOrbitCollisions`` then samples single collisions with
 the null-collision method (Vahedi & Surendra 1995). Scattering is isotropic in
 the centre of mass, so the elastic entry must be the momentum-transfer cross
 section. Ionisation shares the energy above the threshold equally between two
-electrons and follows one of them; the other is not traced. ``Tracing`` rejects a
+electrons and follows one of them; the other is neither traced nor counted, so
+averages over the traced electrons are not those of the whole swarm once ionisation
+matters. The largest collision rate is ``nu_max = n * table.max_rate() / sqrt(m)``,
+with the electron mass ``m`` and ``table`` the result of ``read_lxcat``. In a gas
+with a constant cross section the mean energy is 1.2 % too high at
+``timestep = 0.8 / nu_max`` and 3.1 % at ``1.6 / nu_max``; ``Tracing`` rejects a
 ``timestep`` above ``2 / nu_max``. Collisions are discrete events, so gradients
 through a trace (reverse mode only) miss the change of the collision probabilities.
 

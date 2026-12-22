@@ -956,8 +956,9 @@ def _null_candidate(v, key, m, species, gas):
 
 def _null_collide(v, key, dt, m, species, gas):
     """Velocity after the Monte Carlo collisions with the neutral species ``gas`` over ``dt``, and the number of
-    ionisations. Candidates follow each other after exponential times of mean 1 / nu_max, so without forces the result
-    is exact for any ``dt``; ``Tracing`` keeps nu_max dt <= 1, where more than 16 have probability below 1e-14."""
+    ionisations. Candidates follow each other after exponential times of mean 1 / nu_max, so without forces and other
+    species the result does not depend on ``dt``; ``Tracing`` keeps nu_max dt <= 1, where more than 16 have probability
+    below 1e-14."""
     table, reduced = species.monte_carlo[gas], m * species.mass[gas] / (m + species.mass[gas])
     rate = species.density[gas] * table.max_rate() / jnp.sqrt(reduced)
     ionises = jnp.append(jnp.asarray(table.ionises), False)

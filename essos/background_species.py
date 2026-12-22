@@ -7,7 +7,8 @@ from jax import config
 config.update("jax_enable_x64", True)
 from jax import jit
 from solvax import cubic_spline_evaluate
-from essos._cross_sections import _ENERGY_KNOTS_EV, ElectronCollisions, _neutral_tables
+from essos._cross_sections import (  # noqa: F401  electron_collisions and read_lxcat are public here
+    _ENERGY_KNOTS_EV, ElectronCollisions, _neutral_tables, electron_collisions, read_lxcat)
 from essos.constants import ELEMENTARY_CHARGE, EPSILON_0, PROTON_MASS, SPEED_OF_LIGHT
 
 

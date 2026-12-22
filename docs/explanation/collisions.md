@@ -301,7 +301,9 @@ Electrons in a gas given by `read_lxcat` or `electron_collisions` instead underg
 excitation and ionisation collisions by the null-collision method (Vahedi and Surendra 1995). Candidates
 follow each other after exponential times of mean $1/\nu_{\max}$ inside each half step, and channel $k$ is
 chosen with probability $n\sigma_k g/\nu_{\max}$ at the relative speed $g$ to an atom drawn from the gas
-Maxwellian. The collision half steps are therefore exact, and the splitting from the push is the only step error.
+Maxwellian. With one such gas and no other species the collision half steps have no step error of their own, and
+the splitting from the push is the only one, of second order. Further species act after the gas in both half steps,
+which is a splitting of first order.
 The case-file command line needs diffrax 0.7.1 or later for collisions, so Python
 3.11 or later.
 
