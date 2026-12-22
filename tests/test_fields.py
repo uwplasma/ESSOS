@@ -1400,7 +1400,8 @@ def test_near_axis_field_preserves_custom_provider_with_helical_coefficients():
     np.testing.assert_allclose(jax.grad(field.AbsB)(x), [0.2, 0., 0.])
 
 
-def test_near_axis_field_helical_basis_without_optional_solver(monkeypatch):
+@pytest.mark.parametrize("package", ["nearax", "pyqsc_jax"])
+def test_near_axis_field_helical_basis_without_optional_solver(monkeypatch, package):
     import sys
     from types import SimpleNamespace
     from essos.fields import NearAxisField
@@ -1409,7 +1410,7 @@ def test_near_axis_field_helical_basis_without_optional_solver(monkeypatch):
         nfp, iota, iotaN = 4, .5, -3.5
         B0, G0, I2, etabar, spsi = 2., -3., .25, -.5, -1
 
-    monkeypatch.setitem(sys.modules, "pyqsc_jax.near_axis", SimpleNamespace(near_axis=Helix))
+    monkeypatch.setitem(sys.modules, f"{package}.near_axis", SimpleNamespace(near_axis=Helix))
     field = NearAxisField(Helix())
     # theta - 4 varphi = pi/2, so B = B0 and dB/dvarphi = -4r.
     x = jnp.array([.1, jnp.pi / 2 + 1., .25])
@@ -1455,6 +1456,13 @@ def test_near_axis_field_helical_current(sign, spsi, sG):
     np.testing.assert_allclose(upper[1], q.iota*upper[2])
     np.testing.assert_allclose(field.sqrtg(x)*upper[2], spsi*r*q.B0)
     np.testing.assert_allclose(field.B_contravariant(x.at[0].set(0))[2], q.B0**2/q.G0)
+
+    # The provider's own components describe the same field in the helical angle theta - n phi.
+    y = x.at[1].set(theta - n*phi)
+    np.testing.assert_allclose(q.AbsB(y), field.AbsB(x))
+    np.testing.assert_allclose(q.jacobian(y), field.sqrtg(x))
+    np.testing.assert_allclose(q.B_contravariant(y) + jnp.array([0., n*upper[2], 0.]), upper, atol=1e-12)
+    np.testing.assert_allclose(q.B_covariant(y) - jnp.array([0., 0., n*lower[1]]), lower, atol=1e-12)
 
     def objective(z):
         return field.B(x.at[2].set(z))[0]
