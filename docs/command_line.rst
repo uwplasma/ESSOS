@@ -155,7 +155,8 @@ Each ion starts its guiding-center orbit at :math:`X = x + m\,v\times b/(qB)`,
 one gyroradius from its birth point :math:`x` (1.6 cm for a 20 keV proton moving
 across 1.25 T). If :math:`X` is outside the last closed surface the ion is
 counted as lost at birth, in ``edge_rate_s``. This overestimates the loss of ions
-that return to the plasma within a gyration.
+that return to the plasma within a gyration. If no guiding center is inside, all
+ions are lost at birth and the run stops with that message.
 
 The trace file retains the zero-based input rows in ``beam_index`` and their
 original ``rate_s``. The summary separates excluded, launched and unresolved
