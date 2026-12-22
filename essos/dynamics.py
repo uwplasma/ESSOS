@@ -927,12 +927,10 @@ def _deflection_cosine(mean_cos, key):
     return jnp.clip(1.0 + jnp.log1p((1.0 - u) * jnp.expm1(-2.0 * A)) / A, -1.0, 1.0)
 
 
-def _null_collide(v, key, dt, m, species, gas):
-    """Velocity after at most one Monte Carlo collision with the neutral species ``gas`` over ``dt``, and the channel
-    (the number of channels for none), by the null-collision method (Vahedi & Surendra 1995, Comput. Phys. Commun.
-    87, 179): a candidate is a collision of channel k with probability nu_k / nu_max. Its probability is nu_max dt, not
-    1 - exp(-nu_max dt), which would lower every rate by nu_max dt / 2 as a step takes one collision at most; nu_max then
-    cancels, and ``Tracing`` checks nu_max dt <= 1. The gas atom comes from its Maxwellian and the scattering is isotropic in the centre of mass.
+def _null_candidate(v, key, m, species, gas):
+    """Velocity after a null-collision candidate (Vahedi & Surendra 1995, Comput. Phys. Commun. 87, 179) with the neutral
+    species ``gas``, and its channel (the number of channels for a null collision): channel k has probability
+    nu_k / nu_max. The gas atom comes from its Maxwellian and the scattering is isotropic in the centre of mass.
     Ionisation shares the energy above the threshold equally between two electrons, of which this is one."""
     table, mb = species.monte_carlo[gas], species.mass[gas]
     k_gas, k_channel, k_direction = jax.random.split(key, 3)
@@ -945,7 +943,7 @@ def _null_collide(v, key, dt, m, species, gas):
     w = (e - grid[i]) / (grid[i + 1] - grid[i])
     speed = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(e > 0, e, 1.0)) * (e > 0)
     rates = jnp.where(energy >= loss, (1.0 - w) * sigma[:, i] + w * sigma[:, i + 1], 0.0) * speed
-    channel = jnp.sum(jax.random.uniform(k_channel) >= jnp.cumsum(rates) * species.density[gas] * dt)
+    channel = jnp.sum(jax.random.uniform(k_channel) * table.max_rate() / jnp.sqrt(reduced) >= jnp.cumsum(rates))
     hit = channel < len(loss)
     k = jnp.minimum(channel, len(loss) - 1)
     left = jnp.maximum(energy - loss[k], 0.0) * jnp.where(jnp.asarray(table.ionises)[k], 0.5, 1.0)
@@ -954,6 +952,24 @@ def _null_collide(v, key, dt, m, species, gas):
     direction = jnp.array([s * jnp.cos(phi), s * jnp.sin(phi), z])
     g_out = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(left > 0, left, 1.0)) * (left > 0) * direction
     return jnp.where(hit, (m * v + mb * v_gas + mb * g_out) / (m + mb), v), channel
+
+
+def _null_collide(v, key, dt, m, species, gas):
+    """Velocity after the Monte Carlo collisions with the neutral species ``gas`` over ``dt``, and the number of
+    ionisations. Candidates follow each other after exponential times of mean 1 / nu_max, so without forces the result
+    is exact for any ``dt``; ``Tracing`` keeps nu_max dt <= 1, where more than 16 have probability below 1e-14."""
+    table, reduced = species.monte_carlo[gas], m * species.mass[gas] / (m + species.mass[gas])
+    rate = species.density[gas] * table.max_rate() / jnp.sqrt(reduced)
+    ionises = jnp.append(jnp.asarray(table.ionises), False)
+
+    def candidate(state):
+        v, t, i, ionisations = state
+        k_time, k_candidate = jax.random.split(jax.random.fold_in(key, i))
+        v, channel = _null_candidate(v, k_candidate, m, species, gas)
+        return v, t + jax.random.exponential(k_time) / rate, i + 1, ionisations + ionises[channel]
+    start = v, jax.random.exponential(jax.random.fold_in(key, 0)) / rate, 1, 0
+    v, _, _, ionisations = eqxi.while_loop(lambda state: state[1] < dt, candidate, start, max_steps=16, kind="checkpointed")
+    return v, ionisations
 
 
 def _collide(v, x, key, dt, particles, species):

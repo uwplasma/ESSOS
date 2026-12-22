@@ -7,7 +7,7 @@ import pytest
 from essos._cross_sections import electron_collisions, read_lxcat
 from essos.background_species import BackgroundSpecies
 from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
-from essos.dynamics import Particles, Tracing, _null_collide
+from essos.dynamics import Particles, Tracing, _null_candidate, _null_collide
 
 E = np.array([0.0, 1e4])
 MODEL = [("elastic", 0, E, [2e-20, 2e-20]), ("excitation", 10.0, [10.0, 1e4], [1e-20, 1e-20]),
@@ -20,10 +20,10 @@ def gas(channels, mass=39.948, temperature=0.0, density=N_GAS):
                              cross_sections=[electron_collisions(channels)])
 
 
-def collide(species, energy_ev, dt, seed=0):
+def collide(species, energy_ev, seed=0):
     v = jnp.array([0.0, 0.0, np.sqrt(2 * energy_ev * ELEMENTARY_CHARGE / ELECTRON_MASS)])
     keys = jax.random.split(jax.random.key(seed), SAMPLES)
-    out, channel = jax.vmap(lambda k: _null_collide(v, k, dt, ELECTRON_MASS, species, 0))(keys)
+    out, channel = jax.vmap(lambda k: _null_candidate(v, k, ELECTRON_MASS, species, 0))(keys)
     return np.asarray(v), np.asarray(out), np.asarray(channel)
 
 
@@ -31,7 +31,7 @@ def test_each_channel_conserves_energy_and_momentum():
     """In a cold gas, the electron energy, the recoil energy from momentum conservation and the channel's loss add up to
     the initial energy. Ionisation leaves this electron half of the centre-of-mass energy above the threshold."""
     species = gas(MODEL)
-    v0, v, channel = collide(species, 50.0, 2e-10)
+    v0, v, channel = collide(species, 50.0)
     m, mb = ELECTRON_MASS, float(species.mass[0])
     kinetic = lambda u, mass: 0.5 * mass * np.sum(u**2, -1) / ELEMENTARY_CHARGE
     recoil = m / mb * (v0 - v)
@@ -48,19 +48,30 @@ def test_each_channel_conserves_energy_and_momentum():
 
 @pytest.mark.parametrize("energy", [5.0, 12.0, 50.0])
 def test_collision_frequencies_and_isotropy(energy):
-    """Channel counts follow nu_k dt, with closed channels empty, and the scattered
+    """Channel counts follow nu_k / nu_max, with closed channels empty, and the scattered
     directions have the first and second moments of the uniform sphere. Bounds are 4.5 standard errors."""
-    species, dt = gas(MODEL), 2e-10
-    v0, v, channel = collide(species, energy, dt, seed=int(energy))
+    species = gas(MODEL)
+    v0, v, channel = collide(species, energy, seed=int(energy))
     speed = np.linalg.norm(v0)
     open_sigma = np.array([2e-20, 1e-20 * (energy > 10), 3e-20 * (energy > 15)])
-    p = N_GAS * open_sigma * speed * dt
+    p = open_sigma * speed / (6e-20 * np.sqrt(2 * 1e4 * ELEMENTARY_CHARGE / ELECTRON_MASS))
     counts = np.array([np.sum(channel == k) for k in range(3)])
     assert np.all(np.abs(counts - SAMPLES * p) <= 4.5 * np.sqrt(SAMPLES * p * (1 - p)))
     n = v[channel < 3]
     n = n / np.linalg.norm(n, axis=1, keepdims=True)
     assert np.all(np.abs(n.mean(0)) < 4.5 / np.sqrt(3 * len(n)) + 1e-4)
     assert np.all(np.abs(n.T @ n / len(n) - np.eye(3) / 3) < 4.5 * np.sqrt(4 / 45 / len(n)) + 1e-4)
+
+
+def test_collision_free_fraction_is_exponential():
+    """After a time t the fraction of electrons without a collision is exp(-nu t), also when nu_max t is 1."""
+    species = gas([(kind, w, [w, 50.0], s) for kind, w, _, s in MODEL])
+    speed = np.sqrt(2 * 30.0 * ELEMENTARY_CHARGE / ELECTRON_MASS)
+    dt = 1 / (N_GAS * 6e-20 * np.sqrt(2 * 50.0 * ELEMENTARY_CHARGE / ELECTRON_MASS))
+    v = jnp.array([0.0, speed, 0.0])
+    out, _ = jax.vmap(lambda k: _null_collide(v, k, dt, ELECTRON_MASS, species, 0))(jax.random.split(jax.random.key(5), SAMPLES))
+    p = np.exp(-N_GAS * 6e-20 * speed * dt)
+    assert np.mean(np.all(np.asarray(out == v), 1)) == pytest.approx(p, abs=4.5 * np.sqrt(p * (1 - p) / SAMPLES))
 
 
 def test_elastic_collisions_keep_a_maxwellian_at_the_gas_temperature():
