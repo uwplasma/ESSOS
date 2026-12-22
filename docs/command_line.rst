@@ -55,8 +55,8 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
-  table;
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]``, a ``[dipoles]``,
+  an ``[injector]`` or a ``[trace]`` table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
 - ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
   most 1;
@@ -75,6 +75,88 @@ Before anything runs, the case file is checked, and a violation names the table 
 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
+
+Neutral beam penetration
+------------------------
+
+Run ``essos examples/particle_tracing/beam_penetration.toml`` for a 20 keV
+hydrogen beam in the supplied QA equilibrium. The companion Python driver
+compares a short diagnostic pulse with a longer pulse in the same fixed plasma.
+The equilibrium supplies geometry. The prescribed stopping profile is
+illustrative and independent of the magnetic field calculation.
+
+- Set ``scale_to_aries_cs = false``. Place the ray origins and direction in
+  the Cartesian frame of the wout. Extend each ray beyond the far edge to
+  interpret transmitted power as shine-through.
+- Supply coefficients in inverse metres on a normalized toroidal-flux grid
+  from axis to edge, with :math:`s=\rho^2` for toroidal-flux radius :math:`\rho`.
+  Put total stopping that creates a fast beam ion in ``ion_birth_m_inv``,
+  including beam-neutral charge exchange with plasma ions and ionization by
+  electron or ion impact. If you use a stopping cross section per electron,
+  multiply by electron density. Use ``other_removal_m_inv`` only for a
+  separately specified in-plasma neutral sink that produces no fast beam
+  ion. Charge exchange of an already-born fast ion is a separate orbit loss.
+- Each in-plasma span removes a fraction :math:`1-\exp(-k\Delta l)` at the total
+  coefficient :math:`k` evaluated at its midpoint. This is the optical-depth model
+  in `Nornberg et al., Eq. 9 <https://plasma2.physics.wisc.edu/pub_files/journal/Nornberg1237.pdf>`_.
+  Cell edges and midpoints bracket LCFS crossings. The code bisects each
+  detected crossing and places weighted birth markers at the midpoints of
+  the resulting in-plasma spans. Refine ``steps`` on several grids to check
+  transmission and birth profiles. Short intersections or gaps between
+  probes with the same sign can be missed, especially near tangency.
+- Remove ``[trace]`` to study penetration alone. Otherwise set ion mass,
+  charge and tracking time there. Energy and birth rows come from the injector.
+  For multiple energy components, run one case per component with its energy,
+  stopping profile and share of injected power, then sum the corresponding
+  powers. With particle fractions :math:`f_i` and energies :math:`E_i`, use
+  :math:`P_i = P f_i E_i / \sum_j f_j E_j`.
+
+The ``beam.npz`` file includes reusable birth rows, ray coordinates and power
+along each ray. ``sample_distance_m`` and ``plasma_length_m`` give the midpoint and
+length of up to two in-plasma spans per ray cell. The array ``s`` gives the
+flux at the first span midpoint in each cell.
+The summary balances incident power against transmitted power,
+fast-ion birth power and other removal. Converting birth power to thermal
+deposition requires slowing down and escape accounting. Predicting diagnostic
+counts also requires an emission model and calibrated viewing geometry.
+
+Beam birth markers
+------------------
+
+Run ``essos examples/particle_tracing/neutral_beam.toml`` or customize
+``examples/particle_tracing/neutral_beam.py``. Both read the same prescribed
+births along a chord in the bundled Landreman-Paul QA equilibrium. Each row of
+``beam`` gives Cartesian position in metres, direction and birth rate in ions/s.
+To switch machines, change the wout and the birth rows together. Keep the
+equilibrium at its physical scale and match the ion energy, mass and charge.
+
+For a larger monoenergetic beam, supply the positions of newly born ions and their
+directions in the Cartesian frame of the unscaled equilibrium. Save a numeric
+NumPy archive with three arrays, for example
+``np.savez("beam.npz", xyz_m=positions, direction=velocities, rate_s=rates)``.
+The first two have shape (N, 3), with positions in metres. Only the direction of
+each velocity is used. The N nonnegative source rates are in ions per second.
+Run one case per energy component.
+
+.. code-block:: toml
+
+    [field]
+    wout = "wout.nc"
+    scale_to_aries_cs = false
+
+    [trace]
+    beam = "beam.npz"
+    mass_amu = 1.007276
+    charge_e = 1
+    energy_eV = 20000
+    time_s = 1e-6
+
+The trace file retains the zero-based input rows in ``beam_index`` and their
+original ``rate_s``. The summary separates excluded, launched and unresolved
+rates. ``weighted_loss_fraction`` divides lost rate by resolved launched rate,
+or is null if none resolved. The usual plots and ``loss_fraction`` count markers
+equally. A crossing measures orbit loss. Inferring wall heat or plasma heating
+requires additional modeling.
 
 Outputs
 -------
@@ -279,6 +361,23 @@ net_torque_weight        0                              weight of the net torque
 max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search can end past it
 =======================  =======================  ====  =========================================================================================================
 
+``[injector]``
+
+===================  ========  ====  ==================================================
+key                  default   unit  meaning
+===================  ========  ====  ==================================================
+origins_m            required  m     Cartesian starting points of parallel neutral rays
+direction            required        common Cartesian direction, normalized on input
+length_m             required  m     distance along each ray
+steps                128             equal cells per ray
+energy_eV            required  eV    energy per neutral
+power_W              required  W     total incident beam power
+ray_weights          none            relative ray powers, equal if omitted
+s                    required        normalized toroidal flux grid from 0 to 1
+ion_birth_m_inv      required  1/m   fast-ion-producing stopping coefficient on s
+other_removal_m_inv  none      1/m   neutral sink without fast-ion birth, on s
+===================  ========  ====  ==================================================
+
 ``[trace]``
 
 ======================  ====================================  ====  ==============================================================================================================================================================================
@@ -295,6 +394,7 @@ toroidal_turns          50                                          field lines:
 energy_eV               3.52e+06                              eV    kinetic energy
 mass_amu                4.00151                               amu   mass
 charge_e                2                                     e     charge
+beam                    none                                        monoenergetic births as rows of x, y, z, dx, dy, dz, rate_s or an NPZ path
 positions               none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
 pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
 seed                    42                                          seed of the random births, pitches and collisions
