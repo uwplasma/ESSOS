@@ -339,19 +339,23 @@ def _end_before_the_crossing(monkeypatch):
 
     def fori_loop(lower, upper, body, init):
         out = loop(lower, upper, body, init)
-        return (out[0], out[0]) if body.__name__ == "bisect" else out
+        return (out[0], out[0], *out[2:]) if body.__name__ == "bisect" else out
     monkeypatch.setattr(jax.lax, "fori_loop", fori_loop)
 
 
 @pytest.mark.parametrize("serial", [True, False])
 def test_a_crossing_is_hit_when_its_end_rounds_to_the_old_side(monkeypatch, serial):
-    """Of two criteria only the one that the step crossed is hit."""
+    """Only the criterion that the orbit crossed first is hit: not one that the same step crosses 1e-7 later, in units
+    that make it the smallest at the end, nor a tiny constant."""
     y0, rhs, values = _spirals(3)
     _end_before_the_crossing(monkeypatch)
-    both = lambda t, y: jnp.append(values(t, y), 1.0)
-    _, te, ye, hit, failed = pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, both, tmax=2.0, serial=serial)
+
+    def criteria(t, y):
+        first = values(t, y)[0]
+        return jnp.array([first, 1e-12 * (first + 1e-7), 1e-20])
+    _, te, ye, hit, failed = pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, criteria, tmax=2.0, serial=serial)
     assert (jax.vmap(values)(te, ye) > 0).all()  # every end is on the old side
-    assert hit.tolist() == [[True, False]] * 3 and not failed.any()
+    assert hit.tolist() == [[True, False, False]] * 3 and not failed.any()
 
 
 def test_an_alpha_that_crosses_the_lcfs_is_lost_when_its_end_rounds_to_the_inside(monkeypatch):
