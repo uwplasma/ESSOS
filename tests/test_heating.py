@@ -94,24 +94,25 @@ def test_charge_exchange_cross_section_matches_the_tabulated_value():
     # Janev & Smith, IAEA vol. 4 (1993), p. 78, reaction 2.3.1. cm^2 to m^2.
     energies = jnp.array([1., 2., 5., 10., 20., 50.]) * 1e3
     table = np.array([1.71e-15, 1.44e-15, 1.10e-15, 7.75e-16, 4.45e-16, 9.93e-17])
-    np.testing.assert_allclose(jax.jit(charge_exchange_cross_section)(energies), table * 1e-4, rtol=1e-12)
+    np.testing.assert_allclose(jax.jit(charge_exchange_cross_section)(energies), table * 1e-4, rtol=0.04)
 
 
-def test_charge_exchange_interpolation_and_limits():
+def test_charge_exchange_fit_between_rows_and_at_the_limits():
     sigma = charge_exchange_cross_section
-    midpoint = np.sqrt(1e4 * 2e4)
-    np.testing.assert_allclose(sigma(midpoint), np.sqrt(7.75e-20 * 4.45e-20), rtol=1e-12)
-    assert jax.grad(sigma)(midpoint) < 0
-    np.testing.assert_allclose(sigma(0.), 4.96e-19, rtol=1e-12)
+    np.testing.assert_allclose(sigma(28e3), 3.04849164e-20, rtol=1e-8)
+    assert jax.grad(sigma)(28e3) < 0
+    np.testing.assert_allclose(sigma(0.), 4.68720338e-19, rtol=1e-8)
     assert 0 < sigma(2e7) < sigma(1e7)
+    # Exception to the quoted 5.4% maximum deviation on p. 78.
+    np.testing.assert_allclose(sigma(200e3) / 6.09e-23, 0.89188, atol=1e-5)
 
 
 def test_default_charge_exchange_uses_energy_per_atomic_mass_unit():
-    # Nearly collisionless hydrogen. The 20 keV/amu table row fixes the attenuation.
+    # Nearly collisionless hydrogen. The 20 keV/amu fit value fixes the attenuation.
     energy = 2e4 * PROTON_MASS / ATOMIC_MASS_UNIT
     trace = _trace(2, energy, _plasma(density=1e8), 1e-3, 21, 1e-5)
     power = fast_ion_power(trace, jnp.ones(2), neutral_density=lambda s: 1e16)["power_W"]
-    depth = 1e16 * 4.45e-20 * np.sqrt(2 * 2e4 * E / ATOMIC_MASS_UNIT) * 1e-3
+    depth = 1e16 * 4.501090502e-20 * np.sqrt(2 * 2e4 * E / ATOMIC_MASS_UNIT) * 1e-3
     np.testing.assert_allclose(power["charge_exchange"], 2 * energy * E * -np.expm1(-depth), rtol=1e-6)
 
 
