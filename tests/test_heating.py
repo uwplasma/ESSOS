@@ -128,3 +128,12 @@ def test_traces_with_work_or_stops_it_cannot_book_are_rejected(options, message)
                               species=_plasma(), maxtime=2e-8, timestep=1e-8, times_to_trace=3, progress=False) | options))
     with pytest.raises(ValueError, match=message):
         fast_ion_power(tracing, jnp.ones(1))
+
+
+def test_power_requires_one_rate_per_orbit_and_no_exterior_tracking():
+    trace = _trace(2, 20e3, _plasma(), 2e-8, 3, 1e-8)
+    with pytest.raises(ValueError, match="one rate per orbit"):
+        fast_ion_power(trace, jnp.ones(1))
+    trace.exterior_field = _UniformField()
+    with pytest.raises(ValueError, match="outside the last closed surface"):
+        fast_ion_power(trace, jnp.ones(2))
