@@ -10,7 +10,8 @@ import jax.numpy as jnp
 
 from essos.background_species import d_nu_par_ab, nu_par_ab, nu_s_ab
 from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS
-from essos.fields import Vmec
+from essos.electric_field import Electric_field_zero
+from essos.fields import TimeDependentField, Vmec
 
 _MODELS = ("GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed", "GuidingCenterCollisionsMuAdaptative")
 
@@ -59,9 +60,11 @@ def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section
         raise ValueError(f"fast_ion_power needs a collisional guiding-center trace, one of {', '.join(_MODELS)}")
     if tracing.exterior_field is not None:
         raise ValueError("fast_ion_power does not follow orbits outside the last closed surface")
+    if not isinstance(tracing.electric_field, Electric_field_zero) or isinstance(tracing.field, TimeDependentField):
+        raise ValueError("fast_ion_power books kinetic energy only: no electric or time-dependent magnetic field")
     flux = isinstance(tracing.field, Vmec)
-    if not flux and bool(jnp.any(tracing.stopped)):
-        raise ValueError("orbits stopped at a boundary need a VMEC field")
+    if (not hasattr(tracing, "lcfs_times")) if flux else bool(jnp.any(tracing.stopped)):
+        raise ValueError("fast_ion_power books only orbits stopped at the last closed surface of a VMEC field")
     species, m, q, times = tracing.species, tracing.particles.mass, tracing.particles.charge, tracing.times
     states = jnp.asarray(tracing.trajectories)
     n, nt = states.shape[:2]

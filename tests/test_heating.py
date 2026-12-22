@@ -7,7 +7,7 @@ import pytest
 from essos.background_species import BackgroundSpecies, coulomb_logarithm
 from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE as E, PROTON_MASS
 from essos.dynamics import Particles, Tracing
-from essos.fields import Vmec
+from essos.fields import TimeDependentField, Vmec
 from essos.heating import charge_exchange_cross_section, fast_ion_power, power_to_species
 
 WOUT_QA = "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
@@ -61,7 +61,7 @@ def test_slowing_down_closes_the_balance_and_splits_the_energy_as_stix():
     y = np.linspace(0, x, 20001)
     to_ions = np.trapezoid(1 / (1 + y**1.5), y) / x  # T. H. Stix, Plasma Phys. 14, 367 (1972)
 
-    balance = fast_ion_power(_trace(n, E0, plasma, 0.02, 400, 2e-6), jnp.full(n, 150e3 / (E0 * E) / n))
+    balance = fast_ion_power(_trace(n, E0, plasma, 0.02, 401, 2e-6), jnp.full(n, 150e3 / (E0 * E) / n))
     power, error, source = balance["power_W"], balance["standard_error_W"], float(balance["source_W"])
     electrons, protons, carbon = map(float, power["species"])
     np.testing.assert_allclose(source, 150e3, rtol=1e-12)
@@ -75,7 +75,7 @@ def test_slowing_down_closes_the_balance_and_splits_the_energy_as_stix():
 
 def test_charge_exchange_at_a_constant_rate_removes_the_exponential_share():
     speed = lambda E_eV: jnp.sqrt(2 * E_eV * E / PROTON_MASS)
-    balance = fast_ion_power(_trace(2, 20e3, _plasma(density=1e8), 1e-3, 20, 1e-5), jnp.array([1e18, 3e18]),
+    balance = fast_ion_power(_trace(2, 20e3, _plasma(density=1e8), 1e-3, 21, 1e-5), jnp.array([1e18, 3e18]),
                              neutral_density=lambda s: 1e16, cross_section=lambda e: 1e-13 / speed(e),
                              shine_through_W=5.0)
     power = balance["power_W"]
@@ -96,7 +96,7 @@ def test_vmec_orbits_book_escape_and_profile():
     particles = Particles(initial_xyz=jnp.stack([s, jnp.zeros(4), jnp.zeros(4)], 1), mass=4 * PROTON_MASS, charge=2 * E,
                           energy=3.5e6 * E, initial_vparallel_over_v=jnp.array([0.9, 0.5, 0.1, -0.1]))
     tracing = Tracing(field=field, model="GuidingCenterCollisions", particles=particles, species=_plasma(1e20, 1e4, 1e4),
-                      maxtime=1e-4, timestep=5e-8, times_to_trace=200, progress=False)
+                      maxtime=1e-4, timestep=5e-8, times_to_trace=201, progress=False)
     balance = fast_ion_power(tracing, jnp.full(4, 1e15), neutral_density=lambda s: 1e15 * s)
     power, profile = balance["power_W"], balance["profile_W"]
     crossed = np.isfinite(tracing.lcfs_times)
@@ -106,7 +106,20 @@ def test_vmec_orbits_book_escape_and_profile():
     assert abs(_closure(balance)) < 1e-12
 
 
-def test_a_collisionless_trace_is_rejected():
-    tracing = type("Trace", (), dict(model="GuidingCenter", species=None))()
-    with pytest.raises(ValueError, match="collisional"):
+class _ConstantE:
+    E_covariant = lambda self, x: jnp.array([0.0, 0.0, 1.0])
+
+
+@pytest.mark.parametrize("options, message", [
+    (dict(electric_field=_ConstantE()), "kinetic energy only"),
+    (dict(field=TimeDependentField(Vmec(WOUT_QA, ntheta=8, nphi=8), lambda t: 1.0, inductive=False)), "kinetic energy only"),
+    (dict(condition=lambda t, y, args, **kwargs: y[0] < 0.1), "last closed surface"),
+    (dict(model="GuidingCenter", species=None), "collisional"),
+])
+def test_traces_with_work_or_stops_it_cannot_book_are_rejected(options, message):
+    particles = Particles(initial_xyz=jnp.array([[0.3, 0.0, 0.0]]), mass=PROTON_MASS, charge=E, energy=2e4 * E,
+                          initial_vparallel_over_v=jnp.array([0.9]))
+    tracing = Tracing(**(dict(field=Vmec(WOUT_QA, ntheta=8, nphi=8), model="GuidingCenterCollisions", particles=particles,
+                              species=_plasma(), maxtime=2e-8, timestep=1e-8, times_to_trace=3, progress=False) | options))
+    with pytest.raises(ValueError, match=message):
         fast_ion_power(tracing, jnp.ones(1))
