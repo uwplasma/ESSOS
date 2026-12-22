@@ -848,6 +848,21 @@ def test_asymmetric_vmec_cartesian_field_and_coordinate_derivatives(ntor):
         np.testing.assert_allclose(grad[0, 0], jac[0, 0], rtol=0, atol=1e-11 + 1e-16 * float(point[0])**-1.5)
 
 
+def test_vmec_boundary_distance_gradient_on_the_lcfs_is_the_surface_normal():
+    # The distance vanishes on the whole surface, so its gradient is normal to both tangents, and its part in the
+    # phi = const plane has unit length and points inward.
+    vmec = Vmec(WOUT_FILE, ntheta=4, nphi=4)
+    theta, phi = jnp.meshgrid(jnp.linspace(0.1, 6.0, 17), jnp.linspace(0.0, 1.5, 7))
+    q = jnp.stack([jnp.ones_like(theta), theta, phi], -1).reshape(-1, 3)
+    xyz, tangents = vmap(vmec.to_xyz)(q), vmap(jax.jacfwd(vmec.to_xyz))(q)[:, :, 1:]
+    gradient = vmap(jax.grad(vmec.boundary_distance))(xyz)
+    np.testing.assert_allclose(jnp.einsum("ni,nij->nj", gradient, tangents), 0, atol=1e-8)
+    e_phi = jnp.stack([-jnp.sin(q[:, 2]), jnp.cos(q[:, 2]), 0 * q[:, 2]], 1)
+    in_plane = gradient - jnp.sum(gradient * e_phi, 1)[:, None] * e_phi
+    np.testing.assert_allclose(jnp.linalg.norm(in_plane, axis=1), 1, rtol=1e-8)
+    assert (vmap(vmec.boundary_distance)(xyz + 1e-3 * in_plane) > 0).all()
+
+
 def test_asymmetric_vmec_boundary_distance_and_flux_coordinates():
     vmec = Vmec.from_arrays(**_asymmetric_vmec_arrays(0.37), ntheta=8, nphi=8)
     points = jnp.array([[0.25, 0.4, 0.3], [0.25, 2.9, 1.1]])
