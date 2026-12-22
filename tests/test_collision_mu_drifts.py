@@ -974,3 +974,14 @@ def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     np.testing.assert_allclose(np.mean((vpar / v)**2), 1 / 3, atol=0.01)
     np.testing.assert_allclose(np.mean(0.5 * m * v**2) / (1000.0 * JOULE_PER_EV), 1.5, atol=0.03)
     np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
+
+
+def test_split_step_increment_includes_the_kick_only_at_the_end():
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    drift = jnp.array([2., 0., 0., 4., 6.])
+    end = drift.at[3:5].add(jnp.array([3., -1.]))
+    data = _split_step_interpolation(jnp.zeros_like(drift), drift, end)
+    step = _DriftBeforeKick(t0=0., t1=1., **data)
+    np.testing.assert_allclose(step.evaluate(0.25, 0.75), 0.5 * drift)
+    np.testing.assert_allclose(step.evaluate(0.75, 1.), end - 0.75 * drift)
