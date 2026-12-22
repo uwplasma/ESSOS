@@ -45,13 +45,14 @@ QH = Coils.from_json(os.path.join(os.path.dirname(JSON), 'ESSOS_biot_savart_QH_s
 
 
 def test_iota_error_is_small_on_a_surface_and_large_in_the_chaotic_edge():
+    """One line of the edge is not enough: it is chaotic, and a start moved by 1e-14 changes its error by orders of
+    magnitude. The largest error of nine lines is compared with that of a surface near the axis."""
     axis = magnetic_axis(field, None, coils.nfp)
-    # A surface near the axis at 512 periods (6e-9; 2e-5 at 64 periods), and five lines in the chaotic edge at 64
-    # periods; single chaotic lines vary with the JAX version, the largest of the five is 1e-2 to 3e-2
-    for dR, n in ((jnp.array([0.02]), 512), (jnp.linspace(0.36, 0.40, 5), 64)):
+    surface, edge = jnp.array([0.02]), jnp.linspace(0.36, 0.40, 9)
+    for dR, n in ((surface, 512), (jnp.concatenate([surface, edge]), 64)):
         iota, error = rotational_transform(field, axis[0] + dR, 0.0, coils.nfp, axis, n, steps=64, return_error=True)
         np.testing.assert_array_equal(iota, rotational_transform(field, axis[0] + dR, 0.0, coils.nfp, axis, n, steps=64))
-        assert error[0] < 1e-7 if n == 512 else jnp.nanmax(error) > 1e-3
+        assert error[0] < 1e-7 if n == 512 else jnp.nanmax(error[1:]) > 10 * error[0]
 
 
 def test_iota_error_with_odd_periods_under_jit_vmap_and_grad():
