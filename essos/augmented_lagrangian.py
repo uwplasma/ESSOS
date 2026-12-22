@@ -530,33 +530,18 @@ def apply_mu_tolerance_per_constraint(constraint_dict, grad_dict, constraint_inf
         # Default to Mu_Adaptative_1
         is_satisfied = constraint_abs < eta_val
     
-    if model_lagrangian == 'Standard':
-        # For satisfied constraints: update lambda value, set penalty change to 0
-        # For unsatisfied constraints: set lambda to 0, increase penalty
-        updated_dict = jax.tree_util.tree_map(
-            lambda x, y: LagrangeMultiplier(
-                jnp.where(is_satisfied, x.penalty * y.value, 0.0 * x.value),  # lambda update
-                jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),  # penalty change
-                jnp.where(is_satisfied, -x.omega+omega_updated, -x.omega+omega_updated_false),  # omega
-                jnp.where(is_satisfied, -x.eta+eta_updated, -x.eta+eta_updated_false),  # eta
-                0.0 * x.sq_grad
-            ),
-            constraint_dict, grad_dict, is_leaf=pred
-        )
-    
-    elif model_lagrangian == 'Squared':
-        # For Squared lagrangian: lambda update differs
-        updated_dict = jax.tree_util.tree_map(
-            lambda x, y: LagrangeMultiplier(
-                jnp.where(is_satisfied, x.penalty * (y.value - x.value / x.penalty), 0.0 * x.value),  # lambda update
-                jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),  # penalty change
-                jnp.where(is_satisfied, -x.omega+omega_updated, -x.omega+omega_updated_false),  # omega
-                jnp.where(is_satisfied, -x.eta+eta_updated, -x.eta+eta_updated_false),  # eta
-                0.0 * x.sq_grad
-            ),
-            constraint_dict, grad_dict, is_leaf=pred
-        )
-    
+    # The projected residual gives the dual step before weighting or reduction.
+    updated_dict = jax.tree_util.tree_map(
+        lambda x, y: LagrangeMultiplier(
+            jnp.where(is_satisfied, -x.penalty * constraint_info, 0.0 * x.value),  # lambda update
+            jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),  # penalty change
+            jnp.where(is_satisfied, -x.omega+omega_updated, -x.omega+omega_updated_false),  # omega
+            jnp.where(is_satisfied, -x.eta+eta_updated, -x.eta+eta_updated_false),  # eta
+            0.0 * x.sq_grad
+        ),
+        constraint_dict, grad_dict, is_leaf=pred
+    )
+
     return updated_dict
 
 
@@ -615,33 +600,28 @@ def apply_mu_tolerance_all_constraints(constraint_dicts_map, grad_dicts_map=None
     else:
         grad_map_full = grad_dicts_map
 
-    def _update_single(cdict, gdict):
-        if model_lagrangian == 'Standard':
-            return jax.tree_util.tree_map(
-                lambda x, y: LagrangeMultiplier(
-                    jnp.where(is_satisfied, x.penalty * y.value, 0.0 * x.value),
-                    jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),
-                    jnp.where(is_satisfied, -x.omega + omega_updated, -x.omega + omega_updated_false),
-                    jnp.where(is_satisfied, -x.eta + eta_updated, -x.eta + eta_updated_false),
-                    0.0 * x.sq_grad
-                ),
-                cdict, gdict, is_leaf=pred
-            )
-        else:
-            return jax.tree_util.tree_map(
-                lambda x, y: LagrangeMultiplier(
-                    jnp.where(is_satisfied, x.penalty * (y.value - x.value / x.penalty), 0.0 * x.value),
-                    jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),
-                    jnp.where(is_satisfied, -x.omega + omega_updated, -x.omega + omega_updated_false),
-                    jnp.where(is_satisfied, -x.eta + eta_updated, -x.eta + eta_updated_false),
-                    0.0 * x.sq_grad
-                ),
-                cdict, gdict, is_leaf=pred
-            )
+    def _update_single(cdict, gdict, residual=None):
+        def dual_direction(x, y):
+            if residual is not None:
+                return -residual
+            # Legacy direct calls without the projected residual supply the dual gradient.
+            return y.value if model_lagrangian == 'Standard' else y.value - x.value / x.penalty
+
+        return jax.tree_util.tree_map(
+            lambda x, y: LagrangeMultiplier(
+                jnp.where(is_satisfied, x.penalty * dual_direction(x, y), 0.0 * x.value),
+                jnp.where(is_satisfied, 0.0 * x.penalty, jnp.minimum(beta * x.penalty, mu_max) - x.penalty),
+                jnp.where(is_satisfied, -x.omega + omega_updated, -x.omega + omega_updated_false),
+                jnp.where(is_satisfied, -x.eta + eta_updated, -x.eta + eta_updated_false),
+                0.0 * x.sq_grad
+            ),
+            cdict, gdict, is_leaf=pred
+        )
 
     # Map over constraint dicts, treating dicts as leaves (not LagrangeMultipliers)
-    updated_map = jax.tree_util.tree_map(_update_single, constraint_dicts_map, grad_map_full, is_leaf=lambda x: isinstance(x, dict))
-    return updated_map
+    residuals = () if constraint_infos_map is None else (constraint_infos_map,)
+    return jax.tree_util.tree_map(_update_single, constraint_dicts_map, grad_map_full, *residuals,
+                                  is_leaf=lambda x: isinstance(x, dict))
 
 
 
@@ -716,20 +696,27 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
     history_size=10,           #L-BFGS memory of the inner solve
     **kargs,                   #Extra key arguments for loss
 ):
+    """Minimize a signed scalar or the Euclidean norm of an array in Standard mode.
 
-
+    Squared mode minimizes the squared norm in either case. Constraint weights
+    scale the primal loss. Both modes update multipliers from the projected
+    violation before weighting or reduction.
+    """
     @jax.jit
     def init_fn(params,**kargs):
         main_params,lagrange_params=params
         grad,info=jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
         # With bounds the state flags the first update, the only one that pushes the start inside.
         lag_state=optax.EmptyState() if bounds is None else jnp.asarray(True)
+        if model_mu == 'Mu_Adaptative_2':
+            lag_state = (lag_state, info[2])
         # info[3] is the inner-solve report of update_fn; here a placeholder of the same structure keeps update_fn from retracing
         return lag_state,grad,(*info, dict(converged=jnp.asarray(False), steps=jnp.asarray(0)))
 
     if model_lagrangian=='Standard':
         def lagrangian(main_params,lagrange_params,**kargs):
-            main_loss = optax.safe_norm(loss(main_params,**kargs), 0.)
+            value = jnp.asarray(loss(main_params, **kargs))
+            main_loss = value if value.ndim == 0 and not jnp.iscomplexobj(value) else optax.safe_norm(value, 0.)
             mdmm_loss, inf = constraints.loss(lagrange_params, main_params)  
             return  main_loss+mdmm_loss, (main_loss,main_loss+mdmm_loss, inf)
     elif model_lagrangian=='Squared':
@@ -748,7 +735,9 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         omega_vals = jax.tree_util.tree_map(lambda x: x.omega, lagrange_params, is_leaf=pred)
         omega_flat = jax.flatten_util.ravel_pytree(omega_vals)[0]
         omega_min = jnp.min(omega_flat)
-        old_info=info[2]
+        old_info = info[2]
+        if model_mu == 'Mu_Adaptative_2':
+            lag_state, old_info = lag_state
         if bounds is None:
             to_x, z0 = (lambda z: z), main_params
         else:
@@ -762,6 +751,11 @@ def ALM_model_lbfgs(constraints: BaseConstraint,#List of constraints
         inner = dict(converged=sol.result == optimistix.RESULTS.successful, steps=sol.stats["num_steps"])
         grad,info = jax.grad(lagrangian,has_aux=True,argnums=(0,1))(main_params,lagrange_params,**kargs)  
         
+        if model_mu == 'Mu_Adaptative_2':
+            # Compare successive inner solves before each dual update. Reprojecting the
+            # old residual with the new penalty hides decreases on inactive inequalities.
+            lag_state = (lag_state, info[2])
+
         # Choose cross-constraint Mu_Tolerance updater or per-constraint updater
         if model_mu == 'Mu_Tolerance':
             lag_updates = apply_mu_tolerance_all_constraints(

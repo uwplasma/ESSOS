@@ -1,0 +1,11 @@
+# Alphas in the field of the QH coils, born on s = 0.5 of the equilibrium the coils were made for and lost at its
+# boundary.
+[field]
+wout = "wout_QH_simple_scaled.nc"
+coils = "ESSOS_biot_savart_QH_simple_scaled.json"
+scale_to_aries_cs = false  # coils have a size of their own
+
+[trace]
+s = 0.5
+particles = 32
+time_s = 1e-4

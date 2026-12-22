@@ -1,0 +1,9 @@
+# Alphas from s = 0.25 of a GVEC state of the Landreman-Paul QA equilibrium, scaled to ARIES-CS size.
+[field]
+wout = "GVEC_State_LandremanPaul2021_QA.dat"
+scale_to_aries_cs = true
+
+[trace]
+s = 0.25
+particles = 32
+time_s = 1e-4

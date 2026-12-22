@@ -1,6 +1,6 @@
 """ESSOS command line: ``essos case.toml`` (or ``python -m essos case.toml``).
 
-A case file has a [field] table and one or more of [optimize], [qfm] and [trace]; [[species]] tables add a collisional
+A case file has a [field] table and one or more of [optimize], [qfm], [dipoles] and [trace]; [[species]] tables add a collisional
 background and [output] names the files. Every key has a default unless it is marked required: quantities ESSOS
 defines (alpha mass, charge and energy, tolerances, step limits) are read from the library, coil sizes and penalty
 thresholds are derived from the equilibrium. Relative input paths are read from the folder of the case file,
@@ -181,6 +181,19 @@ SCHEMA = {
         "tolerance": Key("positive", Library("qfm_surface", "tol"), "",
                          "quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops"),
     },
+    "dipoles": {
+        "max_moment_A_m2": Key("positive", REQUIRED, "A m^2", "largest magnitude of each dipole moment"),
+        "offset_m": Key("positive", Derived("a, the minor radius"), "m",
+                        "distance of the dipole surface outside the wout boundary"),
+        "ntheta": Key("count", 16, "", "dipoles poloidally"),
+        "nphi": Key("count", Derived("32 nfp"), "", "dipoles toroidally over the torus"),
+        "toroidal_field_T": Key("positive", Derived("<B> of the wout"), "T",
+                                "background B0 R0 / R at the major radius, without coils; with coils they are the "
+                                "background"),
+        "plasma_ntheta": Key("count", 32, "", "poloidal points of the normal field on the boundary"),
+        "plasma_nphi": Key("count", Derived("32 nfp"), "", "toroidal points of the normal field on the boundary"),
+        "max_iterations": Key("count", 500, "", "L-BFGS-B iterations"),
+    },
     "species": {
         "name": Key("text", "", "", "label"),
         "charge_e": Key("nonzero", REQUIRED, "e", "charge"),
@@ -273,8 +286,8 @@ def check(parameters, folder="."):
     field, trace = parameters.get("field", {}), parameters.get("trace")
     if not field:
         raise ValueError("needs a [field] table with wout and/or coils")
-    if "optimize" not in parameters and "qfm" not in parameters and trace is None:
-        raise ValueError("needs an [optimize], a [qfm] or a [trace] table")
+    if not {"optimize", "qfm", "dipoles"} & set(parameters) and trace is None:
+        raise ValueError("needs an [optimize], a [qfm], a [dipoles] or a [trace] table")
     for key, path in field.items():
         if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
             raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
@@ -292,6 +305,11 @@ def check(parameters, folder="."):
                              "[optimize]: it finds a flux surface of the coil field")
         if not parameters["qfm"].get("s", 1.0) <= 1:
             raise ValueError("[qfm] s: expected a number in (0, 1]")
+    if "dipoles" in parameters and ("wout" not in field or "optimize" in parameters or "electric_field" in field):
+        raise ValueError("[dipoles] needs [field] wout, the target boundary, with coils or alone, and no [optimize] or "
+                         "electric_field")
+    if "dipoles" in parameters and "coils" in field and "toroidal_field_T" in parameters["dipoles"]:
+        raise ValueError("[dipoles] toroidal_field_T is unused when [field] coils supplies the background")
     if species and trace is None:
         raise ValueError("[[species]] needs a [trace] table")
     if trace is None:
@@ -533,6 +551,63 @@ def qfm(o, vmec, coils, out):
     return surface
 
 
+def dipoles(o, vmec, coils, out):
+    """Point dipoles outside the wout boundary, normal to it, that cancel the normal field of the coils (or of a
+    toroidal field) on the boundary (:func:`essos.dipoles.optimize_dipoles`), with their files, figure and lines.
+    Returns the background and the dipole field together, for [trace]."""
+    import numpy as np
+
+    from essos.dipoles import dipole_sites, optimize_dipoles, toroidal_field
+    from essos.fields import BiotSavart, CombinedField
+    from essos.surfaces import SurfaceRZFourier
+    from essos.tasks import Heartbeat
+    R0, a = float(vmec.r_axis), float(vmec.Aminor_p)
+    if coils is None:
+        B0 = o.get("toroidal_field_T", float(vmec.volavgB))
+        background, label = toroidal_field(B0, R0), f"toroidal field {B0:.4g} T at R0 = {R0:.4g} m"
+    else:
+        background, label = BiotSavart(coils), f"{len(coils.gamma)} coils"
+    offset = o.get("offset_m", a)
+    winding = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=o["ntheta"], nphi=o.get("nphi", 32 * vmec.nfp), close=False)
+    target = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=o["plasma_ntheta"], nphi=o.get("plasma_nphi", 32 * vmec.nfp),
+                                        close=False)
+    # The normal field is reported on a finer grid with other points than the fit, so that a fit exact only at
+    # the fitted points shows.
+    check = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=2 * target.ntheta + 3, nphi=2 * target.nphi + 3, close=False)
+    positions, directions = dipole_sites(winding, offset)
+    print(f"Optimizing {len(positions)} dipoles {offset:.4g} m outside the boundary, |m| <= {o['max_moment_A_m2']:.4g} "
+          f"A m^2 each, against the {label}, on {target.gamma.shape[0] * target.gamma.shape[1]} boundary points.")
+
+    def progress(iteration, value):
+        print(f"dipoles: iteration {iteration}, objective {value:.6g} T^2 m^2")
+
+    with Heartbeat("dipoles"):
+        field, amplitudes, summary = optimize_dipoles(target, background, positions, directions, o["max_moment_A_m2"],
+                                                      o["max_iterations"], progress, check)
+    print(f"Optimizer stopped after {summary['iterations']} iterations ({summary['message']}).")
+    before, after = summary["before"], summary["after"]
+    print(f"Dipoles: {summary['dipoles']}, total |m| {summary['total_moment_A_m2']:.4g} A m^2, "
+          f"{100 * summary['fraction_at_bound']:.1f}% at the bound; |B.n|/|B| on the boundary (finer grid) mean "
+          f"{before['mean_abs_Bn_over_B']:.3g} -> {after['mean_abs_Bn_over_B']:.3g}, max {before['max_abs_Bn_over_B']:.3g} -> "
+          f"{after['max_abs_Bn_over_B']:.3g} (dimensionless); rms B.n {before['rms_Bn_T']:.3g} -> {after['rms_Bn_T']:.3g} T")
+    out.summary["dipoles"] = dict(summary, offset_m=offset, max_moment_A_m2=o["max_moment_A_m2"], background=label)
+    np.savez_compressed(out.path("dipoles.npz"), positions_m=positions, moments_A_m2=amplitudes[:, None] * directions)
+    if out.settings["figures"]:
+        import matplotlib.pyplot as plt
+        from essos.surfaces import BdotN_over_B
+        fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), sharey=True)
+        maps = [np.asarray(BdotN_over_B(target, f)) for f in (background, CombinedField(background, field))]
+        limit = max(float(np.abs(m).max()) for m in maps)
+        for ax, values, title in zip(axes, maps, ("background", "background + dipoles")):
+            image = ax.imshow(values.T, origin="lower", aspect="auto", cmap="RdBu_r", vmin=-limit, vmax=limit,
+                              extent=(0, 2 * np.pi, 0, 2 * np.pi))
+            ax.set(xlabel="phi", title=title)
+        axes[0].set_ylabel("theta")
+        fig.colorbar(image, ax=axes, label=r"$B\cdot n/|B|$ on the boundary")
+        out.figure("dipoles_bn", fig)
+    return CombinedField(background, field)
+
+
 def _polylines(path, xyz, point_data, cell_data):
     """Finite points of each line as VTK polylines (pyevtk, raw binary), single precision."""
     import numpy as np
@@ -558,7 +633,7 @@ def _births(vmec, s, n, rng):
     return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
 
 
-def trace(o, species, vmec, coils, electric_field, out):
+def trace(o, species, vmec, coils, electric_field, out, field=None):
     """Trace particles or field lines; save the times, states and, with a boundary, the losses. Returns a message
     naming the failed orbits, or None."""
     import jax
@@ -569,7 +644,9 @@ def trace(o, species, vmec, coils, electric_field, out):
     from essos.dynamics import Particles, Tracing
     from essos.fields import BiotSavart
 
-    field = vmec if coils is None else BiotSavart(coils)
+    if field is None:  # a Cartesian field given by the caller (coils with dipoles) replaces the coils
+        field = vmec if coils is None else BiotSavart(coils)
+    flux = field is vmec
     lines, rng = o["model"] == "field_line", np.random.default_rng(o["seed"])
     n = len(o["positions"]) if "positions" in o else o["particles"]
     print(f"Preparing {n} {'field-line' if lines else 'particle'} starts.")
@@ -581,7 +658,7 @@ def trace(o, species, vmec, coils, electric_field, out):
         births = np.asarray(sample_births(vmec, n, jax.random.key(o["seed"]), density=lambda s: 1 - s**k,
                                           temperature_keV=lambda s: T0 * (1 - s)))
         start, born_pitch = births[:, :3], births[:, 3]
-        if coils is not None:
+        if not flux:
             start = np.asarray(jax.vmap(vmec.to_xyz)(jnp.asarray(start)))
     else:
         s = (np.arange(n) + 0.5) / n if lines else np.resize(o["s"], n)
@@ -590,15 +667,15 @@ def trace(o, species, vmec, coils, electric_field, out):
             on = s == value
             angles[:, on] = _births(vmec, value, on.sum(), rng)
         start = np.stack([s, *angles], axis=1)
-        if coils is not None:
+        if not flux:
             start = np.asarray(jax.vmap(vmec.to_xyz)(jnp.asarray(start)))
     kwargs = {name: o[key] for key, name in TRACING.items() if key in o}
     kwargs["progress"] = True
     if lines:
         # Flux coordinates: phi is the parameter. Cartesian: the arclength, 2 pi R per turn at the mean start radius.
-        turns, model = o["toroidal_turns"], "FieldLineToroidal" if coils is None else "FieldLineArclength"
+        turns, model = o["toroidal_turns"], "FieldLineToroidal" if flux else "FieldLineArclength"
         kwargs.setdefault("times_to_trace", max(2, round(100 * turns)))
-        maxtime = 2 * np.pi * turns * (1 if coils is None else np.mean(np.hypot(start[:, 0], start[:, 1])))
+        maxtime = 2 * np.pi * turns * (1 if flux else np.mean(np.hypot(start[:, 0], start[:, 1])))
         tracing = Tracing(field=field, model=model, initial_conditions=jnp.asarray(start), maxtime=maxtime, **kwargs)
     else:
         pitch = (np.broadcast_to(o["pitch"], n) if "pitch" in o
@@ -619,7 +696,7 @@ def trace(o, species, vmec, coils, electric_field, out):
                 len(species), jnp.asarray([t["mass_amu"] for t in species]) * constants.ATOMIC_MASS_UNIT
                 / constants.PROTON_MASS, jnp.asarray([t["charge_e"] for t in species], dtype=float),
                 profile("density_m3"), profile("temperature_eV"), grid)
-        if coils is not None and vmec is not None:
+        if not flux and vmec is not None:
             from essos.surfaces import SurfaceClassifier
             kwargs["boundary"] = SurfaceClassifier(vmec.surface)
         if electric_field:
@@ -687,7 +764,7 @@ def trace(o, species, vmec, coils, electric_field, out):
         if vmec is not None:
             _boundary_vtk(out, vmec, coils)
     if out.settings["figures"]:
-        _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, coils is None, summary)
+        _trace_figures(out, lines, times, xyz, saved, lost, failed, sections, vmec, flux, summary)
     if failed.any():
         return (f"{int(failed.sum())} of {n} trajectories failed (non-finite state or max_steps, not lost): particles "
                 f"{np.flatnonzero(failed).tolist()}")
@@ -814,7 +891,7 @@ def _unused(trace):
 def echo(parameters, device, output):
     """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
-    for table in ("field", "optimize", "qfm", "trace"):
+    for table in ("field", "optimize", "qfm", "dipoles", "trace"):
         if table in parameters:
             values = settings(table, parameters[table])
             if table == "trace":
@@ -869,10 +946,15 @@ def run(parameters, folder=".", name="essos"):
                 t = time.perf_counter()
                 qfm(settings("qfm", parameters["qfm"]), vmec, coils, out)
                 out.summary["wall_time_s"]["qfm"] = time.perf_counter() - t
+            traced_field = None
+            if "dipoles" in parameters:
+                t = time.perf_counter()
+                traced_field = dipoles(settings("dipoles", parameters["dipoles"]), vmec, coils, out)
+                out.summary["wall_time_s"]["dipoles"] = time.perf_counter() - t
             if "trace" in parameters:
                 t = time.perf_counter()
                 failure = trace(settings("trace", parameters["trace"]), parameters.get("species", []), vmec, coils,
-                                files.get("electric_field"), out)
+                                files.get("electric_field"), out, traced_field)
                 out.summary["wall_time_s"]["trace"] = time.perf_counter() - t
     except Exception:
         _written(out, failed=True)
