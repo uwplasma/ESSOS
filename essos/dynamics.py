@@ -927,6 +927,35 @@ def _deflection_cosine(mean_cos, key):
     return jnp.clip(1.0 + jnp.log1p((1.0 - u) * jnp.expm1(-2.0 * A)) / A, -1.0, 1.0)
 
 
+def _null_collide(v, key, dt, m, species, gas):
+    """Velocity after at most one Monte Carlo collision with the neutral species ``gas`` over ``dt``, and the channel
+    (the number of channels for none), by the null-collision method (Vahedi & Surendra 1995, Comput. Phys. Commun.
+    87, 179): a candidate is a collision of channel k with probability nu_k / nu_max. Its probability is nu_max dt, not
+    1 - exp(-nu_max dt), which would lower every rate by nu_max dt / 2 as a step takes one collision at most; nu_max then
+    cancels, and ``Tracing`` checks nu_max dt <= 1. The gas atom comes from its Maxwellian and the scattering is isotropic in the centre of mass.
+    Ionisation shares the energy above the threshold equally between two electrons, of which this is one."""
+    table, mb = species.monte_carlo[gas], species.mass[gas]
+    k_gas, k_channel, k_direction = jax.random.split(key, 3)
+    v_gas = jnp.sqrt(species.temperature[gas] * ELEMENTARY_CHARGE / mb) * jax.random.normal(k_gas, (3,))
+    reduced, g = m * mb / (m + mb), v - v_gas
+    energy = 0.5 * reduced * jnp.dot(g, g) / ELEMENTARY_CHARGE
+    grid, sigma, loss = jnp.asarray(table.energy), jnp.asarray(table.sigma), jnp.asarray(table.loss)
+    e = jnp.clip(energy, grid[0], grid[-1])
+    i = jnp.clip(jnp.searchsorted(grid, e, side="right") - 1, 0, len(grid) - 2)
+    w = (e - grid[i]) / (grid[i + 1] - grid[i])
+    speed = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(e > 0, e, 1.0)) * (e > 0)
+    rates = jnp.where(energy >= loss, (1.0 - w) * sigma[:, i] + w * sigma[:, i + 1], 0.0) * speed
+    channel = jnp.sum(jax.random.uniform(k_channel) >= jnp.cumsum(rates) * species.density[gas] * dt)
+    hit = channel < len(loss)
+    k = jnp.minimum(channel, len(loss) - 1)
+    left = jnp.maximum(energy - loss[k], 0.0) * jnp.where(jnp.asarray(table.ionises)[k], 0.5, 1.0)
+    z, phi = jax.random.uniform(k_direction, (2,)) * jnp.array([2.0, 2.0 * jnp.pi]) - jnp.array([1.0, 0.0])
+    s = jnp.sqrt(jnp.maximum(1.0 - z**2, 1e-300))
+    direction = jnp.array([s * jnp.cos(phi), s * jnp.sin(phi), z])
+    g_out = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(left > 0, left, 1.0)) * (left > 0) * direction
+    return jnp.where(hit, (m * v + mb * v_gas + mb * g_out) / (m + mb), v), channel
+
+
 def _collide(v, x, key, dt, particles, species):
     """Velocity after collisions with the background over ``dt``, with |v| unchanged by deflection.
 
@@ -936,6 +965,13 @@ def _collide(v, x, key, dt, particles, species):
     deflection rate is nu_par, applied as an Ornstein-Uhlenbeck step with the rates frozen over dt. For constant
     rates that step is exact, and a Maxwellian at the background temperature is its stationary state."""
     m, q, b = particles.mass, particles.charge, species.species_indeces
+    gases = getattr(species, "monte_carlo", {})
+    if gases:
+        for gas in gases:
+            v, _ = _null_collide(v, jax.random.fold_in(key, gas), dt, m, species, gas)
+        b = jnp.array([i for i in range(species.number_species) if i not in gases], dtype=int)
+        if not b.size:
+            return v
     v2 = jnp.dot(v, v)
     moving = v2 > 0
     u = jnp.sqrt(jnp.where(moving, v2, 1.0))
@@ -1477,6 +1513,9 @@ class Tracing():
                 str(model).startswith("FullOrbit") or getattr(self.field, "coordinates", None) not in ("vmec", "mrx")):
             raise ValueError("species with a radial_grid need a guiding-centre model in a VMEC or MRX field, "
                              "whose first coordinate is s")
+        if getattr(species, "monte_carlo", None) and (
+                model != "FullOrbitCollisions" or particles.mass > 0.01 * PROTON_MASS):
+            raise ValueError("Monte Carlo cross sections need electrons and model='FullOrbitCollisions'")
         self.species=species
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the
@@ -1594,6 +1633,10 @@ class Tracing():
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
+            for gas, table in getattr(species, "monte_carlo", {}).items():
+                limit = 1.0 / (species.density[gas] * table.max_rate() / jnp.sqrt(self.particles.mass))
+                if 0.5 * self.timestep > limit:
+                    raise ValueError(f"timestep {self.timestep:.3g} s exceeds 2 / nu_max = {2 * limit:.3g} s of the Monte Carlo collisions")
             _warn_unresolved_full_orbit_collisions(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
             field_line_rhs = {
