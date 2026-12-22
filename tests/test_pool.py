@@ -318,7 +318,10 @@ def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
     the rounding of the vector lanes."""
     y0, rhs, values = _spirals(n)
     run = lambda serial: pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, values, tmax=2.0, serial=serial)
-    (ys, te, ye, hit, failed), (ys1, te1, ye1, hit1, failed1) = run(False), run(True)
+    ys, te, ye, hit, failed, nonfinite = run(False)
+    ys1, te1, ye1, hit1, failed1, nonfinite1 = run(True)
+    np.testing.assert_array_equal(nonfinite1, nonfinite)
+    assert not nonfinite.any()
     np.testing.assert_array_equal(hit1, hit)
     np.testing.assert_array_equal(failed1, failed)
     assert hit[:, 0].all() and len(np.unique(np.asarray(te))) == n  # every orbit ends on its event, each at its own time

@@ -129,7 +129,12 @@ def _coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
     level is rejected, and an orbit that cannot take a step is reported as non-finite: never as an event.
     """
     from jax.experimental import pallas as pl
-    from jax.experimental.pallas import triton as plt
+    try:
+        from jax.experimental.pallas import triton as plt
+    except ImportError:  # JAX 0.12.2 removed Triton. Let the probe try the default backend.
+        compiler_params = None
+    else:
+        compiler_params = plt.CompilerParams(num_warps=2)
     arrays, nc, nq = _coil_geometry(field)
     size = _PADDED[model]
     speed = float(np.sqrt(2 * energy / mass))
@@ -266,7 +271,7 @@ def _coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
                   jax.ShapeDtypeStruct((size,), y0.dtype), jax.ShapeDtypeStruct((), y0.dtype),
                   jax.ShapeDtypeStruct((), jnp.int32))
         ys, _, y, t, status = pl.pallas_call(kernel, out_shape=shapes, grid=(), interpret=_INTERPRET,
-                                             compiler_params=plt.CompilerParams(num_warps=2))(y0, *inputs)
+                                             compiler_params=compiler_params)(y0, *inputs)
         return ys, t, y, status
     return solve
 
