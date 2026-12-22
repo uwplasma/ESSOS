@@ -984,8 +984,9 @@ def _collide(v, x, key, dt, particles, species):
     m, q, b = particles.mass, particles.charge, species.species_indeces
     gases = getattr(species, "monte_carlo", {})
     if gases:
+        key, gas_key = jax.random.split(key)  # the gases and the other species draw independent numbers
         for gas in gases:
-            v, _ = _null_collide(v, jax.random.fold_in(key, gas), dt, m, species, gas)
+            v, _ = _null_collide(v, jax.random.fold_in(gas_key, gas), dt, m, species, gas)
         b = jnp.array([i for i in range(species.number_species) if i not in gases], dtype=int)
         if not b.size:
             return v
@@ -1652,7 +1653,11 @@ class Tracing():
                 raise ValueError("Field parameter is required for FullOrbit model")
             for gas, table in getattr(species, "monte_carlo", {}).items():
                 limit = 1.0 / (species.density[gas] * table.max_rate() / jnp.sqrt(self.particles.mass))
-                if 0.5 * self.timestep > limit:
+                too_large = 0.5 * self.timestep > limit
+                if isinstance(too_large, jax.core.Tracer):
+                    self.initial_conditions = eqx.error_if(
+                        self.initial_conditions, too_large, "timestep exceeds 2 / nu_max of the Monte Carlo collisions")
+                elif too_large:
                     raise ValueError(f"timestep {self.timestep:.3g} s exceeds 2 / nu_max = {2 * limit:.3g} s of the Monte Carlo collisions")
             _warn_unresolved_full_orbit_collisions(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):

@@ -191,3 +191,32 @@ def test_inelastic_swarm_balances_the_field_work():
     work = 3000.0 * np.mean(z[:, -1] - z[:, 100])
     lost = np.mean(loss[:, 100:]) * (t[-1] - t[100])
     assert work == pytest.approx(lost + np.mean(energy[:, -1] - energy[:, 100]), rel=0.04)
+
+
+def test_trace_differentiates_inside_jit():
+    """The timestep guard preserves the gradient of a valid trace under JIT."""
+    from essos.electric_field import ElectricField
+
+    species = gas(MODEL)
+
+    def final_height(field):
+        trace = Tracing(field=UniformField(), electric_field=ElectricField(field=jnp.array([0.0, 0.0, -field])),
+                        particles=electrons(4, 5.0), species=species, model="FullOrbitCollisions", maxtime=2e-9,
+                        timestep=5e-11, times_to_trace=3, progress=False)
+        return jnp.mean(trace.trajectories[:, -1, 2])
+    gradient = jax.grad(final_height)(3000.0)
+    assert gradient > 0
+    np.testing.assert_allclose(jax.jit(jax.grad(final_height))(3000.0), gradient, rtol=1e-10)
+
+
+def test_jitted_trace_rejects_an_excessive_collision_step():
+    species = gas(MODEL)
+
+    @jax.jit
+    def final_position():
+        trace = Tracing(field=UniformField(), particles=electrons(2, 1.0), species=species,
+                        model="FullOrbitCollisions", timestep=1e-9, maxtime=2e-9, times_to_trace=3, progress=False)
+        return trace.trajectories[:, -1, :3]
+
+    with pytest.raises((ValueError, RuntimeError), match="nu_max"):
+        final_position().block_until_ready()
