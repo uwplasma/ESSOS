@@ -61,7 +61,8 @@ def test_slowing_down_closes_the_balance_and_splits_the_energy_as_stix():
     y = np.linspace(0, x, 20001)
     to_ions = np.trapezoid(1 / (1 + y**1.5), y) / x  # T. H. Stix, Plasma Phys. 14, 367 (1972)
 
-    balance = fast_ion_power(_trace(n, E0, plasma, 0.02, 401, 2e-6), jnp.full(n, 150e3 / (E0 * E) / n))
+    trace, rates = _trace(n, E0, plasma, 0.02, 401, 2e-6), jnp.full(n, 150e3 / (E0 * E) / n)
+    balance = fast_ion_power(trace, rates, thermal_factor=10)
     power, error, source = balance["power_W"], balance["standard_error_W"], float(balance["source_W"])
     electrons, protons, carbon = map(float, power["species"])
     np.testing.assert_allclose(source, 150e3, rtol=1e-12)
@@ -71,6 +72,10 @@ def test_slowing_down_closes_the_balance_and_splits_the_energy_as_stix():
     assert abs(power["residual"]) < 4 * error["residual"]
     np.testing.assert_allclose((protons + carbon + float(power["thermal"])) / source, to_ions, atol=0.02)
     np.testing.assert_allclose(carbon / protons, drag[2] / drag[1], rtol=0.05)
+    # Ten times above the ion temperature a thermal ion is not taken for a fast one, so the saves can be twice as far apart.
+    trace.times, trace.trajectories = trace.times[::2], trace.trajectories[:, ::2]
+    coarse = fast_ion_power(trace, rates, thermal_factor=10)
+    np.testing.assert_allclose(coarse["power_W"]["residual"], power["residual"], rtol=0, atol=0.005 * source)
 
 
 def test_charge_exchange_at_a_constant_rate_removes_the_exponential_share():

@@ -44,6 +44,9 @@ def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section
     ``shine_through_W`` comes from the beam source and only enters the total.
 
     An ion is thermal at its first saved energy below ``thermal_factor`` times the hottest local ion temperature.
+    Saves further apart than the relaxation time at that energy can find a thermal ion above the threshold again and
+    book more power to the ions, in proportion to the spacing. Compare two spacings. When the birth energy is far
+    above the temperature, a factor of 10 removes most of the effect and leaves little energy in ``thermal``.
     An orbit that crosses the last closed surface escapes there: ``escape`` is the power through that surface, an
     upper bound of the wall load. Traces with an exterior field are not accepted.
 
