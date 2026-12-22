@@ -1128,16 +1128,17 @@ class _CollisionKick(diffrax.AbstractTerm):
 
 
 class _DriftBeforeKick(diffrax.LocalLinearInterpolation):
-    """The state inside a split step: linear in time, but for the change of velocity by the kick, which comes at the end
-    of the step. A speed between those before and after a kick is not one of the distribution: slow particles would be
-    too few. The end is met within 1e-6 of a step, the rounding of many added steps."""
+    """The state inside a split step: linear in time, but for the change of velocity by the kick, which comes over the last
+    1e-3 of the step. A speed between those before and after a kick is not one of the distribution: slow particles would be
+    too few. The short ramp gives a stop on the speed a time that can be found and differentiated."""
     kick: jax.Array
 
     def evaluate(self, t0, t1=None, left=True):
         if t1 is not None:
             return self.evaluate(t1) - self.evaluate(t0)
-        inside = self.t1 - t0 > 1e-6*(self.t1 - self.t0)
-        return super().evaluate(t0) + jnp.where(inside, 0., self.kick)
+        ramp = 1e-3*(self.t1 - self.t0)
+        done = 1 + (t0 - self.t1)/jnp.where(ramp > 0, ramp, 1.)
+        return super().evaluate(t0) + jnp.maximum(done, 0.)*self.kick
 
 
 def _split_step_interpolation(y0, y_gc, y1):
@@ -1767,8 +1768,8 @@ class Tracing():
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
             events, bad = solution.event_mask
-            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance, and
-            # has no slope for a speed that only a collision kick changes) still ended the solve inside its last step.
+            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance, or of
+            # a collision kick) still ended the solve inside its last step.
             reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)

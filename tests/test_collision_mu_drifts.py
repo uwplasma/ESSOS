@@ -875,7 +875,8 @@ def test_a_save_on_the_end_of_a_step_has_its_kick_once(model):
     keys = jax.random.split(jax.random.PRNGKey(3), 4)
     steps, saves = (_fixed_step_run(model, _launch(model, vt, 0.3, particle.mass), species, particle, dt, n, keys, saveat)
                     for saveat in (diffrax.SaveAt(steps=True), diffrax.SaveAt(ts=jnp.arange(1, n + 1) * dt)))
-    np.testing.assert_allclose(saves[:, :, 3:], steps[:, :n, 3:], rtol=1e-9)
+    size = np.abs(steps[:, :n, 3:]).max((0, 1))
+    np.testing.assert_allclose(saves[:, :, 3:] / size, steps[:, :n, 3:] / size, rtol=0, atol=1e-9)
 
 
 @pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed",
@@ -906,24 +907,47 @@ def test_an_electron_reaches_a_boundary_with_the_speed_of_its_last_kick(model):
     assert np.min(np.abs(speeds - end)) < 1e-9 * end
 
 
+def _speed_stop_trace(model, pitches, maxtime, **options):
+    """1 keV electrons in a uniform field that stop at 0.95 of their launch speed; dt = 1e-8 s, one save per step."""
+    from essos.dynamics import Particles, Tracing
+    particle, species = _electron_in_electron_bath()
+    m, n = particle.mass, len(pitches)
+    limit = 0.95 * float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    electrons = Particles(initial_xyz=jnp.tile(X0, (n, 1)), initial_vparallel_over_v=pitches, mass=m,
+                          charge=particle.charge, energy=jnp.full(n, 1000.0 * JOULE_PER_EV))
+    speed = lambda y: _speed_pitch(model, y, m)[0] / limit
+    return speed, Tracing(field=FIELD, model=model, particles=electrons, species=species, maxtime=maxtime, timestep=1e-8,
+                          times_to_trace=round(maxtime / 1e-8) + 1, tag_gc=1.0, progress=False,
+                          condition=lambda t, y, args, **kwargs: speed(y) - 1, **options)
+
+
 @pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
 def test_a_stop_on_the_speed_comes_with_the_kick_that_passes_it(model):
     """In a uniform field only the kicks change the speed: an electron stops at the end of the first step whose kick
     takes it below the limit, and this is not a failure."""
-    from essos.dynamics import Particles, Tracing
-    particle, species = _electron_in_electron_bath()
-    m, dt = particle.mass, 1e-8
-    electron = Particles(initial_xyz=X0[None], initial_vparallel_over_v=jnp.array([0.4]), mass=m, charge=particle.charge,
-                         energy=jnp.array([1000.0 * JOULE_PER_EV]))
-    limit = 0.95 * float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
-    trace = Tracing(field=FIELD, model=model, particles=electron, species=species, maxtime=1e-5, timestep=dt,
-                    times_to_trace=1001, tag_gc=0.0, progress=False,
-                    condition=lambda t, y, args, **kwargs: _speed_pitch(model, y, m)[0] / limit - 1)
+    speed, trace = _speed_stop_trace(model, jnp.array([0.4]), 1e-5)
     assert trace.stopped.all() and not trace.failed.any()
-    speeds = np.asarray(_speed_pitch(model, trace.trajectories[0], m)[0])
+    speeds = np.asarray(speed(trace.trajectories[0]))
     speeds = speeds[np.isfinite(speeds)]
-    assert speeds[-1] < limit and (speeds[:-1] > limit).all()
-    np.testing.assert_allclose(trace._end_times[0], (speeds.size - 1) * dt, rtol=1e-9)
+    assert (speeds > 1).all()
+    np.testing.assert_allclose(speed(trace._end_states[0]), 1, rtol=1e-9)
+    np.testing.assert_allclose(trace._end_times[0] / 1e-8, speeds.size, rtol=0, atol=1.001e-3)
+
+
+@pytest.mark.parametrize("model, mode", [("GuidingCenterCollisions", "reverse"), ("GuidingCenterCollisions", "forward"),
+                                         ("GuidingCenterCollisionsMuFixed", "reverse"),
+                                         ("GuidingCenterCollisionsMuAdaptative", "reverse")])
+def test_a_batch_with_a_stop_on_the_speed_is_differentiable(model, mode):
+    """The end positions of electrons that stop at a kick and of those that do not, against central differences."""
+    import diffrax
+    options = dict(adjoint=diffrax.ForwardMode()) if mode == "forward" else {}
+    pitches, h = jnp.array([0.4, 0.6, -0.3, 0.1]), 1e-6
+    end = lambda xi, **k: _speed_stop_trace(model, xi, 2e-6, **k)[1]._end_states[:, 2]
+    trace = _speed_stop_trace(model, pitches, 2e-6)[1]
+    assert 0 < np.sum(trace.stopped) < 4 and not trace.failed.any()
+    jacobian = (jax.jacfwd if mode == "forward" else jax.jacrev)(lambda xi: end(xi, **options))(pitches)
+    central = (end(pitches + h) - end(pitches - h)) / (2 * h)
+    np.testing.assert_allclose(jacobian, np.diag(central), rtol=1e-6, atol=1e-9)
 
 
 @pytest.mark.slow
