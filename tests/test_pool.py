@@ -332,6 +332,56 @@ def test_one_slot_at_a_time_gives_the_orbits_of_the_vmapped_blocks(n):
     np.testing.assert_allclose(np.where(np.isfinite(ys), ys1, 0), np.where(np.isfinite(ys), ys, 0), rtol=1e-8, atol=1e-8)
 
 
+def _end_before_the_crossing(monkeypatch):
+    """The root find returns the last point before the crossing, 2^-40 of a step from it, in place of the first after:
+    the side on which rounding can leave the end of an orbit."""
+    loop = jax.lax.fori_loop
+
+    def fori_loop(lower, upper, body, init):
+        out = loop(lower, upper, body, init)
+        return (out[0], out[0], *out[2:]) if body.__name__ == "bisect" else out
+    monkeypatch.setattr(jax.lax, "fori_loop", fori_loop)
+
+
+@pytest.mark.parametrize("serial", [True, False])
+def test_a_crossing_is_hit_when_its_end_rounds_to_the_old_side(monkeypatch, serial):
+    """Only the criterion that the orbit crossed first is hit: not one that the same step crosses 1e-7 later, in units
+    that make it the smallest at the end, nor a tiny constant."""
+    y0, rhs, values = _spirals(3)
+    _end_before_the_crossing(monkeypatch)
+
+    def criteria(t, y):
+        first = values(t, y)[0]
+        return jnp.array([first, 1e-12 * (first + 1e-7), 1e-20])
+    _, te, ye, hit, failed = pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, criteria, tmax=2.0, serial=serial)
+    assert (jax.vmap(values)(te, ye) > 0).all()  # every end is on the old side
+    assert hit.tolist() == [[True, False, False]] * 3 and not failed.any()
+
+
+def test_an_alpha_that_crosses_the_lcfs_is_lost_when_its_end_rounds_to_the_inside(monkeypatch):
+    from pathlib import Path
+    from essos.dynamics import _compiled_solver
+    from essos.fields import Vmec
+    wout = Path(__file__).resolve().parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec = Vmec(str(wout), ntheta=8, nphi=8)
+    theta = jnp.linspace(0, 2 * jnp.pi, 8, endpoint=False)
+    particles = Particles(initial_xyz=jnp.stack([jnp.full(8, 0.99), theta, 0 * theta], 1),
+                          initial_vparallel_over_v=jnp.full(8, 0.1))
+
+    def run():
+        _compiled_solver.cache_clear()  # a cached solve would keep the other root find
+        return Tracing(field=vmec, model="GuidingCenterAdaptative", particles=particles, maxtime=1e-5,
+                       times_to_trace=5, devices=jax.devices("cpu")[:1], progress=False)
+    expected = run()
+    with monkeypatch.context() as patch:
+        _end_before_the_crossing(patch)
+        tracing = run()
+    _compiled_solver.cache_clear()
+    assert 0 < int(expected.total_particles_lost) < 8
+    np.testing.assert_array_equal(tracing.status, expected.status)
+    np.testing.assert_array_equal(tracing.loss_fractions, expected.loss_fractions)
+
+
 def test_only_cpu_placement_steps_one_slot_at_a_time(monkeypatch):
     """The width follows the devices the pool is given: CPU devices step one orbit at a time, an accelerator keeps
     the vmapped blocks, and a mesh that holds an accelerator keeps them too."""
