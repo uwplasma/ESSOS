@@ -1127,13 +1127,32 @@ class _CollisionKick(diffrax.AbstractTerm):
         return jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
 
 
+class _DriftBeforeKick(diffrax.LocalLinearInterpolation):
+    """The state inside a split step: linear in time, but for the change of velocity by the kick, which comes at the end
+    of the step. A speed between those before and after a kick is not one of the distribution: slow particles would be
+    too few. The end is met within 1e-6 of a step, the rounding of many added steps."""
+    kick: jax.Array
+
+    def evaluate(self, t0, t1=None, left=True):
+        if t1 is not None:
+            return self.evaluate(t1) - self.evaluate(t0)
+        inside = self.t1 - t0 > 1e-6*(self.t1 - self.t0)
+        return super().evaluate(t0) + jnp.where(inside, 0., self.kick)
+
+
+def _split_step_interpolation(y0, y_gc, y1):
+    """Arguments of _DriftBeforeKick, from the states before the step, after its drift and after its kick."""
+    kick = jnp.zeros_like(y1).at[3:5].set(y1[3:5] - y_gc[3:5])
+    return dict(y0=y0, y1=y1.at[3:5].set(y_gc[3:5]), kick=kick)
+
+
 class _CollisionSplitStep(diffrax.AbstractItoSolver):
     """Collisionless guiding-centre step (Heun) followed by a collision kick at the new position.
 
     Lie splitting of a second-order deterministic step and a weak-order-1 kick: weak order 1,
     strong order 1/2 (the collision noise does not commute)."""
     term_structure: ClassVar = MultiTerm[tuple[diffrax.AbstractTerm, _CollisionKick]]
-    interpolation_cls: ClassVar = diffrax.LocalLinearInterpolation
+    interpolation_cls: ClassVar = _DriftBeforeKick
 
     def order(self, terms):
         return 1
@@ -1153,7 +1172,7 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         f1 = drift.vf_prod(t1, y_euler, args, dt)
         y_gc = jax.tree_util.tree_map(lambda y, a, b: y + 0.5*(a + b), y0, f0, f1)
         y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
-        return y1, None, dict(y0=y0, y1=y1), None, diffrax.RESULTS.successful
+        return y1, None, _split_step_interpolation(y0, y_gc, y1), None, diffrax.RESULTS.successful
 
     def func(self, terms, t0, y0, args):
         return terms.terms[0].vf(t0, y0, args)
@@ -1172,7 +1191,7 @@ class _AdaptiveCollisionSplitStep(_CollisionSplitStep):
         ode = diffrax.Dopri5()
         y_gc, error, _, _, result = ode.step(drift, t0, t1, y0, args, ode.init(drift, t0, t1, y0, args), made_jump)
         y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
-        return y1, error, dict(y0=y0, y1=y1), None, result
+        return y1, error, _split_step_interpolation(y0, y_gc, y1), None, result
 
 
 class _CollisionalSteps(_EventSteps):
@@ -1748,13 +1767,13 @@ class Tracing():
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
             events, bad = solution.event_mask
-            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance)
-            # still ended the solve inside its last step, as on the VMEC path: it is not a failure.
+            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance, and
+            # has no slope for a speed that only a collision kick changes) still ended the solve inside its last step.
             reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
-                | ((solution.result == diffrax.RESULTS.nonlinear_max_steps_reached) & reached)
+                | reached
             )
             return trajectory, events, solution.ts[1][0], end_state, failed
 
