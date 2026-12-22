@@ -1422,8 +1422,15 @@ def test_near_axis_field_helical_basis_without_optional_solver(monkeypatch, pack
     np.testing.assert_allclose(field.sqrtg(x), -.2 * factor)
 
 
+def _near_axis_solver():
+    """Return near_axis from the installed package, under its new or old name, or skip."""
+    from importlib.util import find_spec
+    name = "nearax" if find_spec("nearax") else "pyqsc_jax"
+    return pytest.importorskip(f"{name}.near_axis").near_axis
+
+
 def test_near_axis_field_with_pyqsc():
-    near_axis = pytest.importorskip("pyqsc_jax.near_axis").near_axis
+    near_axis = _near_axis_solver()
     from essos.fields import NearAxisField
 
     qsc = near_axis(rc=[1, 0.155, 0.0102], zs=[0, 0.154, 0.0111], etabar=0.64, nfp=2)
@@ -1438,7 +1445,7 @@ def test_near_axis_field_with_pyqsc():
 @pytest.mark.parametrize("sign", [-1, 1])
 @pytest.mark.parametrize("spsi,sG", [(-1, -1), (-1, 1), (1, -1), (1, 1)])
 def test_near_axis_field_helical_current(sign, spsi, sG):
-    near_axis = pytest.importorskip("pyqsc_jax.near_axis").near_axis
+    near_axis = _near_axis_solver()
     from essos.fields import NearAxisField
 
     q = near_axis(rc=[1., .265], zs=[0., -.21*sign], nfp=4, etabar=-.9,
