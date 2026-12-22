@@ -40,8 +40,9 @@ keywords = ["Plasma",
 # equinox 0.13.3 can build. The floor stack (jax 0.6.2, equinox 0.13.3,
 # diffrax 0.7.2, optimistix 0.1.0, jaxtyping 0.2.33) passes the test suite.
 dependencies = [
-    "jax>=0.6.2",
-    "jaxlib>=0.6.2",
+    # The excluded releases can hang on the CPU in batched linear solves.
+    "jax>=0.6.2,!=0.10.*,!=0.11.0.*",
+    "jaxlib>=0.6.2,!=0.10.*,!=0.11.0.*",
     "equinox>=0.13.3",
     "jaxtyping>=0.2.33",
     "tqdm",

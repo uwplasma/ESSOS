@@ -224,7 +224,8 @@ def report():
     gpu_hardware = os.path.isdir("/proc/driver/nvidia/gpus") and os.listdir("/proc/driver/nvidia/gpus")
     if gpu_hardware and not accelerators:
         warnings.append("An NVIDIA GPU is present but JAX runs on the CPU: install the CUDA build "
-                        "(pip install -U 'jax[cuda13]') or check JAX_PLATFORMS and CUDA_VISIBLE_DEVICES.")
+                        "(pip install -U essos 'jax[cuda13]!=0.10.*,!=0.11.0.*') or "
+                        "check JAX_PLATFORMS and CUDA_VISIBLE_DEVICES.")
     node_gpus = len(os.listdir("/proc/driver/nvidia/gpus")) if gpu_hardware else 0
     if 0 < len(accelerators) < node_gpus and tasks_size == 1 and ("SLURM_GPUS_PER_TASK" in os.environ
                                                                   or "CUDA_VISIBLE_DEVICES" in os.environ):

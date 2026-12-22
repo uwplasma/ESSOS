@@ -1,7 +1,7 @@
 # Run on GPUs and clusters
 
 ESSOS runs on the default JAX backend. With a CUDA `jaxlib` installed
-(`pip install -U "jax[cuda12]"`), that is the GPU; `JAX_PLATFORMS=cpu` forces
+(`pip install -U essos "jax[cuda12]!=0.10.*,!=0.11.0.*"`), that is the GPU; `JAX_PLATFORMS=cpu` forces
 the CPU. `python -m essos.doctor` shows what ESSOS will use on the machine and
 runs a self-test on every device.
 
