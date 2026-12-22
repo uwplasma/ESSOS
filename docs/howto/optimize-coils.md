@@ -112,7 +112,7 @@ print `surface.dof_names` to list them. Modes that are not named keep their
 starting values.
 
 ```python
-start, rebuild = surface.free_dofs("rc(0,0)", "zs(0,0)")
+start, rebuild = surface.free_dofs("rc(0,0)", "rc(1,0)")
 ```
 
 `python examples/simple_examples/free_surface_dofs.py` fits the major radius
