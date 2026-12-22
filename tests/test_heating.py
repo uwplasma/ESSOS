@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from essos.background_species import BackgroundSpecies, coulomb_logarithm
-from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE as E, PROTON_MASS
+from essos.constants import ATOMIC_MASS_UNIT, ELECTRON_MASS, ELEMENTARY_CHARGE as E, PROTON_MASS
 from essos.dynamics import Particles, Tracing
 from essos.fields import TimeDependentField, Vmec
 from essos.heating import charge_exchange_cross_section, fast_ion_power, power_to_species
@@ -79,7 +79,7 @@ def test_slowing_down_closes_the_balance_and_splits_the_energy_as_stix():
 
 
 def test_charge_exchange_at_a_constant_rate_removes_the_exponential_share():
-    speed = lambda E_eV: jnp.sqrt(2 * E_eV * E / PROTON_MASS)
+    speed = lambda E_eV: jnp.sqrt(2 * E_eV * E / ATOMIC_MASS_UNIT)
     balance = fast_ion_power(_trace(2, 20e3, _plasma(density=1e8), 1e-3, 21, 1e-5), jnp.array([1e18, 3e18]),
                              neutral_density=lambda s: 1e16, cross_section=lambda e: 1e-13 / speed(e),
                              shine_through_W=5.0)
@@ -91,8 +91,28 @@ def test_charge_exchange_at_a_constant_rate_removes_the_exponential_share():
 
 
 def test_charge_exchange_cross_section_matches_the_tabulated_value():
-    # Freeman and Jones (1974): 6.6e-20 m^2 at 20 keV/amu.
-    np.testing.assert_allclose(charge_exchange_cross_section(20e3), 6.6e-20, rtol=0.02)
+    # Janev & Smith, IAEA vol. 4 (1993), p. 78, reaction 2.3.1. cm^2 to m^2.
+    energies = jnp.array([1., 2., 5., 10., 20., 50.]) * 1e3
+    table = np.array([1.71e-15, 1.44e-15, 1.10e-15, 7.75e-16, 4.45e-16, 9.93e-17])
+    np.testing.assert_allclose(jax.jit(charge_exchange_cross_section)(energies), table * 1e-4, rtol=1e-12)
+
+
+def test_charge_exchange_interpolation_and_limits():
+    sigma = charge_exchange_cross_section
+    midpoint = np.sqrt(1e4 * 2e4)
+    np.testing.assert_allclose(sigma(midpoint), np.sqrt(7.75e-20 * 4.45e-20), rtol=1e-12)
+    assert jax.grad(sigma)(midpoint) < 0
+    np.testing.assert_allclose(sigma(0.), 4.96e-19, rtol=1e-12)
+    assert 0 < sigma(2e7) < sigma(1e7)
+
+
+def test_default_charge_exchange_uses_energy_per_atomic_mass_unit():
+    # Nearly collisionless hydrogen. The 20 keV/amu table row fixes the attenuation.
+    energy = 2e4 * PROTON_MASS / ATOMIC_MASS_UNIT
+    trace = _trace(2, energy, _plasma(density=1e8), 1e-3, 21, 1e-5)
+    power = fast_ion_power(trace, jnp.ones(2), neutral_density=lambda s: 1e16)["power_W"]
+    depth = 1e16 * 4.45e-20 * np.sqrt(2 * 2e4 * E / ATOMIC_MASS_UNIT) * 1e-3
+    np.testing.assert_allclose(power["charge_exchange"], 2 * energy * E * -np.expm1(-depth), rtol=1e-6)
 
 
 def test_vmec_orbits_book_escape_and_profile():

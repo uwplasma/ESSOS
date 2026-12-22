@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 
 from essos.background_species import d_nu_par_ab, nu_par_ab, nu_s_ab
-from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS
+from essos.constants import ATOMIC_MASS_UNIT, ELEMENTARY_CHARGE
 from essos.electric_field import Electric_field_zero
 from essos.fields import TimeDependentField, Vmec
 
@@ -17,11 +17,21 @@ _MODELS = ("GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed", "Guiding
 
 
 def charge_exchange_cross_section(energy_eV_amu):
-    """H+ + H(1s) charge-exchange cross section [m^2] at a collision energy in eV/amu.
+    """H+ + H(1s) electron capture into all final states [m^2], at energy in eV/amu.
 
-    Fit of R. L. Freeman and E. M. Jones, Culham report CLM-R137 (1974)."""
-    E = jnp.asarray(energy_eV_amu)
-    return 0.6937e-18 * (1 - 0.155 * jnp.log10(E)) ** 2 / (1 + 0.1112e-14 * E**3.3)
+    Log-log interpolation of Janev and Smith (1993), IAEA Atomic and Plasma-Material
+    Interaction Data for Fusion 4, reaction 2.3.1, p. 78. Below 0.12 eV/amu use the
+    first value. Above 10 MeV/amu extend the last log-log slope. Neither extension
+    is covered by the table's accuracy estimates.
+    """
+    energy = jnp.asarray([0.12, 0.2, 0.5, 1., 2., 5., 10., 20., 50., 100., 200., 500.,
+                          1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7])
+    cm2 = jnp.asarray([4.96e-15, 4.70e-15, 4.33e-15, 4.10e-15, 3.83e-15, 3.46e-15,
+                       3.17e-15, 2.93e-15, 2.65e-15, 2.44e-15, 2.22e-15, 1.97e-15,
+                       1.71e-15, 1.44e-15, 1.10e-15, 7.75e-16, 4.45e-16, 9.93e-17,
+                       1.01e-17, 6.09e-19, 6.03e-21, 1.57e-22, 3.78e-24, 2.56e-26, 5.99e-28])
+    log_energy = jnp.log(jnp.maximum(jnp.asarray(energy_eV_amu), energy[0]))
+    return 1e-4 * jnp.exp(jnp.interp(log_energy, jnp.log(energy), jnp.log(cm2), right="extrapolate"))
 
 
 def power_to_species(mass, charge, speed, point, species):
@@ -40,7 +50,7 @@ def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section
 
     ``source_rates`` [ions/s] has one entry per orbit. ``neutral_density(s)`` [m^-3], a function of the first
     coordinate of the orbit, removes ions by charge exchange on cold hydrogen at ``cross_section`` [m^2] of the
-    energy per amu. The fast neutral leaves with the current energy of the ion; it is not followed or reionized.
+    energy in eV/amu. The default uses the Janev and Smith hydrogen table. The fast neutral leaves with the current energy of the ion; it is not followed or reionized.
     ``shine_through_W`` comes from the beam source and only enters the total.
 
     An ion is thermal at its first saved energy below ``thermal_factor`` times the hottest local ion temperature.
@@ -87,7 +97,7 @@ def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section
         v = jnp.sqrt(2 * E / m)
         T = jnp.where(ions, jax.vmap(species.get_temperature, (0, None))(species.species_indeces, x), 0.0).max()
         nu = 0.0 if neutral_density is None else (
-            neutral_density(x[0]) * cross_section(E / ELEMENTARY_CHARGE * PROTON_MASS / m) * v)
+            neutral_density(x[0]) * cross_section(E / ELEMENTARY_CHARGE * ATOMIC_MASS_UNIT / m) * v)
         return power_to_species(m, q, v, x, species), nu, E < thermal_factor * T * ELEMENTARY_CHARGE
 
     power, nu, cold = jax.lax.map(sample, (safe[..., :3].reshape(-1, 3), energy.reshape(-1)), batch_size=4096)
