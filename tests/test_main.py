@@ -675,7 +675,8 @@ def test_beam_losses_use_only_resolved_source_rates():
 
     rates = np.array([1., 3., 9.])
     stats = _beam_losses(rates, np.array([False, True, False]), np.array([False, False, True]))
-    assert stats == dict(launched_rate_s=13., unresolved_rate_s=9., weighted_loss_fraction=0.75)
+    assert stats == dict(launched_rate_s=13., edge_rate_s=0., unresolved_rate_s=9., weighted_loss_fraction=0.75)
+    assert _beam_losses(rates, np.zeros(3, bool), np.zeros(3, bool), 7.)["weighted_loss_fraction"] == 0.35
     assert _beam_losses(rates, np.zeros(3, bool), np.ones(3, bool))["weighted_loss_fraction"] is None
 
 
@@ -684,7 +685,7 @@ def test_bad_beam_inputs():
     x = np.ones((1, 3))
     for d, rate in ((x, [-1]), (x, [0]), (x, [np.nan]), (x*0, [1]), (x, [1, 2])):
         with pytest.raises(ValueError):
-            beam_births(None, x, d, rate)
+            beam_births(None, x, d, rate, 0.02)
 
 
 def test_beam_excludes_outside_but_refuses_bad_interior_points():
@@ -704,7 +705,7 @@ def test_beam_excludes_outside_but_refuses_bad_interior_points():
     for point, reason in (([2., 0., 1.], "nonfinite distance"), ([-1., 0., 0.], "no positive-rate"), ([0., 0., 0.], "no positive-rate"),
                           ([.2, 1., 1.], "cannot resolve"), ([.2, 0., 0.], "magnetic field")):
         with pytest.raises(ValueError, match=reason):
-            beam_births(Field(), [point], [[1., 0., 0.]], [1.])
+            beam_births(Field(), [point], [[1., 0., 0.]], [1.], 0.02)
 
 
 # Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is

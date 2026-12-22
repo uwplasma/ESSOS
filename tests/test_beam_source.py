@@ -2,7 +2,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from essos.constants import ELEMENTARY_CHARGE
+from essos.constants import ELEMENTARY_CHARGE, PROTON_MASS
+from essos.dynamics import gc_to_fullorbit
 from essos.neutral_beam import beam_births, neutral_beam_source
 
 
@@ -41,11 +42,49 @@ def test_weighted_slab_power_balance():
         rows[:, 6] * energy * ELEMENTARY_CHARGE,
         60 * np.exp(-np.array([0, 0.5])) * (-np.expm1(-0.5)) * 0.4,
     )
-    q, pitch, rates, indices = beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6])
+    q, pitch, rates, indices, edge = beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6], 0.02)
+    assert not edge.any()
     np.testing.assert_allclose(q[:, 0], [0.25, 0.75])
     np.testing.assert_allclose(pitch, 1)
     np.testing.assert_allclose(rates, rows[:, 6])
     np.testing.assert_array_equal(indices, [0, 1])
+
+
+class Box:
+    """Uniform oblique field in the unit cube, whose flux coordinates are the Cartesian ones."""
+    vector = jnp.array([0.3, 0.4, 1.2])
+    B = B_contravariant = lambda self, x: self.vector
+    boundary_distance = lambda self, x: jnp.minimum(x, 1 - x).min()
+    flux_coordinates = lambda self, x: (x, 0.0 * x[0])
+
+
+@pytest.mark.parametrize("charge", [ELEMENTARY_CHARGE, -2 * ELEMENTARY_CHARGE])
+def test_births_start_at_the_center_of_their_gyro_orbit(charge):
+    speed = np.sqrt(2 * 2e4 * ELEMENTARY_CHARGE / PROTON_MASS)
+    center, vpar = jnp.full((1, 3), 0.5), jnp.array([0.6 * speed])
+    for phase in (0.0, 1.0, 2.5, 4.0):
+        x, v = gc_to_fullorbit(Box(), center, vpar, speed, PROTON_MASS, charge, phase)
+        assert np.linalg.norm(x - center) == pytest.approx(0.8 * speed * PROTON_MASS / abs(charge) / 1.3)
+        q, pitch, *_ = beam_births(Box(), x, v, [1.0], PROTON_MASS * speed / charge)
+        np.testing.assert_allclose(q, center, rtol=1e-12)
+        np.testing.assert_allclose(pitch, 0.6, rtol=1e-12)
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_ions_with_their_center_outside_are_counted_at_the_edge(padded):
+    # v along y and B mostly along z move the center of a positive ion by 0.0145 m in +x.
+    x = [[0.99, 0.5, 0.5], [0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]
+    rates, across = [2.0, 3.0, 5.0], [[0.0, 1.0, 0.0]] * 3
+    q, _, rate, index, edge = beam_births(Box(), x, across, rates, 0.0204, padded=padded)
+    np.testing.assert_array_equal(edge, [2, 0, 0])
+    np.testing.assert_array_equal(rate[rate > 0], [3])
+    np.testing.assert_array_equal(np.asarray(index)[np.asarray(rate) > 0], [1])
+    np.testing.assert_allclose(q[rate > 0][0, 0], 0.5 + 0.0204 * 1.2 / 1.3**2)
+    assert beam_births(Box(), x, across, rates, -0.0204)[4].sum() == 0
+    with pytest.raises(ValueError, match="guiding center outside"):
+        beam_births(Box(), x[:1], across[:1], [1.0], 0.0204)
+    with pytest.raises(ValueError, match="no births to trace"):
+        beam_births(Box(), np.empty((0, 3)), np.empty((0, 3)), [], 0.0204)
 
 
 @pytest.mark.parametrize("ion, other, power", [(0, 0, 10), (0, 1e6, 10), (1, 0, 0)])
@@ -158,7 +197,7 @@ def test_crossing_next_to_cell_edge(offset):
     assert np.sum(path["plasma_length_m"]) == pytest.approx(2.0, abs=1e-12)
     assert budget["transmitted_W"] == pytest.approx(np.exp(-2), abs=1e-12)
     assert budget["transmitted_W"] + budget["ion_birth_W"] == pytest.approx(1)
-    assert len(beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6])[2]) == len(rows)
+    assert len(beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6], 0.02)[2]) == len(rows)
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -202,13 +241,16 @@ def test_beam_import_alone_enables_double_precision():
 def test_differentiable_beam_source_and_pitch():
     import jax
 
+    class Tall(Slab):  # the gyroradius moves the guiding centers along z
+        flux_coordinates = lambda self, xyz: (Slab.flux_coordinates(self, xyz)[0], 0.0)
+
     def outputs(x):
         # Oblique incidence moves both LCFS crossings as direction changes.
         rows, _, budget = neutral_beam_source(
             Slab(), [[0, -0.4, 0], [0, 2, 0]], [1., x[0], 0.], 4.3, 7,
             x[1], x[2], [0., 1.], [0.2, x[3]], [0.1, 0.2], [x[4], 1.], padded=True,
         )
-        q, pitch, rate, _ = beam_births(Slab(), rows[:, :3], rows[:, 3:6], rows[:, 6], padded=True)
+        q, pitch, rate, *_ = beam_births(Tall(), rows[:, :3], rows[:, 3:6], rows[:, 6], 0.02, padded=True)
         return jnp.array([budget["transmitted_W"], budget["other_removed_W"],
                           (q[:, 0] * pitch * rate).sum() * ELEMENTARY_CHARGE])
 

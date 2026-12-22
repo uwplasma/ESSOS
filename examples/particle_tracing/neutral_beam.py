@@ -26,5 +26,5 @@ path = Path(output.get("directory", ".")) / (output.get("prefix", case.stem) + "
 with np.load(path) as data:
     for i, row in enumerate(data["beam_index"]):
         s = data["trajectories"][i, :, 0]
-        status = "lost" if data["lost_times"][i] >= 0 else "confined to end"
+        status = "failed" if data["failed"][i] else "lost" if data["lost_times"][i] >= 0 else "confined to end"
         print(f"{row:9d} {data['pitch'][i]:8.4f} {s[0]:10.4f} {np.nanmax(abs(s - s[0])):25.4g}    {status}")

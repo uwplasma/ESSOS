@@ -13,8 +13,8 @@ jax.config.update("jax_enable_x64", True)
 _EDGE_TOL_M = 1e-10
 
 
-def beam_births(field, xyz_m, direction, rate_s, *, padded=False):
-    """Return flux points, pitch, source rates [ions/s] and original row indices for Tracing.
+def beam_births(field, xyz_m, direction, rate_s, rigidity_Tm, *, padded=False):
+    """Return guiding centers in flux coordinates, pitch, rates [ions/s], row indices and edge rates for Tracing.
 
     With padded=True, keep original indices and shape for JAX transforms.
     Excluded rows carry zero rate and a copy of a valid point and pitch.
@@ -24,9 +24,16 @@ def beam_births(field, xyz_m, direction, rate_s, *, padded=False):
     directions (both N by 3), and N nonnegative rates. Only direction is taken from
     a velocity vector. Trace different energies separately. Points on or outside
     the last closed surface are excluded without rescaling the remaining rates.
+
+    rigidity_Tm is m v / q with the sign of the charge, 0.0204 T m for a 20 keV proton. An ion born at x with
+    the velocity v of the neutral gyrates about X = x + m v x b / (q B), with B and the pitch taken at x.
+    A birth inside the last closed surface with X on or outside it cannot start a guiding-center orbit. Its rate
+    is in the last output, one entry per input row, to be counted as lost at birth.
     """
     xyz, d, rate = (jnp.asarray(x, dtype=float) for x in (xyz_m, direction, rate_s))
-    if xyz.ndim != 2 or not len(xyz) or xyz.shape[1] != 3 or d.shape != xyz.shape or rate.shape != (len(xyz),):
+    if xyz.shape == (0, 3):
+        raise ValueError("the beam makes no fast ions in the plasma, so there are no births to trace")
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or d.shape != xyz.shape or rate.shape != (len(xyz),):
         raise ValueError("expected xyz_m and direction of shape (N, 3) and rate_s of shape (N,)")
     valid = _check(jnp.isfinite(xyz).all() & jnp.isfinite(d).all() & (rate >= 0).all(),
                    "beam inputs must be finite with nonnegative rates")
@@ -47,11 +54,24 @@ def beam_births(field, xyz_m, direction, rate_s, *, padded=False):
     B = jax.lax.map(field.B, q, batch_size=32)
     strength = jnp.linalg.norm(B, axis=1)
     valid &= _check((jnp.isfinite(strength) & (strength > 0)).all(), "beam pitch needs a nonzero finite magnetic field")
-    pitch = jnp.sum((B / strength[:, None]) * (d[sample] / norm[sample, None]), axis=1)
-    rates = jnp.where(active[idx], rate[idx], 0.)
+    b, unit = B / strength[:, None], d[sample] / norm[sample, None]
+    center = xyz[sample] + jnp.cross(unit, b) * (rigidity_Tm / strength)[:, None]
+    distance = jax.lax.map(field.boundary_distance, center, batch_size=8)
+    valid &= _check(jnp.isfinite(distance).all(), "nonfinite distance from a guiding center to the plasma boundary")
+    kept = active[idx] & (distance > _EDGE_TOL_M)
+    valid &= _check(kept.any(), "every beam ion has its guiding center outside the plasma")
+    edge = jnp.zeros_like(rate).at[idx].set(jnp.where(active[idx] & ~kept, rate[idx], 0.))
+    slot = jnp.arange(len(idx)) if padded else np.flatnonzero(kept)
+    take = jnp.where(kept[slot], slot, jnp.argmax(kept))
+    q, residual = jax.lax.map(field.flux_coordinates, center[take], batch_size=8)
+    resolved = jnp.isfinite(q).all() & ((residual < 1e-6) & (q[:, 0] > 0) & (q[:, 0] < 1)).all()
+    valid &= _check(resolved, "cannot resolve a guiding center in flux coordinates away from the axis")
+    pitch = jnp.clip(jnp.sum(b * unit, axis=1)[take], -1, 1)
+    rates = jnp.where(kept[slot], rate[idx[slot]], 0.)
     if padded:
-        return tuple(jnp.where(valid, a, jnp.nan) for a in (q, jnp.clip(pitch, -1, 1), rates)) + (idx,)
-    return q, np.clip(np.asarray(pitch), -1, 1), np.asarray(rates), idx
+        q, pitch, rates, edge = (jnp.where(valid, a, jnp.nan) for a in (q, pitch, rates, edge))
+        return q, pitch, rates, idx, edge
+    return q, np.asarray(pitch), np.asarray(rates), idx[slot], np.asarray(edge)
 
 
 def _check(ok, message):
@@ -229,7 +249,7 @@ def neutral_beam_source(
 
     inside = span_length > 0
     flux, ok = jax.lax.map(sample, (samples.reshape(-1, 3), inside.ravel()))
-    valid &= _check(ok.all(), f"cannot resolve {jnp.sum(~ok)} interior ray span center(s) in flux coordinates")
+    valid &= _check(ok.all(), f"cannot resolve {jnp.sum(~ok)} interior ray span center(s) in flux coordinates away from the magnetic axis")
     flux = flux.reshape(span_length.shape)
     ion = jnp.where(inside, jnp.interp(flux, grid, ion), 0.0)
     other = jnp.where(inside, jnp.interp(flux, grid, other), 0.0)

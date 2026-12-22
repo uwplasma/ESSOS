@@ -671,11 +671,12 @@ def _births(vmec, s, n, rng):
     return theta.ravel()[cell] + jitter[0], phi.ravel()[cell] + jitter[1] + 2 * np.pi / vmec.nfp * rng.integers(0, vmec.nfp, n)
 
 
-def _beam_losses(rate, lost, failed):
-    """Normalize only over resolved births, keeping failures visible in the power balance."""
-    resolved = rate[~failed].sum()
-    return dict(launched_rate_s=float(rate.sum()), unresolved_rate_s=float(rate[failed].sum()),
-                weighted_loss_fraction=float(rate[lost].sum() / resolved) if resolved else None)
+def _beam_losses(rate, lost, failed, edge=0.0):
+    """Normalize only over resolved births, keeping failures visible in the power balance. ``edge`` is the rate of ions
+    whose guiding center is outside the plasma at birth: they count as launched and lost."""
+    resolved = rate[~failed].sum() + edge
+    return dict(launched_rate_s=float(rate.sum() + edge), edge_rate_s=float(edge), unresolved_rate_s=float(rate[failed].sum()),
+                weighted_loss_fraction=float((rate[lost].sum() + edge) / resolved) if resolved else None)
 
 
 def trace(o, species, vmec, coils, electric_field, out, field=None):
@@ -712,9 +713,11 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
         else:
             rows = np.asarray(o["beam"], dtype=float)
             xyz, direction, rates = rows[:, :3], rows[:, 3:6], rows[:, 6]
-        start, born_pitch, rate, index = beam_births(vmec, xyz, direction, rates)
+        mass, charge, energy = (o[key] * getattr(constants, PARTICLES[key][1]) for key in ("mass_amu", "charge_e", "energy_eV"))
+        start, born_pitch, rate, index, edge = beam_births(vmec, xyz, direction, rates, np.sqrt(2 * mass * energy) / charge)
         n = len(start)
-        print(f"Tracing {n} of {len(rates)} beam births, {rate.sum():.6g} ions/s.")
+        print(f"Tracing {n} of {len(rates)} beam births, {rate.sum():.6g} ions/s. Guiding center outside the plasma at "
+              f"birth: {np.count_nonzero(edge)}, {edge.sum():.6g} ions/s, counted as lost.")
     elif "positions" in o:
         start = np.asarray(o["positions"], dtype=float)
     elif o.get("birth") == "volume":
@@ -792,8 +795,10 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
         for key in _unused(o):
             summary["inputs"].pop(key, None)
         saved.update(beam_index=index, rate_s=rate)
-        summary.update(_beam_losses(rate, lost, failed), excluded_rate_s=float(np.delete(np.asarray(rates, float), index).sum()))
-        print(f"Beam losses: {rate[lost].sum():.6g} of {rate[~failed].sum():.6g} resolved ions/s.")
+        outside = edge == 0
+        outside[index] = False
+        summary.update(_beam_losses(rate, lost, failed, edge.sum()), excluded_rate_s=float(np.asarray(rates, float)[outside].sum()))
+        print(f"Beam losses: {rate[lost].sum() + edge.sum():.6g} of {rate[~failed].sum() + edge.sum():.6g} resolved ions/s.")
     if not lines:
         saved["pitch"] = np.asarray(pitch, dtype=float)
         # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
