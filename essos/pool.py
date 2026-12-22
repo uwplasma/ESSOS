@@ -153,7 +153,7 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
         ys, new["ns"] = save_steps_inside(ys, slots, new, ks, pid, active & (code == 0))
         done = active & (code > 0)
         row = jnp.concatenate([slots["t"][:, None], new["t"][:, None], code[:, None].astype(y0.dtype), slots["g"],
-                               slots["y"], new["y"], ks.reshape(S, -1)], 1)
+                               new["g"], slots["y"], new["y"], ks.reshape(S, -1)], 1)
         fin = fin.at[jnp.where(done, pid, N)].set(row, mode="drop")
         # A finished slot takes the next waiting orbit.
         take = nxt + jnp.cumsum(done) - 1
@@ -171,30 +171,31 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     slots = dict(jax.tree.map(lambda a: a[jnp.maximum(pid, 0)], start), pid=pid)
     ys = jnp.full((N, T, n), jnp.inf, y0.dtype)
     ys = ys.at[:, 0].set(jnp.where(jnp.any(start["g"] == 0, 1)[:, None], jnp.inf, y0))  # an orbit that begins stopped
-    fin = jnp.zeros((N, 3 + start["g"].shape[1] + 2 * n + 14 * n), y0.dtype)
+    fin = jnp.zeros((N, 3 + 2 * start["g"].shape[1] + 2 * n + 14 * n), y0.dtype)
     slots, _, ys, fin = lax.while_loop(lambda c: jnp.any(c[0]["pid"] >= 0), body,
                                        (slots, jnp.sum(pid >= 0, dtype=jnp.int32), ys, fin))
 
     # The last step of every orbit: where in it the orbit ended and its saves.
     K = start["g"].shape[1]
-    t0, t1, code, g0, y_0, y_1, ks = jnp.split(fin, np.cumsum([1, 1, 1, K, n, n]), axis=1)
+    t0, t1, code, g0, g1, y_0, y_1, ks = jnp.split(fin, np.cumsum([1, 1, 1, K, K, n, n]), axis=1)
     t0, t1, code, ks = t0[:, 0], t1[:, 0], code[:, 0], ks.reshape(N, 14, n)
     h = t1 - t0
     dense = lambda t: jax.vmap(_dense)(y_0, h, ks, (t - t0) / h)
 
-    def bisect(_, bracket):  # the first time in the step at which a criterion has changed sign
-        lo, hi = bracket
+    def bisect(_, bracket):  # the first time in the step at which a criterion has changed sign, and which ones have
+        lo, hi, hit = bracket
         mid = (lo + hi) / 2
-        crossed = jax.vmap(lambda t, y, g: jnp.any(values(t, y) * g <= 0))(t0 + mid * h, dense(t0 + mid * h), g0)
-        return jnp.where(crossed, lo, mid), jnp.where(crossed, mid, hi)
-    hi = lax.fori_loop(0, 40, bisect, (jnp.zeros(N), jnp.ones(N)))[1]
+        changed = jax.vmap(values)(t0 + mid * h, dense(t0 + mid * h)) * g0 <= 0
+        crossed = changed.any(1)
+        return jnp.where(crossed, lo, mid), jnp.where(crossed, mid, hi), jnp.where(crossed[:, None], changed, hit)
+    _, hi, hit = lax.fori_loop(0, 40, bisect, (jnp.zeros(N), jnp.ones(N), g0 * g1 <= 0))
     accepted_end = (code == 1) | (code == 4)
     te = jnp.where(code == 2, t0 + hi * h, jnp.where(accepted_end, t1, t0))
     ye = jnp.where(accepted_end[:, None], y_1, jnp.where((code == 2)[:, None], dense(te), y_0))
     saved = jax.vmap(lambda t, y, h, ks: jax.vmap(lambda tn: _dense(y, h, ks, (tn - t) / h))(times))(t0, y_0, h, ks)
     ys = jnp.where(((times > t0[:, None]) & (times <= te[:, None]))[..., None], saved, ys)
-    hit = (jax.vmap(values)(te, ye) * g0 <= 0) & (code == 2)[:, None]
-    return ys, te, ye, hit, code >= 3
+    # Not evaluated again at the end: a criterion there is zero to rounding, which can leave it on its old side.
+    return ys, te, ye, hit & (code == 2)[:, None], code >= 3
 
 
 def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax,
