@@ -52,7 +52,7 @@ def test_on_axis_gyration_follows_the_circular_coil_field():
     times = np.linspace(0, 0.5 * 2 * np.pi / abs(omega), 5)
     y0 = jnp.array([[0.0, z0, 0.0, speed, 0.0, 0.0]])
     energy = 0.5 * MASS * speed**2
-    ys, t_end, y_end, hit, failed = coil_kernel.trace(_circle(), MASS, CHARGE, energy, "lorentz", y0, times, 1e-9,
+    ys, t_end, y_end, hit, failed, nonfinite = coil_kernel.trace(_circle(), MASS, CHARGE, energy, "lorentz", y0, times, 1e-9,
                                                       1e-11, 1e-11, 100_000)
     assert not failed.any() and t_end[0] == pytest.approx(times[-1])
     np.testing.assert_allclose(np.asarray(ys[0, 1:, 3]), speed * np.cos(omega * times[1:]), atol=1e-6 * speed)
@@ -89,7 +89,7 @@ def test_a_crossing_is_found_in_time_and_a_confined_orbit_has_none():
     energy = 0.5 * MASS * speed**2
     times = np.linspace(0, 1e-5, 6)
     level = lambda y: coil_kernel._select_one(y, 1, 0).reshape(()) - zc
-    ys, t_end, y_end, hit, failed = coil_kernel.trace(_circle(), MASS, CHARGE, energy, "lorentz", y0, times, 1e-7,
+    ys, t_end, y_end, hit, failed, nonfinite = coil_kernel.trace(_circle(), MASS, CHARGE, energy, "lorentz", y0, times, 1e-7,
                                                       1e-11, 1e-11, 100_000, event=level)
     assert hit.tolist() == [True, False] and not failed.any()
     assert float(t_end[0]) == pytest.approx((zc - z0) / speed, rel=1e-9)
@@ -107,17 +107,21 @@ def test_a_non_finite_state_or_level_fails_and_is_not_lost():
     times = np.linspace(0, 1e-6, 4)
     energy = 0.5 * MASS * 1e10
     level = lambda y: jnp.where(coil_kernel._select_one(y, 0, 0).reshape(()) > 0.45, jnp.nan, 1.0)
-    ys, t_end, y_end, hit, failed = coil_kernel.trace(field, MASS, CHARGE, energy, "lorentz", y0, times, 1e-8, 1e-10,
+    ys, t_end, y_end, hit, failed, nonfinite = coil_kernel.trace(field, MASS, CHARGE, energy, "lorentz", y0, times, 1e-8, 1e-10,
                                                       1e-10, 10_000, event=level)
     assert failed.tolist() == [True, True, False] and not hit.any()
-    assert float(t_end[0]) == 0.0 and not np.isfinite(np.asarray(y_end[0])).all()
+    assert float(t_end[0]) == 0.0 and nonfinite.tolist() == [True, True, False]
+    np.testing.assert_array_equal(y_end[:2], y0[:2])
+    budget = coil_kernel.trace(field, MASS, CHARGE, energy, "lorentz", y0, times, 1e-8, 1e-10, 1e-10, 1)
+    assert budget[4].tolist() == [True, True, True] and budget[5].tolist() == [True, False, False]
 
     # The slot pool, on the same orbits: a NaN field or criterion rejects every step, and the orbit is failed.
     from essos.dynamics import Lorentz
     rhs = lambda t, y: Lorentz(t, y, (field, SimpleParticle(MASS, CHARGE, energy, np.sqrt(2 * energy / MASS))))
     values = lambda t, y: jnp.where(y[0] > 0.45, jnp.nan, 1.0)[None]
-    _, _, _, pool_hit, pool_failed = pool.trace(rhs, y0, jnp.asarray(times), 1e-8, 1e-10, 1e-10, values, tmax=times[-1])
+    _, _, _, pool_hit, pool_failed, pool_nonfinite = pool.trace(rhs, y0, jnp.asarray(times), 1e-8, 1e-10, 1e-10, values, tmax=times[-1])
     assert pool_failed.tolist() == failed.tolist() and not pool_hit.any()
+    assert pool_nonfinite.tolist() == nonfinite.tolist()
 
 
 class SimpleParticle:

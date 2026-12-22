@@ -223,7 +223,7 @@ def _coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
                 factor = jnp.where(valid, jnp.clip(.9 * jnp.maximum(error, 1e-16) ** (-1 / 8), .2, 5.), .2)
                 proposed = h * jnp.where(accept, factor, jnp.minimum(factor, .9))
                 stuck = (end_t <= t) | (~accept & ((h <= 0) | (t + proposed <= t)))
-                new_status = jnp.where(stuck, jnp.where(valid, 3, 4), 0).astype(jnp.int32)
+                new_status = jnp.where(stuck | (~valid & (trials + 1 >= max_steps)), jnp.where(valid, 3, 4), 0).astype(jnp.int32)
 
                 def bisect(root_carry):
                     lo, hi, i, valid_root = root_carry
@@ -272,10 +272,10 @@ def _coil_solver(field, mass, charge, energy, times, dt0, rtol, atol, max_steps,
 
 
 def trace(field, mass, charge, energy, model, y0, times, dt0, rtol, atol, max_steps, event=None):
-    """Saves, event hits, end times, end states and failures of every row of ``y0``, as ``essos.pool.trace`` gives them.
+    """Saves, end times, end states, event hits, failures and non-finite failures of every row of ``y0``, as ``essos.pool.trace`` gives them.
 
-    A failed orbit (step budget spent, a step that cannot advance, or a non-finite state or level) has hit False and a
-    non-finite end state when its last trial was non-finite.
+    A failed orbit (step budget spent, a step that cannot advance, or a non-finite state or level) has hit False and
+    ends at its last accepted state; the last output marks those whose last trial was non-finite.
     """
     solve = batch_solver(field, mass, charge, energy, model, times, dt0, rtol, atol, max_steps, event)
     return solve(y0)
@@ -290,8 +290,7 @@ def batch_solver(field, mass, charge, energy, model, times, dt0, rtol, atol, max
     def batch(y0):
         n = y0.shape[1]
         ys, t, y, status = solve(jnp.pad(y0, ((0, 0), (0, size - n))))
-        y = jnp.where((status == 4)[:, None], jnp.nan, y)[:, :n]
-        return ys[..., :n], t, y, status == 1, (status >= FAILED)
+        return ys[..., :n], t, y[:, :n], status == 1, status >= FAILED, status == 4
 
     return batch
 

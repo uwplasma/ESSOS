@@ -1427,7 +1427,7 @@ class Tracing():
     or more than 256 saves, on one CUDA device where Pallas lowers the kernel. Its step control bounds the position error in
     metres and the velocity error relative to the speed by ``rtol + atol``. When the kernel cannot be used, one line says
     why and the pool traces. A non-finite state, a non-finite event function or an exhausted step budget is ``failed``
-    on both paths, never lost; ``nonfinite`` marks the failed orbits whose end state is not finite.
+    on both paths, never lost; ``nonfinite`` marks the failed orbits whose last step was not finite.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
@@ -1634,13 +1634,13 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *nonfinite = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
         self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
-        self.nonfinite = self.failed & ~jnp.isfinite(end_state).all(-1)
+        self.nonfinite = nonfinite[0] if nonfinite else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1944,8 +1944,8 @@ class Tracing():
             self.timestep, self.rtol, self.atol, self.max_steps)
 
         def solve(y0, keys):
-            ys, t_end, y_end, hit, failed = batch(y0)
-            return ys, hit, t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+            ys, t_end, y_end, hit, failed, nonfinite = batch(y0)
+            return ys, hit, t_end, y_end, failed, nonfinite
         return solve
 
     def _pool_solve(self, y0, mesh, build, arrays, serial=False):
@@ -1963,20 +1963,21 @@ class Tracing():
         def values(t, y, arrays):
             tracing = build(arrays)
             return _margin(tracing.condition, t, y, tracing.args)[None]
-        ys, t_end, y_end, hit, failed = pool.trace(
+        ys, t_end, y_end, hit, failed, nonfinite = pool.trace(
             rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,),
             serial=serial)
-        return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+        bad = ~jnp.isfinite(y_end).all(-1)
+        return ys, hit[:, 0], t_end, y_end, failed | bad, nonfinite | bad
 
     def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
         start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
         chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
-        ys, t_end, end, hit, failed = pool.trace(
+        ys, t_end, end, hit, failed, nonfinite = pool.trace(
             rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
             self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
-        nonfinite = ~jnp.isfinite(end).all(-1) & ~start
+        nonfinite = (nonfinite | ~jnp.isfinite(end).all(-1)) & ~start
         failed = (failed & ~start) | nonfinite
         crossed = (hit[:, 0] & ~failed) | start
         t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)

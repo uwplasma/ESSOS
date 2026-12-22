@@ -26,7 +26,7 @@ def trace(rhs, y0, values=lambda t, y: jnp.ones(1)):
 def test_gyration_in_a_uniform_field_is_the_closed_form():
     omega = 3.0
     y0 = jnp.array([[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.5, 2.0]])
-    ys, t_end, _, hit, failed = trace(lambda t, y: jnp.array([y[2], y[3], omega * y[3], -omega * y[2]]), y0)
+    ys, t_end, _, hit, failed, _ = trace(lambda t, y: jnp.array([y[2], y[3], omega * y[3], -omega * y[2]]), y0)
     c, s = jnp.cos(omega * TIMES), jnp.sin(omega * TIMES)
     for row, (vx, vy) in zip(ys, y0[:, 2:]):
         exact = jnp.stack([(vx * s + vy * (1 - c)) / omega, (vy * s - vx * (1 - c)) / omega,
@@ -40,12 +40,12 @@ def test_a_blow_up_fails_alone_and_a_crossing_is_found_in_time():
     # with c = 1 for the blow-up. Orbits end at y = 1/2: t = ln 2 and ln 4.
     y0 = jnp.array([[1.0, 0.0], [1.0, 1.0], [2.0, 0.0]])
     rhs = lambda t, y: jnp.array([y[1] * y[0] ** 2 - (1 - y[1]) * y[0], 0.0])
-    ys, t_end, _, hit, failed = trace(rhs, y0, lambda t, y: y[:1] - 0.5)
+    ys, t_end, _, hit, failed, _ = trace(rhs, y0, lambda t, y: y[:1] - 0.5)
     assert failed.tolist() == [False, True, False] and hit[:, 0].tolist() == [True, False, True]
     np.testing.assert_allclose(np.asarray(t_end)[[0, 2]], np.log([2.0, 4.0]), rtol=1e-7)
     assert abs(t_end[1] - 1.0) < 1e-6
     assert np.isinf(ys[0, -1]).all() and ys[0, 1, 0] == pytest.approx(np.exp(-0.5), rel=1e-8)  # saves stop at the end
-    ys, t_end, y_end, _, failed = trace(rhs, y0[:1])
+    ys, t_end, y_end, _, failed, _ = trace(rhs, y0[:1])
     assert t_end[0] == 2.0 and y_end[0, 0] == pytest.approx(np.exp(-2.0), rel=1e-8)
 
 
@@ -353,7 +353,7 @@ def test_a_crossing_is_hit_when_its_end_rounds_to_the_old_side(monkeypatch, seri
     def criteria(t, y):
         first = values(t, y)[0]
         return jnp.array([first, 1e-12 * (first + 1e-7), 1e-20])
-    _, te, ye, hit, failed = pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, criteria, tmax=2.0, serial=serial)
+    _, te, ye, hit, failed, _ = pool.trace(rhs, y0, TIMES, 1e-3, 1e-10, 1e-10, criteria, tmax=2.0, serial=serial)
     assert (jax.vmap(values)(te, ye) > 0).all()  # every end is on the old side
     assert hit.tolist() == [[True, False, False]] * 3 and not failed.any()
 
@@ -429,9 +429,9 @@ def test_vmec_pool_separates_nonfinite_from_exhausted_and_lost(monkeypatch):
     from types import SimpleNamespace
 
     def trace(rhs, chart, times, *args, **kwargs):
-        # Nonfinite endpoint, finite budget failure, and an outside launch.
-        end = chart.at[0].set(jnp.nan).at[2].set(jnp.nan)
-        return chart[:, None], jnp.ones(3), end, jnp.zeros((3, 1), bool), jnp.ones(3, bool)
+        # Nonfinite last step, finite budget failure, and an outside launch.
+        return (chart[:, None], jnp.ones(3), chart.at[2].set(jnp.nan), jnp.zeros((3, 1), bool), jnp.ones(3, bool),
+                jnp.array([True, False, True]))
 
     monkeypatch.setattr(pool, "trace", trace)
     obj = SimpleNamespace(field=SimpleNamespace(to_xyz=lambda x: x), exterior_field=None,
@@ -449,8 +449,30 @@ def test_nonfinite_launch_level_fails_only_its_own_orbit():
     def level(t, y):
         return jnp.where((t == 0) & (y < 0), jnp.nan, 1.)
 
-    _, times, states, hit, failed = trace(lambda t, y: jnp.zeros_like(y),
+    _, times, states, hit, failed, nonfinite = trace(lambda t, y: jnp.zeros_like(y),
                                           [[-1.], [1.]], level)
     assert failed.tolist() == [True, False] and not hit.any()
     np.testing.assert_array_equal(times, [0., 2.])
-    assert jnp.isnan(states[0]).all() and states[1, 0] == 1.
+    assert nonfinite.tolist() == [True, False] and states[:, 0].tolist() == [-1., 1.]
+
+
+def test_an_orbit_that_left_the_boundary_before_a_nonfinite_step_is_lost():
+    """x = 0.1 + t leaves x < 0.22 at t = 0.12, after the only save, and meets a NaN field at x = 0.3."""
+    class Boundary:
+        def evaluate_xyz(self, x):
+            return 0.22 - x[0]
+
+    class Field:
+        def B_contravariant(self, x):
+            return jnp.array([jnp.where(x[0] > 0.3, jnp.nan, 1.0), 0.0, 0.0])
+
+        def to_xyz(self, x):
+            return x
+
+    trace = Tracing(field=Field(), model="FieldLineAdaptative", initial_conditions=jnp.array([[0.1, 0.0, 0.0]]),
+                    maxtime=1.0, times_to_trace=2, progress=False)
+    assert trace._trace_backend(False)[0] == "slot pool"
+    assert trace.failed.all() and trace.nonfinite.all()
+    _, lost, times = trace.loss_fraction(Boundary())
+    assert lost == 1
+    np.testing.assert_allclose(times, 0.12, rtol=1e-7)

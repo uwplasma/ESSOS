@@ -199,18 +199,18 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     ys = jnp.where(((times > t0[:, None]) & (times <= te[:, None]))[..., None], saved, ys)
     failed = code >= 3
     # The criteria are not evaluated again at the end: one there is zero to rounding, which can leave it on its old side.
-    # An orbit whose last trial was non-finite (state, error or criterion) ends in a non-finite state.
-    return ys, te, jnp.where((failed & bad)[:, None], jnp.nan, ye), hit & (code == 2)[:, None], failed
+    return ys, te, ye, hit & (code == 2)[:, None], failed, failed & bad
 
 
 def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax,
           args=(), serial=False):
-    """Trajectories at ``times``, end times and states, criterion hits and failures of every row of ``y0``.
+    """Trajectories at ``times``, end times and states, criterion hits, failures and non-finite failures of every row of ``y0``.
 
     ``rhs(t, y, *args)`` is the vector field of one orbit, ``values(t, y, *args)`` the real criteria whose sign change ends
     an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``tmax``, at the first
     time a criterion changes sign (``hit``), or when its step can no longer advance time or it takes ``max_steps``
-    trials (``failed``). Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
+    trials (``failed``). A failed orbit ends at its last accepted state; the last output marks those whose last trial had
+    a non-finite state, error or criterion. Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
     orbits dealt round-robin so that all get the same mix; ``args`` reach every device whole. ``serial`` steps the
     orbits of a pool one at a time instead of in vmapped blocks: on CPU devices it is faster, and results differ only by
     the rounding of the vector lanes.
@@ -224,6 +224,6 @@ def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=Non
     deal = np.arange(-(-N // mesh.size) * mesh.size).reshape(-1, mesh.size).T.reshape(-1)  # device d: d, d + size, ...
     spec = P(mesh.axis_names[0])
     # times and args are arguments: inside shard_map a gather from a closed-over array fails on its outer mesh
-    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P(), P()), out_specs=(spec,) * 5, check_vma=False)(
+    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P(), P()), out_specs=(spec,) * 6, check_vma=False)(
         y0[np.minimum(deal, N - 1)], times, args)
     return jax.tree.map(lambda a: a[np.argsort(deal)[:N]], out)
