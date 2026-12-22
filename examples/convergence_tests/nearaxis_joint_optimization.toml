@@ -1,0 +1,10 @@
+nfp = 3
+order = 5
+ncoils = 3
+length_limit = 4.0
+curvature_limit = 6.0
+max_calls = 1000
+tolerance = 1e-8
+rc = [1.0, 0.045]
+zs = [0.0, -0.045]
+etabar = -0.9

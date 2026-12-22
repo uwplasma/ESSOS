@@ -1,12 +1,17 @@
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from essos._winding_surface import dipole_induction_matrix
+from essos.dipoles import dipole_sites, optimize_dipoles, toroidal_field
+from essos.surfaces import SurfaceRZFourier
 from essos.coils import Coils, Curves
 from essos.constants import mu_0
 from essos.dynamics import Tracing
-from essos.fields import BiotSavart, CombinedField, PointDipoleField
+from essos.fields import BiotSavart, CombinedField, PointDipoleField, Vmec
 
 
 def test_point_dipole_on_axis_and_in_current_free_space():
@@ -17,6 +22,9 @@ def test_point_dipole_on_axis_and_in_current_free_space():
     np.testing.assert_allclose(field.evaluate(axis), jnp.broadcast_to(expected, axis.shape), rtol=1e-12)
 
     point = jnp.array([0.3, -0.2, 0.4])
+    normal = jnp.array([[0.6, 0.0, 0.8]])
+    response = dipole_induction_matrix(jnp.zeros((1, 3)), point[None], jnp.array([[0., 0., 1.]]), normal)
+    np.testing.assert_allclose(response[0, 0] * moment, field.B(point) @ normal[0], rtol=1e-12)
     jacobian = field.dB_by_dX(point)
     atol = 1e-12 * jnp.max(jnp.abs(jacobian))
     np.testing.assert_allclose(jnp.trace(jacobian), 0, atol=atol)
@@ -101,3 +109,67 @@ def test_point_dipole_chunks_match_one_sum_in_value_and_reverse_mode_and_bound_m
     with pytest.raises(ValueError, match="chunk_size"):
         PointDipoleField([[0, 0, 0]], [[0, 0, 1]], chunk_size=0)
     np.testing.assert_array_equal(PointDipoleField(jnp.zeros((0, 3)), jnp.zeros((0, 3))).B(points[0]), jnp.zeros(3))
+
+
+def test_toroidal_background_is_b0_r0_over_r():
+    field = toroidal_field(5.0, 8.0)
+    np.testing.assert_allclose(field.B(jnp.array([0.0, 10.0, 1.0])), [-4.0, 0.0, 0.0], rtol=1e-12)
+
+
+def test_dipoles_lower_the_normal_field_within_their_bound():
+    """256 dipoles one minor radius outside a QA boundary in a toroidal field: the area-weighted rms B.n on the 512
+    fitted points falls at least 2-fold (measured 1.58 to 0.69 T, 2.3-fold), and no moment exceeds its bound."""
+    wout = Path(__file__).resolve().parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    vmec = Vmec(str(wout)).scaled_to_aries_cs()
+    target = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=16, nphi=32, close=False)
+    winding = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=8, nphi=32, close=False)
+    positions, directions = dipole_sites(winding, float(vmec.Aminor_p))
+    background = toroidal_field(float(vmec.volavgB), float(vmec.r_axis))
+    field, amplitudes, metrics = optimize_dipoles(target, background, positions, directions, 3e7, 200)
+    assert metrics["after"]["rms_Bn_T"] < metrics["before"]["rms_Bn_T"] / 2
+    assert np.abs(amplitudes).max() <= 3e7 * (1 + 1e-12) and metrics["dipoles"] == 256
+    np.testing.assert_allclose(np.linalg.norm(np.asarray(field.moments), axis=1), np.abs(amplitudes), rtol=1e-12)
+
+
+def test_dipoles_reject_nonfinite_optimizer_output(monkeypatch):
+    from scipy.optimize import OptimizeResult
+
+    wout = Path(__file__).resolve().parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    target = SurfaceRZFourier.from_vmec(Vmec(str(wout)), s=1, ntheta=4, nphi=8, close=False)
+    positions, directions = dipole_sites(target, 0.1)
+    for value, moment in [(np.inf, 0.0), (0.0, np.nan)]:
+        result = OptimizeResult(fun=value, x=np.full(len(positions), moment))
+        monkeypatch.setattr("scipy.optimize.minimize", lambda *args, result=result, **kwargs: result)
+        with pytest.raises(ValueError, match="non-finite objective or moment"):
+            optimize_dipoles(target, toroidal_field(1.0, 1.0), positions, directions, 1e4)
+
+
+def test_dipole_fit_scales_with_field_and_reports_physical_objectives():
+    wout = Path(__file__).resolve().parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+    target = SurfaceRZFourier.from_vmec(Vmec(str(wout)), s=1, ntheta=4, nphi=8, close=False)
+    positions, directions = dipole_sites(target, 0.1)
+
+    def fit(scale):
+        history = []
+        _, amplitudes, metrics = optimize_dipoles(
+            target, toroidal_field(scale, 1.0), positions, directions, scale * 1e4,
+            max_iterations=5, progress=lambda i, value: history.append(value))
+        assert history and history[-1] < metrics["objective_initial_T2_m2"]
+        expected = 0.5 * float(target.area) * metrics["after"]["rms_Bn_T"]**2
+        np.testing.assert_allclose([metrics["objective_final_T2_m2"], history[-1]], expected, rtol=1e-9, atol=0)
+        return amplitudes / scale
+
+    np.testing.assert_allclose(fit(1e-6), fit(1.), rtol=1e-7, atol=1e-7)
+
+
+def test_dipole_fit_accepts_exactly_tangent_background(monkeypatch):
+    from types import SimpleNamespace
+
+    target = SimpleNamespace(gamma=jnp.array([[[1., 0., 0.]]]), unitnormal=jnp.array([[[1., 0., 0.]]]),
+                             area_element=jnp.ones((1, 1)), area=1.)
+    monkeypatch.setattr("essos.dipoles.B_on_surface", lambda surface, field: jnp.array([[[0., 1., 0.]]]))
+    positions, directions = dipole_sites(target, 0.1)
+    _, amplitudes, metrics = optimize_dipoles(target, toroidal_field(1., 1.), positions, directions, 1.)
+    assert metrics["iterations"] == 0 and metrics["converged"]
+    assert metrics["objective_initial_T2_m2"] == metrics["objective_final_T2_m2"] == 0
+    np.testing.assert_array_equal(amplitudes, [0.])

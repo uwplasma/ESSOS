@@ -1,4 +1,5 @@
 import os
+import sys
 import jax
 jax.config.update("jax_enable_x64", True)
 from essos.coils import Curves
@@ -927,6 +928,11 @@ class Vmec():
 class NearAxisField(MagneticField):
     """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
 
+    For a pyqsc_jax.near_axis.near_axis instance, use the first-order
+    magnitude at the helical angle and express both tensors in ordinary
+    Boozer coordinates. Other providers, including subclasses, must supply
+    ordinary Boozer components, magnitude and Jacobian themselves.
+
     Construct a new field for each equilibrium. Spatial derivatives use JAX.
     """
     coordinates = "near-axis"
@@ -934,10 +940,36 @@ class NearAxisField(MagneticField):
     def __init__(self, qsc):
         self.qsc = qsc
         self.nfp = qsc.nfp
-        self.B_covariant = qsc.B_covariant
-        self.B_contravariant = qsc.B_contravariant
-        self.AbsB = qsc.AbsB
-        self.sqrtg = qsc.jacobian
+        # A pyQSC instance already has its defining module loaded. Avoid
+        # importing an optional dependency for unrelated providers.
+        module = sys.modules.get("pyqsc_jax.near_axis")
+        if type(qsc) is not getattr(module, "near_axis", None):
+            self.B_covariant = qsc.B_covariant
+            self.B_contravariant = qsc.B_contravariant
+            self.AbsB = qsc.AbsB
+            self.sqrtg = qsc.jacobian
+
+    def AbsB(self, points):
+        # The first-order magnitude uses the helical angle. Keep the
+        # components in ordinary Boozer coordinates, as in to_xyz.
+        r, theta, varphi = points
+        q = self.qsc
+        return q.B0 * (1 + r * q.etabar * jnp.cos(theta - (q.iota - q.iotaN) * varphi))
+
+    def B_covariant(self, points):
+        """Tangential first-order model retaining I = I2 r² and constant G."""
+        return jnp.array([0., self.qsc.I2 * points[0]**2, self.qsc.G0])
+
+    def _flux_factor(self, points):
+        q = self.qsc
+        return (q.G0 + q.iota * q.I2 * points[0]**2) / self.AbsB(points)**2
+
+    def B_contravariant(self, points):
+        return jnp.array([0., self.qsc.iota, 1.]) / self._flux_factor(points)
+
+    def sqrtg(self, points):
+        q = self.qsc
+        return q.spsi * points[0] * q.B0 * self._flux_factor(points)
 
     def to_xyz(self, points):
         r, theta, varphi = points
@@ -1353,6 +1385,175 @@ tree_util.register_pytree_node(CombinedField,
                                CombinedField._tree_unflatten)
 
 
+_POINCARE_S, _POINCARE_W = np.polynomial.legendre.leggauss(16)
+_POINCARE_S, _POINCARE_W = 0.5 * (_POINCARE_S + 1), 0.5 * _POINCARE_W
+
+
+def _has_vector_potential(field):
+    if isinstance(field, TimeDependentField):
+        return field.gauge is not None or all(_has_vector_potential(f) for f in field.fields)
+    return hasattr(field, "A")
+
+
+def _vector_potential(field, points):
+    """The field's vector potential, or the Poincare gauge int_0^1 s B(s x) ds x x of a Cartesian field
+    (16-point Gauss-Legendre), whose curl is B where B is divergence free along the segment from the origin."""
+    if _has_vector_potential(field):
+        return field.A(points)
+    return sum(w * s * jnp.cross(field.B(s * points), points) for s, w in zip(_POINCARE_S, _POINCARE_W))
+
+
+class TimeDependentField(MagneticField):
+    """Time-modulated linear combination ``B(x, t) = sum_k w_k(t) B_k(x)`` of magnetic fields.
+
+    ``waveforms`` may be a single callable returning a ``(len(fields),)`` weight vector or one scalar
+    callable per field, taking ``(t)`` or ``(t, params)`` when ``params`` is provided. Faraday's law is on by
+    default: tracing adds ``E_inductive(x, t) = -sum_k dw_k/dt A_k(x)``, with ``A_k`` the field's own vector
+    potential (:meth:`BiotSavart.A`, from the source currents, which fixes the induced field). A field without
+    ``A`` needs ``gauge="poincare"``, the gauge ``A_k(x) = int_0^1 s B_k(s x) ds x x`` about the origin: B and its
+    curl are right, but the induced field then depends on where the origin is (by an electrostatic gradient;
+    for a current loop 0.5 m off the origin it differs from the loop's own by 227%), so it is right only when the
+    field is symmetric about the origin, as a uniform field. ``inductive=False`` drops the induced field, which
+    is then inconsistent with ``dB/dt``.
+    """
+
+    def __init__(self, fields, waveforms, params=None, *, inductive=True, gauge=None):
+        fields = tuple(fields) if isinstance(fields, (list, tuple)) else (fields,)
+        if len(fields) < 1:
+            raise ValueError("TimeDependentField needs at least one field")
+        for field in fields:
+            if not hasattr(field, "B_contravariant"):
+                raise TypeError(f"TimeDependentField needs magnetic fields with B_covariant and B_contravariant "
+                                f"(MagneticField subclasses or Vmec), got {type(field).__name__}")
+        if len({_coordinates(field) for field in fields}) > 1:
+            raise ValueError("TimeDependentField needs fields in the same coordinates")
+        if not callable(waveforms):
+            waveforms = tuple(waveforms)
+            if len(waveforms) != len(fields):
+                raise ValueError(f"waveforms length {len(waveforms)} must match fields length {len(fields)}")
+        self.fields = fields
+        self.waveforms = waveforms
+        self.params = params
+        self.inductive = bool(inductive)
+        self.coordinates = _coordinates(fields[0])
+        self.gauge = gauge
+        if gauge not in (None, "poincare") or (gauge is not None and self.coordinates != "cartesian"):
+            raise ValueError("gauge must be None or 'poincare' (Cartesian fields only)")
+        if self.inductive and self.coordinates != "cartesian":
+            raise ValueError("Faraday's law needs a vector potential, which fields in VMEC coordinates do not "
+                             "provide: pass inductive=False")
+        if self.inductive and gauge is None and not all(_has_vector_potential(f) for f in fields):
+            raise ValueError("Faraday's law needs a vector potential: pass fields with A (BiotSavart), "
+                             "gauge='poincare' for a field symmetric about the origin, or inductive=False")
+
+    def _eval_waveform(self, fn, t):
+        t_val = jnp.asarray(t, dtype=float)
+        return fn(t_val) if self.params is None else fn(t_val, self.params)
+
+    def weights(self, t=0.0):
+        if callable(self.waveforms):
+            return jnp.reshape(jnp.asarray(self._eval_waveform(self.waveforms, t), dtype=float), (len(self.fields),))
+        return jnp.stack([jnp.squeeze(jnp.asarray(self._eval_waveform(w, t), dtype=float)) for w in self.waveforms])
+
+    def dweights_dt(self, t=0.0):
+        return jacfwd(self.weights)(jnp.asarray(t, dtype=float))
+
+    @jit
+    def B(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def B_covariant(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B_covariant(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def B_contravariant(self, points, t=0.0):
+        ws = self.weights(t)
+        return sum(ws[k] * f.B_contravariant(points) for k, f in enumerate(self.fields))
+
+    @jit
+    def AbsB(self, points, t=0.0):
+        return jnp.sqrt(jnp.dot(self.B_covariant(points, t), self.B_contravariant(points, t)))
+
+    @jit
+    def A(self, points, t=0.0):
+        if self.coordinates != "cartesian" or (self.gauge is None and not all(_has_vector_potential(f) for f in self.fields)):
+            raise ValueError("Vector potential needs fields with A (BiotSavart) or gauge='poincare' (Cartesian fields only)")
+        ws = self.weights(t)
+        return sum(ws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
+
+    @jit
+    def E_inductive(self, points, t=0.0):
+        if not self.inductive:
+            return jnp.zeros(3, dtype=jnp.asarray(points, dtype=float).dtype)
+        dws = self.dweights_dt(t)
+        return -sum(dws[k] * _vector_potential(f, points) for k, f in enumerate(self.fields))
+
+    @jit
+    def dAbsB_by_dX(self, points, t=0.0):
+        return grad(lambda x: self.AbsB(x, t))(points)
+
+    @jit
+    def grad_B_covariant(self, points, t=0.0):
+        return jacfwd(lambda x: self.B_covariant(x, t))(points)
+
+    @jit
+    def curl_B(self, points, t=0.0):
+        g = self.grad_B_covariant(points, t)
+        return jnp.array([g[2, 1] - g[1, 2], g[0, 2] - g[2, 0], g[1, 0] - g[0, 1]]) / self.sqrtg(points)
+
+    @jit
+    def curl_b(self, points, t=0.0):
+        b_abs = self.AbsB(points, t)
+        return self.curl_B(points, t) / b_abs + jnp.cross(
+            self.B_covariant(points, t), self.dAbsB_by_dX(points, t)
+        ) / (b_abs**2 * self.sqrtg(points))
+
+    @jit
+    def kappa(self, points, t=0.0):
+        return -jnp.cross(self.B_contravariant(points, t), self.curl_b(points, t)) * self.sqrtg(points) / self.AbsB(points, t)
+
+    @jit
+    def gc_quantities(self, points, t=0.0):
+        if self.coordinates == "cartesian":
+            jacobian, value = jacfwd(lambda x: (self.B(x, t),) * 2, has_aux=True)(jnp.asarray(points))
+            return _gc_from_jacobian(value, jacobian)
+        return (
+            self.B_covariant(points, t),
+            self.B_contravariant(points, t),
+            self.AbsB(points, t),
+            self.dAbsB_by_dX(points, t),
+            self.curl_b(points, t),
+            self.kappa(points, t),
+            self.sqrtg(points),
+        )
+
+    @jit
+    def sqrtg(self, points):
+        return self.fields[0].sqrtg(points)
+
+    @jit
+    def to_xyz(self, points):
+        return self.fields[0].to_xyz(points)
+
+    def _tree_flatten(self):
+        return (self.fields, self.params), (self.waveforms, self.inductive, self.coordinates, self.gauge)
+
+    @classmethod
+    def _tree_unflatten(cls, aux_data, children):
+        obj = object.__new__(cls)
+        obj.fields, obj.params = children
+        obj.waveforms, obj.inductive, obj.coordinates, obj.gauge = aux_data
+        return obj
+
+
+tree_util.register_pytree_node(TimeDependentField,
+                               TimeDependentField._tree_flatten,
+                               TimeDependentField._tree_unflatten)
+
+
 def _bspline_prefilter(n, periodic):
     """Matrix mapping n node values to cubic B-spline coefficients (periodic, or not-a-knot with 2 ghosts)."""
     if periodic:
@@ -1420,7 +1621,7 @@ class InterpolatedField(MagneticField):
     free-boundary equilibrium, which differs inside the plasma) cannot be
     splined across the jump. Pass ``exclude=surface`` (anything with ``gamma``,
     e.g. the LCFS): nodes inside it are not evaluated, are filled with the
-    nearest outside value, and every cell whose spline support lies within
+    nearest outside value in periodic grid indices, and every cell with a corner within
     ``guard`` cells of the excluded region is not read from the table: B and its
     Jacobian there come from the source itself (exact, at the cost of a direct
     evaluation, so the shell between the surface and a wall is always right).
@@ -1436,6 +1637,11 @@ class InterpolatedField(MagneticField):
             field = ExternalField(field)  # a batched source, e.g. a VMEX VmecExtender or MgridField
         dims = (nphi, nz, nr) if table is None else table.shape[:3]
         inside = None if exclude is None else _inside(exclude, nfp, dims[0], np.linspace(*Z, dims[1]), np.linspace(*R, dims[2]))
+        if inside is not None:
+            if guard < 0:
+                raise ValueError("guard must be nonnegative")
+            if inside.all():
+                raise ValueError("No exterior grid nodes remain after exclusion")
         if table is None:
             symmetric_grid = nphi % 2 == 0 and np.isclose(self.zmin, -self.zmax)
             if stellsym and not symmetric_grid:
@@ -1463,8 +1669,17 @@ class InterpolatedField(MagneticField):
         self.stellsym = bool(stellsym)  # whether only half a period was evaluated
         self.valid = jnp.ones((dims[0], dims[1] - 1, dims[2] - 1))  # float: a pytree leaf grad can pass through
         if exclude is not None:
-            table = jnp.where(~inside[..., None], table, table[tuple(ndimage.distance_transform_edt(inside, return_distances=False, return_indices=True))])
-            bad = ndimage.binary_dilation(inside, np.ones((3, 3, 3)), iterations=guard)
+            # The nearest exterior point can lie across the toroidal seam.
+            n = dims[0]
+            tiled = np.tile(inside, (3, 1, 1))
+            nearest = ndimage.distance_transform_edt(tiled, return_distances=False, return_indices=True)[:, n:2*n]
+            nearest[0] %= n
+            table = jnp.where(~inside[..., None], table, table[tuple(nearest)])
+            bad = inside
+            if guard:
+                padded = np.pad(inside, ((guard, guard), (0, 0), (0, 0)), mode="wrap")
+                bad = ndimage.binary_dilation(padded, np.ones((3, 3, 3)), iterations=guard)[guard:-guard]
+            bad = bad | np.roll(bad, -1, axis=0)
             self.valid = 1. - jnp.asarray(bad[:, :-1, :-1] | bad[:, 1:, :-1] | bad[:, :-1, 1:] | bad[:, 1:, 1:])
         self.field = field if exclude is not None and field is not None else None  # direct evaluation inside the guard band
         self.table = jnp.asarray(table)  # (nphi, nz, nr, 3) node values of (B_R, B_phi, B_Z), mgrid layout
