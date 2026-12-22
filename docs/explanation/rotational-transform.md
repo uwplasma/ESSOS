@@ -100,10 +100,11 @@ not converge there; next to a low-order rational surface it converges slowly.
 `return_error=True` also traces every line for $2N$ periods in the same scan and
 returns $\lvert\iota_N - \iota_{2N}\rvert$, with $\iota_N$ the returned value, unchanged.
 On the QA coils at `steps=64` it is $2\times10^{-5}$ at 64 periods and $6\times10^{-9}$
-at 512 periods on a surface 2 cm from the axis. On lines in the chaotic edge at
-64 periods it ranges from $10^{-5}$ to $3\times10^{-2}$ and varies from line to line
-and with the JAX version. With more periods it levels off on these coils,
-between about $10^{-9}$ and $10^{-6}$ on the surfaces tried.
+at 512 periods on a surface 2 cm from the axis. On 33 lines in the
+chaotic edge, 0.36 to 0.40 m from the axis, it ranges from $3\times10^{-6}$ to $0.3$ at
+64 periods, with a median of $6\times10^{-4}$. Moving the start of a chaotic line by
+$10^{-14}$ m can change it by orders of magnitude. With more
+periods it levels off on these coils, between about $10^{-9}$ and $10^{-6}$ on the surfaces tried.
 A small error does not prove that a line lies on a flux surface, because the
 average also converges inside an island chain: on lines inside the 1/3 island
 chain of the QA coils it is $5\times10^{-5}$ to $2\times10^{-4}$ at 64 periods.
