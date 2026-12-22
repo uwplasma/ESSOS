@@ -5,6 +5,8 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.optimize import minimize
+import datetime
 
 # ESSOS imports
 from essos.coils import Coils, CreateEquallySpacedCurves
@@ -16,11 +18,7 @@ from essos.objective_functions import ( loss_BdotN_mean_squared, loss_coil_curva
                                         loss_quasi_symmetry, loss_quasi_symmetry_two_term, loss_iota_approx,
                                         quasi_symmetry_residual_on_surface )
 from essos.vmex_tools import (vmex_run, vmex_diagnostics, surface_to_vmex_input)
-from essos.plot import vmex_plot
-
-from scipy.optimize import minimize
-
-import datetime
+from essos.plot import (vmex_plot, plot_coils_and_surfaces)
 
 # ====================================================================================
 # ====================================================================================
@@ -142,6 +140,12 @@ COIL_SEGMENTS = 32 if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(64, 8 * COIL
 
 CURVATURE_SEGMENTS = max(128, 16 * COIL_ORDER)  # Independent curvature quadrature.
 
+# Retain the original section-area target when increasing boundary resolution.
+surface_reference = SurfaceRZFourier.from_input_file(vmec_input, ntheta=ntheta, nphi=nphi,
+                                                    close=False, range_torus='half period')
+CROSS_SECTIONAL_AREA_TARGET = float(jnp.mean(surface_reference.area_section_by_phi()))
+
+
 # ------------------------------------------------------------------------------------
 # Define the initial surface, coils, and their corresponding field.
 # ------------------------------------------------------------------------------------
@@ -183,15 +187,9 @@ if init_coils.nfp != NFP:
 field_init = BiotSavart(init_coils)
 
 
-# Retain the original section-area target when increasing boundary resolution.
-surface_reference = SurfaceRZFourier.from_input_file(vmec_input, ntheta=ntheta, nphi=nphi,
-                                                    close=False, range_torus='half period')
-CROSS_SECTIONAL_AREA_TARGET = float(jnp.mean(surface_reference.area_section_by_phi()))
-
-
 # ====================================================================================
 # ====================================================================================
-""" Defining custom losses """
+""" DEFINING CUSTOM LOSSES """
 # ====================================================================================
 # ====================================================================================
 
@@ -207,7 +205,7 @@ L_iota_approx = custom_loss( loss_iota_approx, "field", "surface", iota_target=I
 
 # ====================================================================================
 # ====================================================================================
-""" Defining total loss + setting dependencies """
+""" DEFINING TOTAL LOSS + SETTING DEPENDENCIES """
 # ====================================================================================
 # ====================================================================================
 
@@ -221,12 +219,10 @@ L_total = (CONSTRAINT_WEIGHT * L_normal_field
 # The dependencies of the total loss are set to the field and surface. Both will be modified during the optimization.
 L_total.dependencies = { "field": field_init, "surface": surface_init }
 
-
 # We assign different scaling factors to the field and surface dofs to balance their characteristic step sizes.
 NN_field_dofs = L_total.dependencies["field"].dofs.size
 NN_surface_dofs = L_total.dependencies["surface"].dofs.size
 print(f"Surface dofs: {NN_surface_dofs}")
-
 
 x_scale_optimization = jnp.concatenate([
     SCALE_FIELD   * jnp.ones(NN_field_dofs),
@@ -235,7 +231,7 @@ x_scale_optimization = jnp.concatenate([
 
 # ====================================================================================
 # ====================================================================================
-""" Optimizing the total loss """
+""" OPTIMIZING THE TOTAL LOSS """
 # ====================================================================================
 # ====================================================================================
 
@@ -279,7 +275,7 @@ t_end = time()
 
 # ====================================================================================
 # ====================================================================================
-""" Extracting the different fields from the results array res """
+""" EXTRACTING THE DIFFERENT FIELDS FROM THE RESULTS ARRAY RES """
 # ====================================================================================
 # ====================================================================================
 # The optimized field and surface are extracted from the results of the optimization.
@@ -294,7 +290,7 @@ opt_coils = field_opt.coils
 
 # ====================================================================================
 # ====================================================================================
-""" Printing results """
+""" PRINTING RESULTS """
 # ====================================================================================
 # ====================================================================================
 
@@ -469,27 +465,16 @@ if not LOAD_RESULT:
 # ====================================================================================
 # ====================================================================================
 
+# Full-torus copies of the surfaces for the plot and the VTK export; the originals keep their half-period grid.
+surface_init_full, surface_opt_full = copy(surface_init), copy(surface_opt)
+for surface_full in (surface_init_full, surface_opt_full):
+    surface_full.range_torus = "full torus"
+    surface_full.reset_cache()
+
 essos_plots_filepath = os.path.join(output_filepath, "ESSOS_plots")
 os.makedirs(essos_plots_filepath, exist_ok=True)
-
-surface_plots = [copy(surface_init), copy(surface_opt)]
-for surface_plot in surface_plots:
-    surface_plot.range_torus = "full torus"
-    surface_plot.reset_cache()
-
-fig = plt.figure(figsize=(8, 4))
-
-ax1 = fig.add_subplot(121, projection='3d')
-init_coils.plot(ax=ax1, show=False)
-surface_plots[0].plot(ax=ax1, show=False)
-
-ax2 = fig.add_subplot(122, projection='3d')
-opt_coils.plot(ax=ax2, show=False)
-surface_plots[1].plot(ax=ax2, show=False)
-
-plt.tight_layout()
-plt.savefig(os.path.join(essos_plots_filepath, "coils_surface_init_opt.png"), dpi=200)
-plt.show()
+plot_coils_and_surfaces([init_coils, opt_coils], [surface_init_full, surface_opt_full], titles=["Initial", "Optimized"],
+                        filename=os.path.join(essos_plots_filepath, "coils_surface_init_opt.png"))
 
 
 """ Exporting results """
@@ -503,8 +488,8 @@ if EXPORT:
         opt_coils.to_json(os.path.join(output_filepath, "opt_coils_coils_surface.json"))
 
     """ Save results in vtk format to analyze in Paraview """
-    surface_plots[0].to_vtk(os.path.join(output_filepath, "init_surface_coils_surface"), field=field_init)
-    surface_plots[1].to_vtk(os.path.join(output_filepath, "opt_surface_coils_surface"), field=field_opt)
+    surface_init_full.to_vtk(os.path.join(output_filepath, "init_surface_coils_surface"), field=field_init)
+    surface_opt_full.to_vtk(os.path.join(output_filepath, "opt_surface_coils_surface"), field=field_opt)
     init_coils.to_vtk(os.path.join(output_filepath, "init_coils_coils_surface"))
     opt_coils.to_vtk(os.path.join(output_filepath, "opt_coils_coils_surface"))
 

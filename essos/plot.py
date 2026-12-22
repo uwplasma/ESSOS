@@ -225,3 +225,32 @@ def vmex_plot(wout_file, boozmn_file=None, output_dir=None):
     if boozmn_file is not None:
         figures += list(vj.plot_boozmn(boozmn_file, output_dir).values())
     return figures
+
+def plot_coils_and_surfaces(coils, surfaces, titles=None, filename=None, show=True):
+    """3D plot of coil sets with their plasma boundaries, one panel per (coils, surface) pair.
+
+    Each surface is drawn over its own grid (e.g. half period or full torus).
+
+    Args:
+        coils: list of Coils, one per panel.
+        surfaces: list of surfaces, one per panel.
+        titles: optional list of panel titles.
+        filename: if given, the figure is saved there.
+        show: if True, the figure is shown.
+
+    Returns:
+        the matplotlib figure.
+    """
+    fig = plt.figure(figsize=(4 * len(coils), 4))
+    for index, (coils_i, surface_i) in enumerate(zip(coils, surfaces)):
+        ax = fig.add_subplot(1, len(coils), index + 1, projection="3d")
+        coils_i.plot(ax=ax, show=False)
+        surface_i.plot(ax=ax, show=False)
+        if titles is not None:
+            ax.set_title(titles[index])
+    plt.tight_layout()
+    if filename is not None:
+        plt.savefig(filename, dpi=200)
+    if show:
+        plt.show()
+    return fig
