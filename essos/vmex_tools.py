@@ -102,3 +102,55 @@ def vmex_diagnostics(wout_file, boozmn_file=None, *, helicity=(1, 0), surfaces=(
             for s, value in zip(diagnostics["s"], diagnostics["symmetry_breaking"]):
                 print(f"    s = {s:.2f}: {100 * value:.2f} %")
     return diagnostics
+
+def surface_to_vmex_input(surface, name, output_dir, *, field=None, mpol=None, ntor=None, verbose=True):
+    """Write VMEC input files of a boundary: always fixed boundary, and free boundary when coils are given.
+
+    Args:
+        surface: SurfaceRZFourier with the plasma boundary.
+        name: run name; the files are ``input.<name>_fixb`` and ``input.<name>_freeb``.
+        output_dir: folder for the files; created if it does not exist.
+        field: coil field (e.g. BiotSavart). If given, PHIEDGE is set to the coils' toroidal flux
+            through the boundary, and the free-boundary input is also written.
+        mpol, ntor: VMEX resolution (VMEC convention: MPOL is a count). Default: to_vmec's.
+        verbose: if True, print the files written and the flux.
+
+    Returns:
+        dict with ``fixb`` and ``freeb`` (paths; ``freeb`` is None without a field),
+        ``phiedge`` and ``flux_spread`` (None without a field).
+    """
+    import f90nml
+    import jax.numpy as jnp
+    from essos.surfaces import SurfaceRZFourier, toroidal_flux
+
+    os.makedirs(output_dir, exist_ok=True)
+    fixb_file = os.path.join(output_dir, f"input.{name}_fixb")
+    surface.to_vmec(fixb_file, mpol=mpol, ntor=ntor)
+    inputs = {"fixb": fixb_file, "freeb": None, "phiedge": None, "flux_spread": None}
+
+    if field is not None:
+        # Toroidal flux of the coil field through 64 cross sections of the exact boundary VMEX reads.
+        # The section orientation fixes the sign; the spread between sections reflects the B.n error.
+        boundary = SurfaceRZFourier.from_input_file(fixb_file, ntheta=128, nphi=64, close=False, range_torus="full torus")
+        signed_area = jnp.sum(jnp.linalg.norm(boundary.gamma[..., :2], axis=-1) * boundary.gammadash_theta[..., 2], axis=1)
+        if bool(jnp.any(signed_area == 0)):
+            raise ValueError("VMEX requires valid boundary cross sections (nonzero area)")
+        fluxes = jnp.array([-jnp.sign(signed_area[k]) * toroidal_flux(boundary, field, k) for k in range(boundary.nphi)])
+        phiedge = float(jnp.mean(fluxes))
+        if not np.isfinite(phiedge) or phiedge == 0:
+            raise ValueError("VMEX requires a finite, nonzero toroidal flux")
+        flux_spread = float(jnp.ptp(fluxes) / abs(phiedge))
+
+        # PHIEDGE into the fixed-boundary input; a free-boundary copy that takes the field from the coils.
+        f90nml.patch(fixb_file, {"indata": {"phiedge": phiedge}}, fixb_file + ".tmp")
+        os.replace(fixb_file + ".tmp", fixb_file)
+        freeb_file = os.path.join(output_dir, f"input.{name}_freeb")
+        f90nml.patch(fixb_file, {"indata": {"lfreeb": True, "mgrid_file": "DIRECT_COILS"}}, freeb_file)
+        inputs.update(freeb=freeb_file, phiedge=phiedge, flux_spread=flux_spread)
+
+    if verbose:
+        print(f"\nVMEX input, fixed boundary: {os.path.basename(fixb_file)}")
+        if field is not None:
+            print(f"VMEX input, free boundary (coils): {os.path.basename(inputs['freeb'])}")
+            print(f"  PHIEDGE (coil toroidal flux): {inputs['phiedge']:.6e} Wb, relative spread: {inputs['flux_spread']:.2e}")
+    return inputs

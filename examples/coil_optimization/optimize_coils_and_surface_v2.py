@@ -9,14 +9,13 @@ import numpy as np
 # ESSOS imports
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
-from essos.surfaces import ( SurfaceRZFourier, BdotN_over_B,
-                             iota_approx_on_surface, toroidal_flux )
+from essos.surfaces import ( SurfaceRZFourier, BdotN_over_B, iota_approx_on_surface )
 from essos.losses import custom_loss
 from essos.objective_functions import ( loss_BdotN_mean_squared, loss_coil_curvature_from_field,
                                         loss_coil_length_max, loss_cross_sectional_area_mean,
                                         loss_quasi_symmetry, loss_quasi_symmetry_two_term, loss_iota_approx,
                                         quasi_symmetry_residual_on_surface )
-from essos.vmex_tools import (vmex_run, vmex_diagnostics)
+from essos.vmex_tools import (vmex_run, vmex_diagnostics, surface_to_vmex_input)
 from essos.plot import vmex_plot
 
 from scipy.optimize import minimize
@@ -151,7 +150,7 @@ if LOAD_RESULT:
     surface_file = os.path.join(load_result_filepath, "input.initial_surface")
     print(f"\nLOADED RESULT: coils and surface from '{os.path.basename(load_result_filepath)}'\n")
 elif RESTART_FROM:
-    surface_file = os.path.join(restart_filepath, "input.coils_surface")
+    surface_file = os.path.join(restart_filepath, "input.coils_surface_fixb")
     print(f"\nRESTART: initial coils and surface from '{os.path.basename(restart_filepath)}', "
           f"surface resolution raised to mpol = {SURFACE_MPOL}, ntor = {SURFACE_NTOR}\n")
 else: # NEW RUN
@@ -509,33 +508,13 @@ if EXPORT:
     init_coils.to_vtk(os.path.join(output_filepath, "init_coils_coils_surface"))
     opt_coils.to_vtk(os.path.join(output_filepath, "opt_coils_coils_surface"))
 
-    """ Save the optimized boundary as a VMEC input file for VMEX """
-    # to_vmec writes NCURR = 1 (zero toroidal current, so VMEX computes iota) and the solver controls.
-    # PHIEDGE is then matched below to the toroidal flux of the optimized coil field.
-    vmec_input_file = os.path.join(output_filepath, "input.coils_surface")
-    surface_opt.to_vmec(vmec_input_file, mpol=VMEC_MPOL, ntor=VMEC_NTOR)
-    flux_surface = SurfaceRZFourier.from_input_file(vmec_input_file, ntheta=128, nphi=64,
-                                                   close=False, range_torus="full torus")
-    signed_area = jnp.sum(jnp.linalg.norm(flux_surface.gamma[..., :2], axis=-1)
-                          * flux_surface.gammadash_theta[..., 2], axis=1)
-    fluxes = jnp.array([-jnp.sign(signed_area[k]) * toroidal_flux(flux_surface, field_opt, k)
-                       for k in range(flux_surface.nphi)])
-    phiedge = float(jnp.mean(fluxes))
-    if not np.isfinite(phiedge) or phiedge == 0 or bool(jnp.any(signed_area == 0)):
-        raise ValueError("VMEX requires finite nonzero toroidal flux and valid boundary sections")
-    print("Toroidal flux (Wb), relative spread:", phiedge, float(jnp.ptp(fluxes) / abs(phiedge)))
-    # Patch only the physical flux, preserving boundary array indices and formatting.
-    import f90nml
-    f90nml.patch(vmec_input_file, {"indata": {"phiedge": phiedge}}, vmec_input_file + ".tmp")
-    os.replace(vmec_input_file + ".tmp", vmec_input_file)
-    # Free boundary: vmex input.coils_surface_free --coils opt_coils_coils_surface.json
-    f90nml.patch(vmec_input_file, {"indata": {"lfreeb": True, "mgrid_file": "DIRECT_COILS"}},
-                 os.path.join(output_filepath, "input.coils_surface_free"))
+    """ Save the optimized boundary as VMEC input files (fixed and free boundary) for VMEX """
+    vmex_inputs = surface_to_vmex_input(surface_opt, "coils_surface", output_filepath, field=field_opt, mpol=VMEC_MPOL, ntor=VMEC_NTOR)
 
     """ Fixed-boundary VMEX equilibrium of the optimized surface """
     if RUN_VMEX:
         vmex_output_filepath = os.path.join(output_filepath, "vmex_output")
-        vmex_results = vmex_run(vmec_input_file, vmex_output_filepath)
+        vmex_results = vmex_run(vmex_inputs["fixb"], vmex_output_filepath)
         wout_file, boozmn_file = vmex_results["wout"], vmex_results["boozmn"]
         vmex_plot(wout_file, boozmn_file, vmex_output_filepath)
         vmex_diagnostics(wout_file, boozmn_file, helicity=(1, 0))
