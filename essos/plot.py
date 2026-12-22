@@ -1,5 +1,9 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import os
+from essos.vmex_tools import _import_vmex
+
+
 
 def fix_matplotlib_3d(ax):
     """Give a 3D matplotlib axes equal scale on x, y and z.
@@ -197,3 +201,27 @@ def plot_coil_currents_3d(coils, ax, n_arrows=1, length=None, color="blue", labe
               length=length, normalize=True, color=color,
               arrow_length_ratio=0.3, linewidth=2, label=label)
     return ax
+
+def vmex_plot(wout_file, boozmn_file=None, output_dir=None):
+    """Make and save VMEX's diagnostic figures of an equilibrium and its Boozer spectrum.
+
+    Args:
+        wout_file: path to a ``wout_<name>.nc`` file.
+        boozmn_file: path to its ``boozmn_<name>.nc`` file. If None, the Boozer figures are skipped.
+        output_dir: folder for the figures; created if it does not exist.
+            Default: the folder of the wout file.
+
+    Returns:
+        list with the paths of the saved figures.
+    """
+    vj = _import_vmex()
+    if output_dir is None:
+        output_dir = os.path.dirname(os.path.abspath(wout_file))
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Summary, flux surfaces, |B|, stability and 3D boundary from the wout file.
+    figures = list(vj.plot_wout(wout_file, output_dir).values())
+    # |B| in Boozer coordinates, Boozer mode profiles and spectrum from the boozmn file.
+    if boozmn_file is not None:
+        figures += list(vj.plot_boozmn(boozmn_file, output_dir).values())
+    return figures

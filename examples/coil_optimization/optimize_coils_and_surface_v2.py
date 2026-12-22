@@ -4,8 +4,6 @@ from time import time
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-
-import netCDF4
 import numpy as np
 
 # ESSOS imports
@@ -18,6 +16,8 @@ from essos.objective_functions import ( loss_BdotN_mean_squared, loss_coil_curva
                                         loss_coil_length_max, loss_cross_sectional_area_mean,
                                         loss_quasi_symmetry, loss_quasi_symmetry_two_term, loss_iota_approx,
                                         quasi_symmetry_residual_on_surface )
+from essos.vmex_tools import (vmex_run, vmex_diagnostics)
+from essos.plot import vmex_plot
 
 from scipy.optimize import minimize
 
@@ -29,110 +29,160 @@ import datetime
 # ====================================================================================
 # ====================================================================================
 
-# Exporting results and the folder name
-EXPORT = True
+# ====================================================================================
+# OUTPUT PATH: where to save the results of the optimization
+# ====================================================================================
+EXPORT = True # False -> skip coils/surface/VMEC exports AND the VMEX run (res_x.npy, record and plots are always saved)
 output_filepath = os.path.join(os.path.dirname(__file__), "output_coils_surface_opt/mode1")
-os.makedirs(output_filepath, exist_ok=True) # Make the path
 
-# True -> run a fixed-boundary VMEX equilibrium on the exported surface
-RUN_VMEX = True
+# ====================================================================================
+# WHERE TO START FROM: new run, restart from previous run, or load a saved result
+# ====================================================================================
 
-# True -> skip optimization, load saved dofs from output_filepath
-LOAD_RESULT = False
+# ------------------------------------------------------------------------------------
+# A) NEW RUN: start from the initial torus (vmec_input) and equally spaced coils.
+# Path to the VMEC input file (wout or in) that defines the initial toroidal surface.
+input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
+vmec_input = os.path.join(input_filepath, 'input.toroidal_surface_02')
+# vmec_input = os.path.join(input_filepath, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc')
 
-# CONTINUATION -----------------------------------------------------------------------
-# False -> start from the initial torus (vmec_input) and equally spaced coils.
-# True -> start from an already optimized surface and coils, at a higher surface resolution (select the folder).
+# ------------------------------------------------------------------------------------
+# B) RESTART FROM: start from an already optimized surface and coils (select the folder),
+#    at the surface resolution set in SURFACE PARAMETERS.
 RESTART_FROM = False
 restart_filepath = os.path.join(os.path.dirname(__file__), "output_coils_surface_opt/test_QA_iota0p4_it00")
+
+# ------------------------------------------------------------------------------------
+# C) LOAD RESULT: skip optimization and load a saved result (select the folder).
+# True -> skip optimization, load saved dofs from load_result_filepath
+LOAD_RESULT = False
+load_result_filepath = os.path.join(os.path.dirname(__file__), "output_coils_surface_opt/mode1")
+
+# ====================================================================================
+# SURFACE PARAMETERS: maximum boundary m and |n|, number of poloidal and toroidal angles
+# ====================================================================================
+
+# Boundary resolution: the surface read from the input file is truncated or padded with zeros to these modes.
 SURFACE_MPOL = 1; SURFACE_NTOR = 1   # maximum boundary m and |n|
-VMEC_MPOL = SURFACE_MPOL + 2; VMEC_NTOR = SURFACE_NTOR + 2
-# Start mode 1 cold, then restart modes 2 through 7 from each preceding mode folder.
-# Set RESTART_FROM, restart_filepath, output_filepath, and boundary modes each run.
-# Both QS objectives reached FTOL=1e-3 at every stage with the settings below.
-# Two-term QA uses QS_WEIGHT=2e5. Keep separate output folders for each objective.
-# FTOL measures relative objective change, not QS error or gradient convergence.
-# Check final QA/iota with denser ESSOS quadrature and refined VMEX equilibria.
+
+# ROTATIONAL TRANSFORM FIT PARAMETERS: maximum m and |n| of the straight-field-line angle lambda
+# used to fit iota (also used by the optional two-term QS objective).
 IOTA_MODES = 6 if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(8, max(SURFACE_MPOL, SURFACE_NTOR) + 5)
-# Iota-fit cutoffs, also used by the optional two-term QS objective.
 
-# PATH TO THE VMEC INPUT FILE (wout file) FOR THE SURFACE ----------------------------
-input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
-# vmec_input = os.path.join(input_filepath, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc')
-vmec_input = os.path.join(input_filepath, 'input.toroidal_surface_02')
+# ====================================================================================
+# COILS PARAMETERS: number of coils, Fourier order, and other coil-related parameters
+# ====================================================================================
 
-# SURFACE PARAMETERS -----------------------------------------------------------------
-ntheta = 24 if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(32, 4 * IOTA_MODES)
-nphi = ntheta + 1
-
-# COILS PARAMETERS -------------------------------------------------------------------
-# The coils are initialized as equally spaced curves around a torus.
-N_COILS = 4; FOURIER_ORDER = 2 * max(SURFACE_MPOL, SURFACE_NTOR) + 2
-LARGE_R = 10; SMALL_R = 5.6; NFP = 2;
-N_SEGMENTS = 32 if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(64, 8 * FOURIER_ORDER)
+# NEW RUN only: equally spaced circular coils around the torus (on a restart or load, the coils come from the .json).
+N_COILS = 4; # unique coils; total = N_COILS * 2 * NFP with stellarator symmetry
 STELLSYM = True
-COIL_CURRENT = 1.  # Amperes (optimization does not depend on current magnitude)
+LARGE_R = 10; SMALL_R = 5.6; # major and minor radius of the initial coil circles
+COIL_CURRENT = 1. # Amperes; all objectives are scale-free, so the value does not matter
 
-#  CONTROL PARAMETERS FOR THE OPTIMIZATION -------------------------------------------
+# ====================================================================================
+# CONTROL PARAMETERS: weights, targets, and scaling factors for the optimization
+# ====================================================================================
 # There are two different controls (A and B):
 
 # A) Losses weights and targets  → control what results the optimizer considers important
-
-# Six physical objectives: normal field, QS, iota, section area, length, curvature.
-CONSTRAINT_WEIGHT = 3e6  # Common weight for B.n/B, target iota, and section area.
-QS_WEIGHT = 2.2493766610787115e4  # Calibrated against the two-term cold gradient.
-LENGTH_WEIGHT = 30.; LENGTH_TARGET = 50.
-CURVATURE_WEIGHT = 1500.; CURVATURE_TARGET = 2.
-CURVATURE_SEGMENTS = max(128, 16 * FOURIER_ORDER)  # Independent curvature quadrature.
+# Common weight for B.n/B, target iota, and section area.
+CONSTRAINT_WEIGHT = 3e6  
 IOTA_APPROX_TARGET = 0.41
+
+# Coil weights and target values
+COIL_LENGTH_WEIGHT = 30.; COIL_LENGTH_MAX = 50.
+COIL_CURVATURE_WEIGHT = 1500.; COIL_CURVATURE_MAX = 2.
+
+# QS weight: depends on which QS objective is active in "Defining custom losses".
+#   - three-term (loss_quasi_symmetry, current default): QS_WEIGHT = 2.2493766610787115e4
+#   - two-term (loss_quasi_symmetry_two_term):            QS_WEIGHT = 2e5
+QS_WEIGHT = 2.2493766610787115e4
 
 # B) x_scale  → controls how easily variables move
 SCALE_FIELD = 2.18
 SCALE_SURFACE = 1.
 
+# ====================================================================================
+# OTHER INPUT PARAMETERS FOR THE OPTIMIZATION
+# ====================================================================================
+
 # Numerical method parameters --------------------------------------------------------
 MAXITER = 1000
 FTOL = 1e-3
 
+#True -> run a fixed-boundary VMEX equilibrium on the exported surface
+RUN_VMEX = True
+# VMEX resolution of the whole equilibrium. VMEC convention: MPOL is a COUNT (m = 0..MPOL-1), NTOR is the maximum |n|
+VMEC_MPOL = SURFACE_MPOL + 2; VMEC_NTOR = SURFACE_NTOR + 2
 
 # ====================================================================================
 # ====================================================================================
-""" Initializing coils, field and surface """
+""" INITIALIZING """
 # ====================================================================================
 # ====================================================================================
+
+# Creating the output folder if it does not exist yet.
+os.makedirs(output_filepath, exist_ok=True) # Make the path
+
+# Only one starting point can be selected.
+if RESTART_FROM and LOAD_RESULT:
+    raise ValueError("Choose only one start: RESTART_FROM or LOAD_RESULT")
+
+# ------------------------------------------------------------------------------------
+# Parameters for the optimization: number of poloidal and toroidal angles, coil Fourier order, and number of segments.
+# ------------------------------------------------------------------------------------
+
+# DISCRETIZATION PARAMETERS: number of poloidal and toroidal angles on half a field period.
+# ntheta >= 4 * IOTA_MODES so the lambda fit stays well resolved; nphi = ntheta + 1 avoids a commensurate grid.
+ntheta = 4 * IOTA_MODES if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(32, 4 * IOTA_MODES)
+nphi = ntheta + 1
+
+# All runs: coil resolution, scaled with the boundary mode. On a restart, the coils are raised to this order.
+COIL_ORDER = 2 * max(SURFACE_MPOL, SURFACE_NTOR) + 2
+COIL_SEGMENTS = 32 if max(SURFACE_MPOL, SURFACE_NTOR) == 1 else max(64, 8 * COIL_ORDER)
+
+CURVATURE_SEGMENTS = max(128, 16 * COIL_ORDER)  # Independent curvature quadrature.
 
 # ------------------------------------------------------------------------------------
 # Define the initial surface, coils, and their corresponding field.
-
+# ------------------------------------------------------------------------------------
+# The surface is read first: its NFP sets the number of field periods of the coils.
 if LOAD_RESULT:
-    init_coils = Coils.from_json(os.path.join(output_filepath, "init_coils_coils_surface.json"))
-    surface_file = os.path.join(output_filepath, "input.initial_surface")
+    surface_file = os.path.join(load_result_filepath, "input.initial_surface")
+    print(f"\nLOADED RESULT: coils and surface from '{os.path.basename(load_result_filepath)}'\n")
 elif RESTART_FROM:
-    init_coils = Coils.from_json(os.path.join(restart_filepath, "opt_coils_coils_surface.json"))
     surface_file = os.path.join(restart_filepath, "input.coils_surface")
-else:
-    init_curves = CreateEquallySpacedCurves(N_COILS, FOURIER_ORDER, LARGE_R, SMALL_R, n_segments=N_SEGMENTS, nfp=NFP, stellsym=STELLSYM)
-    init_coils = Coils(curves=init_curves, currents=[COIL_CURRENT]*N_COILS)
+    print(f"\nRESTART: initial coils and surface from '{os.path.basename(restart_filepath)}', "
+          f"surface resolution raised to mpol = {SURFACE_MPOL}, ntor = {SURFACE_NTOR}\n")
+else: # NEW RUN
     surface_file = vmec_input
-init_coils.n_segments = N_SEGMENTS
-if not LOAD_RESULT:
-    init_coils.curves.order = FOURIER_ORDER
+    print(f"\nNEW RUN: initial surface from '{os.path.basename(vmec_input)}' and circular coils\n")
+
 surface_init = SurfaceRZFourier.from_input_file(surface_file, ntheta=ntheta, nphi=nphi, close=False,
                                                range_torus='half period', mpol=SURFACE_MPOL, ntor=SURFACE_NTOR)
-if surface_init.nfp != init_coils.nfp:
-    raise ValueError("Boundary and coils must have the same NFP")
 
+# NFP is read from the surface, so it is consistent with the coils.
+NFP = surface_init.nfp
+
+# The initial coils are either loaded from a .json file or created as circular coils with the field periods of the boundary.
+if LOAD_RESULT:
+    init_coils = Coils.from_json(os.path.join(load_result_filepath, "init_coils_coils_surface.json"))
+elif RESTART_FROM:
+    init_coils = Coils.from_json(os.path.join(restart_filepath, "opt_coils_coils_surface.json"))
+else: # NEW RUN: circular coils with the field periods of the boundary
+    init_curves = CreateEquallySpacedCurves(N_COILS, COIL_ORDER, LARGE_R, SMALL_R, n_segments=COIL_SEGMENTS, nfp=NFP, stellsym=STELLSYM)
+    init_coils = Coils(curves=init_curves, currents=[COIL_CURRENT]*N_COILS)
+
+init_coils.n_segments = COIL_SEGMENTS
+if not LOAD_RESULT:
+    init_coils.curves.order = COIL_ORDER
+
+# On a restart or load, the coils come from a .json: they must have the same NFP as the boundary.
+if init_coils.nfp != NFP:
+    raise ValueError(f"Coils have NFP = {init_coils.nfp}, but the boundary has NFP = {NFP}")
 
 field_init = BiotSavart(init_coils)
 
-# Report where the initial coils and surface come from.
-if LOAD_RESULT:
-    print(f"\nLOADED RESULT: coils and surface from '{os.path.basename(output_filepath)}'\n")
-elif RESTART_FROM:
-    print(f"\nRESTART: initial coils and surface from '{os.path.basename(restart_filepath)}', "
-          f"surface resolution raised to mpol = {SURFACE_MPOL}, ntor = {SURFACE_NTOR}\n")
-else:
-    print(f"\nNEW RUN: initial surface from '{os.path.basename(vmec_input)}' and circular coils\n")
 
 # Retain the original section-area target when increasing boundary resolution.
 surface_reference = SurfaceRZFourier.from_input_file(vmec_input, ntheta=ntheta, nphi=nphi,
@@ -147,10 +197,9 @@ CROSS_SECTIONAL_AREA_TARGET = float(jnp.mean(surface_reference.area_section_by_p
 # ====================================================================================
 
 L_normal_field = custom_loss( loss_BdotN_mean_squared, "field", "surface" )
-L_length_max = custom_loss( loss_coil_length_max , "field", max_coil_length=LENGTH_TARGET, squared=True )
-L_curvature = custom_loss( loss_coil_curvature_from_field , "field" , max_coil_curvature=CURVATURE_TARGET, n_segments=CURVATURE_SEGMENTS )
+L_length_max = custom_loss( loss_coil_length_max , "field", max_coil_length=COIL_LENGTH_MAX, squared=True )
+L_curvature = custom_loss( loss_coil_curvature_from_field , "field" , max_coil_curvature=COIL_CURVATURE_MAX, n_segments=CURVATURE_SEGMENTS )
 L_quasi_symmetry = custom_loss(loss_quasi_symmetry, "field", "surface")
-# For two-term QA use QS_WEIGHT=2e5 and the continuation settings above.
 # L_quasi_symmetry = custom_loss(loss_quasi_symmetry_two_term, "field", "surface",
 #                                lambda_mpol=IOTA_MODES, lambda_ntor=IOTA_MODES)
 L_cross_sectional_area = custom_loss( loss_cross_sectional_area_mean, "surface", target_area=CROSS_SECTIONAL_AREA_TARGET )
@@ -164,8 +213,8 @@ L_iota_approx = custom_loss( loss_iota_approx, "field", "surface", iota_target=I
 # ====================================================================================
 
 L_total = (CONSTRAINT_WEIGHT * L_normal_field
-           + LENGTH_WEIGHT * L_length_max
-           + CURVATURE_WEIGHT * L_curvature
+           + COIL_LENGTH_WEIGHT * L_length_max
+           + COIL_CURVATURE_WEIGHT * L_curvature
            + CONSTRAINT_WEIGHT * L_cross_sectional_area
            + CONSTRAINT_WEIGHT * L_iota_approx
            + QS_WEIGHT * L_quasi_symmetry)
@@ -193,15 +242,14 @@ x_scale_optimization = jnp.concatenate([
 
 t_start = time()
 
-
 if LOAD_RESULT:
     from types import SimpleNamespace
-    x_opt = jnp.load(os.path.join( output_filepath , "res_x.npy"))
+    x_opt = jnp.load(os.path.join( load_result_filepath , "res_x.npy"))
     
     # The saved dofs only fit the problem they were optimized in (same coils and surface resolution).
     if x_opt.size != L_total.starting_dofs.size:
         raise ValueError(f"res_x.npy has {x_opt.size} dofs, but this setup has {L_total.starting_dofs.size}. "
-                         f"Use the coil and surface settings in {os.path.join(output_filepath, 'essos_surf_coils.in')}.")
+                         f"Use the coil and surface settings in {os.path.join(load_result_filepath, 'essos_surf_coils.in')}.")
     
     res = SimpleNamespace(x=x_opt, nfev=0)
 else:
@@ -266,8 +314,8 @@ for name, weight, loss in (
     ("QS", QS_WEIGHT, L_quasi_symmetry),
     ("Iota", CONSTRAINT_WEIGHT, L_iota_approx),
     ("Section area", CONSTRAINT_WEIGHT, L_cross_sectional_area),
-    ("Coil length", LENGTH_WEIGHT, L_length_max),
-    ("Coil curvature", CURVATURE_WEIGHT, L_curvature),
+    ("Coil length", COIL_LENGTH_WEIGHT, L_length_max),
+    ("Coil curvature", COIL_CURVATURE_WEIGHT, L_curvature),
 ):
     initial = float(loss.call_pytree({"field": field_init, "surface": surface_init}))
     optimized = float(loss.call_pytree(opt_dict))
@@ -361,8 +409,8 @@ print("Maximum coil-point displacement:", jnp.max(coil_displacement))
 
 print("\n---------------------------------------------------------------------------")
 print("Coil-length residuals and losses:")
-coil_length_residual_init = jnp.maximum(0, field_init.coils.length - LENGTH_TARGET)
-coil_length_residual_opt = jnp.maximum(0, field_opt.coils.length - LENGTH_TARGET)
+coil_length_residual_init = jnp.maximum(0, field_init.coils.length - COIL_LENGTH_MAX)
+coil_length_residual_opt = jnp.maximum(0, field_opt.coils.length - COIL_LENGTH_MAX)
 print("Coil lengths (initial):", field_init.coils.length)
 print("Coil lengths (optimized):", field_opt.coils.length)
 print("mean excess length (initial):", jnp.mean(coil_length_residual_init))
@@ -374,8 +422,8 @@ print("\n-----------------------------------------------------------------------
 print("Coil-curvature residuals and losses:")
 curves_init, curves_opt = init_coils.curves.copy(), opt_coils.curves.copy()
 curves_init.n_segments = curves_opt.n_segments = CURVATURE_SEGMENTS
-coil_curvature_residual_init = jnp.maximum(0, curves_init.curvature - CURVATURE_TARGET)
-coil_curvature_residual_opt = jnp.maximum(0, curves_opt.curvature - CURVATURE_TARGET)
+coil_curvature_residual_init = jnp.maximum(0, curves_init.curvature - COIL_CURVATURE_MAX)
+coil_curvature_residual_opt = jnp.maximum(0, curves_opt.curvature - COIL_CURVATURE_MAX)
 print("mean curvature (initial):", jnp.mean(curves_init.curvature))
 print("mean curvature (optimized):", jnp.mean(curves_opt.curvature))
 print("max curvature (initial):", jnp.max(curves_init.curvature))
@@ -401,10 +449,10 @@ RUN_PARAMETERS = {
     "Run control":          ["EXPORT", "RUN_VMEX", "VMEC_MPOL", "VMEC_NTOR", "LOAD_RESULT", "MAXITER", "FTOL"],
     "Continuation":         ["RESTART_FROM", "restart_filepath", "SURFACE_MPOL", "SURFACE_NTOR"],
     "Initial surface":      ["ntheta", "nphi"],
-    "Coils":                ["N_COILS", "FOURIER_ORDER", "LARGE_R", "SMALL_R", "NFP", "N_SEGMENTS",
+    "Coils":                ["N_COILS", "COIL_ORDER", "LARGE_R", "SMALL_R", "NFP", "COIL_SEGMENTS",
                              "STELLSYM", "COIL_CURRENT"],
-    "Loss weights":         ["CONSTRAINT_WEIGHT", "QS_WEIGHT", "LENGTH_WEIGHT", "CURVATURE_WEIGHT"],
-    "Coil limits":          ["LENGTH_TARGET", "CURVATURE_TARGET", "CURVATURE_SEGMENTS"],
+    "Loss weights":         ["CONSTRAINT_WEIGHT", "QS_WEIGHT", "COIL_LENGTH_WEIGHT", "COIL_CURVATURE_WEIGHT"],
+    "Coil limits":          ["COIL_LENGTH_MAX", "COIL_CURVATURE_MAX", "CURVATURE_SEGMENTS"],
     "Rotational transform": ["IOTA_APPROX_TARGET", "IOTA_MODES"],
     "x_scale":              ["SCALE_FIELD", "SCALE_SURFACE"],
 }
@@ -462,8 +510,8 @@ if EXPORT:
     opt_coils.to_vtk(os.path.join(output_filepath, "opt_coils_coils_surface"))
 
     """ Save the optimized boundary as a VMEC input file for VMEX """
-    # Match the vacuum equilibrium flux to the optimized coil field:
-    # NCURR = 1 holds the toroidal current at zero, so iota is computed (default 0 prescribes iota = 0).
+    # to_vmec writes NCURR = 1 (zero toroidal current, so VMEX computes iota) and the solver controls.
+    # PHIEDGE is then matched below to the toroidal flux of the optimized coil field.
     vmec_input_file = os.path.join(output_filepath, "input.coils_surface")
     surface_opt.to_vmec(vmec_input_file, mpol=VMEC_MPOL, ntor=VMEC_NTOR)
     flux_surface = SurfaceRZFourier.from_input_file(vmec_input_file, ntheta=128, nphi=64,
@@ -486,37 +534,8 @@ if EXPORT:
 
     """ Fixed-boundary VMEX equilibrium of the optimized surface """
     if RUN_VMEX:
-        import vmex as vj
-        vmec_inp = vj.VmecInput.from_file(vmec_input_file)
-        # All VMEX results (wout, boozmn and figures) go to their own subfolder inside the run folder.
         vmex_output_filepath = os.path.join(output_filepath, "vmex_output")
-        os.makedirs(vmex_output_filepath, exist_ok=True)
-
-        vmec_result = vj.solve_multigrid(vmec_inp, verbose=False)
-        if not bool(vmec_result.converged):
-            raise RuntimeError("VMEX did not converge; increase solver resolution or iteration limit")
-
-        # The equilibrium is saved as a wout file, and VMEX's diagnostic figures are written next to it.
-        wout = vj.wout_from_result(vmec_inp, vmec_result)
-        wout_file = vj.write_wout(os.path.join(vmex_output_filepath, "wout_coils_surface.nc"), wout)
-        vj.plot_wout(wout_file, vmex_output_filepath)
-
-        # The Boozer transform shows how quasisymmetric |B| is.
-        boozmn_file = vj.run_booz_xform(wout_file, outdir=vmex_output_filepath)
-        vj.plot_boozmn(boozmn_file, vmex_output_filepath)
-
-        print("\nVMEX (fixed boundary):")
-        print("  converged:", bool(vmec_result.converged), "after", int(vmec_result.iterations), "iterations")
-        print("  iota (axis, edge):", float(wout.iotaf[0]), float(wout.iotaf[-1]))
-        print("  aspect ratio:", float(wout.aspect))
-
-        # Quasi-axisymmetry check from the Boozer spectrum: every mode with n != 0 breaks QA.
-        # The breaking is measured as the norm of those modes relative to the average field B00, on three surfaces.
-        with netCDF4.Dataset(boozmn_file) as booz:
-            bmnc = np.asarray(booz["bmnc_b"][:]); xm_b = np.asarray(booz["ixm_b"][:]); xn_b = np.asarray(booz["ixn_b"][:])
-            s_b = (np.asarray(booz["jlist"][:]) - 1.5) / (int(wout.ns) - 1)
-        B00 = bmnc[:, (xm_b == 0) & (xn_b == 0)][:, 0]
-        symmetry_breaking = np.sqrt(np.sum(bmnc[:, xn_b != 0]**2, axis=1)) / np.abs(B00)
-        print("  QA symmetry breaking (n != 0 modes / B00):")
-        for s_index in [bmnc.shape[0] // 4, bmnc.shape[0] // 2, bmnc.shape[0] - 1]:
-            print(f"    s = {s_b[s_index]:.2f}: {100 * symmetry_breaking[s_index]:.2f} %")
+        vmex_results = vmex_run(vmec_input_file, vmex_output_filepath)
+        wout_file, boozmn_file = vmex_results["wout"], vmex_results["boozmn"]
+        vmex_plot(wout_file, boozmn_file, vmex_output_filepath)
+        vmex_diagnostics(wout_file, boozmn_file, helicity=(1, 0))
