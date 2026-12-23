@@ -45,6 +45,32 @@ Results do not depend on how the particles are batched or split over devices: bi
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
 3.5e-9 in the relative energy, without and with collisions.
 
+Cyclotron resonance layers
+--------------------------
+
+Run ``essos examples/particle_tracing/cyclotron_layers.toml`` to plot where
+electron and ion cyclotron resonances fall in two sections of a QH equilibrium.
+The companion Python driver reads the same input. For a different device, set
+``wout``, keep ``scale_to_aries_cs = false`` to retain its physical field, and
+change the toroidal angles and the frequencies in Hz.
+
+Each ``[[cyclotron.resonances]]`` entry specifies a species, frequency and
+positive harmonic. In the cold, zero parallel Doppler shift limit the target
+field in tesla is :math:`2 \pi m f / (n |q|)`. The electron example uses
+the second harmonic and the proton example uses the fundamental. Compare
+the sampled field range with the target before interpreting a missing line.
+The ``cyclotron_layers.npz`` archive records the grid, field strength and
+target fields. The PNG shows the resonance contours on the flux surfaces.
+
+These contours locate candidate ECRH and ICRH layers. They cannot establish
+wave accessibility, polarization, absorption or heating. See the
+`HSX electron cyclotron design <https://wippl.wisc.edu/wp-content/uploads/2025/12/Geiger_HSXPlansFor70GHzECRH.pdf>`_
+and `Kazakov et al. on ion cyclotron resonance <https://juser.fz-juelich.de/record/283655/files/Kazakov_HC-1.pdf>`_.
+The example frequencies suit the supplied QH field.
+
+Case file checks
+----------------
+
 Units are in the key names (``time_s``, ``energy_eV``, ``density_m3``). Relative input paths are read from the folder of
 the case file.
 
@@ -55,7 +81,7 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, ``[qfm]``, ``[dipoles]``, ``[cyclotron]``, ``[injector]`` or ``[trace]``
   table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
 - ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
@@ -75,6 +101,95 @@ Before anything runs, the case file is checked, and a violation names the table 
 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
+
+Neutral beam penetration
+------------------------
+
+Run ``essos examples/particle_tracing/beam_penetration.toml`` for a 20 keV
+hydrogen beam in the supplied QA equilibrium. The companion Python driver
+compares a short diagnostic pulse with a longer pulse in the same fixed plasma.
+The equilibrium supplies geometry. The prescribed stopping profile is
+illustrative and independent of the magnetic field calculation.
+
+- Set ``scale_to_aries_cs = false``. Place the ray origins and direction in
+  the Cartesian frame of the wout. Extend each ray beyond the far edge to
+  interpret transmitted power as shine-through.
+- Supply coefficients in inverse metres on a normalized toroidal-flux grid
+  from axis to edge, with :math:`s=\rho^2` for toroidal-flux radius :math:`\rho`.
+  Put total stopping that creates a fast beam ion in ``ion_birth_m_inv``,
+  including beam-neutral charge exchange with plasma ions and ionization by
+  electron or ion impact. If you use a stopping cross section per electron,
+  multiply by electron density. Use ``other_removal_m_inv`` only for a
+  separately specified in-plasma neutral sink that produces no fast beam
+  ion. Charge exchange of an already-born fast ion is a separate orbit loss.
+- Each in-plasma span removes a fraction :math:`1-\exp(-k\Delta l)` at the total
+  coefficient :math:`k` evaluated at its midpoint. This is the optical-depth model
+  in `Nornberg et al., Eq. 9 <https://plasma2.physics.wisc.edu/pub_files/journal/Nornberg1237.pdf>`_.
+  Cell edges and midpoints bracket LCFS crossings. The code bisects each
+  detected crossing and places weighted birth markers at the midpoints of
+  the resulting in-plasma spans. Refine ``steps`` on several grids to check
+  transmission and birth profiles. Short intersections or gaps between
+  probes with the same sign can be missed, especially near tangency.
+- Remove ``[trace]`` to study penetration alone. Otherwise set ion mass,
+  charge and tracking time there. Energy and birth rows come from the injector.
+  For multiple energy components, run one case per component with its energy,
+  stopping profile and share of injected power, then sum the corresponding
+  powers. With particle fractions :math:`f_i` and energies :math:`E_i`, use
+  :math:`P_i = P f_i E_i / \sum_j f_j E_j`.
+
+The ``beam.npz`` file includes reusable birth rows, ray coordinates and power
+along each ray. ``sample_distance_m`` and ``plasma_length_m`` give the midpoint and
+length of up to two in-plasma spans per ray cell. The array ``s`` gives the
+flux at the first span midpoint in each cell.
+The summary balances incident power against transmitted power,
+fast-ion birth power and other removal. Converting birth power to thermal
+deposition requires slowing down and escape accounting. Predicting diagnostic
+counts also requires an emission model and calibrated viewing geometry.
+
+Beam birth markers
+------------------
+
+Run ``essos examples/particle_tracing/neutral_beam.toml`` or customize
+``examples/particle_tracing/neutral_beam.py``. Both read the same prescribed
+births along a chord in the bundled Landreman-Paul QA equilibrium. Each row of
+``beam`` gives Cartesian position in metres, direction and birth rate in ions/s.
+To switch machines, change the wout and the birth rows together. Keep the
+equilibrium at its physical scale and match the ion energy, mass and charge.
+
+For a larger monoenergetic beam, supply the positions of newly born ions and their
+directions in the Cartesian frame of the unscaled equilibrium. Save a numeric
+NumPy archive with three arrays, for example
+``np.savez("beam.npz", xyz_m=positions, direction=velocities, rate_s=rates)``.
+The first two have shape (N, 3), with positions in metres. Only the direction of
+each velocity is used. The N nonnegative source rates are in ions per second.
+Run one case per energy component.
+
+.. code-block:: toml
+
+    [field]
+    wout = "wout.nc"
+    scale_to_aries_cs = false
+
+    [trace]
+    beam = "beam.npz"
+    mass_amu = 1.007276
+    charge_e = 1
+    energy_eV = 20000
+    time_s = 1e-6
+
+Each ion starts its guiding-center orbit at :math:`X = x + m\,v\times b/(qB)`,
+one gyroradius from its birth point :math:`x` (1.6 cm for a 20 keV proton moving
+across 1.25 T). If :math:`X` is outside the last closed surface the ion is
+counted as lost at birth, in ``edge_rate_s``. This overestimates the loss of ions
+that return to the plasma within a gyration. If no guiding center is inside, all
+ions are lost at birth and the run stops with that message.
+
+The trace file retains the zero-based input rows in ``beam_index`` and their
+original ``rate_s``. The summary separates excluded, launched and unresolved
+rates. ``weighted_loss_fraction`` divides lost rate by resolved launched rate,
+or is null if none resolved. The usual plots and ``loss_fraction`` count markers
+equally. A crossing measures orbit loss. Inferring wall heat or plasma heating
+requires additional modeling.
 
 Outputs
 -------
@@ -123,8 +238,8 @@ code 1 and a message that names the failed particles.
     mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
     ``max_abs_B_dot_n_over_B`` on the QFM surface.
 ``trace``
-    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
-    ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
+    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched``,
+    ``unresolved`` (the step budget ran out) and ``failed`` (a non-finite state or criterion); for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
     and ``max_relative_energy_change``.
 
 The arrays of ``trace.npz``, with ``n`` the number of particles or lines and ``m`` the number of saved times:
@@ -279,6 +394,23 @@ net_torque_weight        0                              weight of the net torque
 max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search can end past it
 =======================  =======================  ====  =========================================================================================================
 
+``[injector]``
+
+===================  ========  ====  ==================================================
+key                  default   unit  meaning
+===================  ========  ====  ==================================================
+origins_m            required  m     Cartesian starting points of parallel neutral rays
+direction            required        common Cartesian direction, normalized on input
+length_m             required  m     distance along each ray
+steps                128             equal cells per ray
+energy_eV            required  eV    energy per neutral
+power_W              required  W     total incident beam power
+ray_weights          none            relative ray powers, equal if omitted
+s                    required        normalized toroidal flux grid from 0 to 1
+ion_birth_m_inv      required  1/m   fast-ion-producing stopping coefficient on s
+other_removal_m_inv  none      1/m   neutral sink without fast-ion birth, on s
+===================  ========  ====  ==================================================
+
 ``[trace]``
 
 ======================  ====================================  ====  ==============================================================================================================================================================================
@@ -295,6 +427,7 @@ toroidal_turns          50                                          field lines:
 energy_eV               3.52e+06                              eV    kinetic energy
 mass_amu                4.00151                               amu   mass
 charge_e                2                                     e     charge
+beam                    none                                        monoenergetic births as rows of x, y, z, dx, dy, dz, rate_s or an NPZ path
 positions               none                                  m     start points instead: x, y, z, or s, theta, phi in a wout field
 pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
 seed                    42                                          seed of the random births, pitches and collisions
@@ -303,6 +436,17 @@ timestep_s              1e-08                                 s     first trial 
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
 ======================  ====================================  ====  ==============================================================================================================================================================================
+
+``[cyclotron]``
+
+===================  ===========  ====  ==============================================================
+key                  default      unit  meaning
+===================  ===========  ====  ==============================================================
+toroidal_angles_deg  [0.0, 45.0]  deg   toroidal sections of the equilibrium
+radial_points        65                 radial samples per section
+poloidal_points      193                poloidal samples per surface
+resonances           required           tables with species, frequency_hz, harmonic and optional label
+===================  ===========  ====  ==============================================================
 
 ``[qfm]``
 

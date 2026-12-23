@@ -1,0 +1,23 @@
+# A tangential chord through the Landreman-Paul quasi-axisymmetric equilibrium.
+# These are prescribed proton births, not a prediction of beam attenuation.
+# For another device, change wout and the Cartesian birth rows together.
+[field]
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = false
+
+[trace]
+energy_eV = 20000
+mass_amu = 1.007276
+charge_e = 1
+time_s = 1e-5
+saved_times = 101
+# x, y, z [m], direction along +y, ions/s represented by each point
+beam = [
+    [12.65, -3, 0.1, 0, 1, 0, 7e17],
+    [12.65, -2, 0.1, 0, 1, 0, 6e17],
+    [12.65, -1, 0.1, 0, 1, 0, 5e17],
+    [12.65,  0, 0.1, 0, 1, 0, 4e17],
+    [12.65,  1, 0.1, 0, 1, 0, 3e17],
+    [12.65,  2, 0.1, 0, 1, 0, 2e17],
+    [12.65,  3, 0.1, 0, 1, 0, 1e17],
+]

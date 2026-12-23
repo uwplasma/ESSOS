@@ -12,6 +12,7 @@ from essos.tasks import Heartbeat, clock
 
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
+BEAM_CASE = INPUTS.parent / "particle_tracing" / "neutral_beam.toml"
 WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
@@ -23,7 +24,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE, BEAM_CASE], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -36,10 +37,12 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize], a [qfm], a [dipoles] or a [trace] table"),
+    (FIELD, "needs an [optimize], [qfm], [dipoles], [cyclotron], [injector] or [trace] table"),
     (f'[field]\ncoils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\n', "[dipoles] needs [field] wout"),
     (FIELD + f'coils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\ntoroidal_field_T = 2\n',
      "toroidal_field_T is unused"),
+    (FIELD + "[dipoles]\nmax_moment_A_m2 = 1\n[trace]\nbeam = [[1, 0, 0, 1, 0, 0, 1]]\n",
+     "coils or dipoles"),
     (FIELD + "[qfm]\n", "[qfm] needs [field] wout, for the start surface, and coils"),
     (FIELD + f'coils = "{COILS}"\n[qfm]\ns = 1.5\n', "[qfm] s: expected a number in (0, 1]"),
     ("field = 3\n", "[field] must be a table"),
@@ -565,6 +568,22 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     assert "Stopped by an error after" in report and "figure failed" in err
 
 
+def test_cyclotron_deck_on_qh_sections(tmp_path):
+    deck = INPUTS.parent / "particle_tracing" / "cyclotron_layers.toml"
+    case = tomllib.loads(deck.read_text())
+    case["cyclotron"].update(radial_points=9, poloidal_points=33)
+    case["output"] = dict(directory=str(tmp_path), figures=False)
+    summary = run(case, deck.parent, "qh")["cyclotron"]
+    assert len(summary["sections"]) == 2
+    with np.load(tmp_path / "qh_cyclotron_layers.npz") as data:
+        assert data["B_T"].shape == (2, 9, 33)
+        assert data["contour_in_sampled_range"].all()
+        np.testing.assert_allclose(data["resonant_B_T"], [5.71582, 5.93630], rtol=1e-5)
+    case["field"]["coils"] = str(COILS)
+    with pytest.raises(ValueError, match="without coils"):
+        check(case, deck.parent)
+
+
 def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch, capsys):
     """The qfm_surface_coils deck, reduced, through the command line: the surface it writes is the one
     essos.surfaces.qfm_surface returns for the same start, volume and steps."""
@@ -590,6 +609,119 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
     np.testing.assert_allclose(written["zs"], np.asarray(surface.zs), rtol=1e-12, atol=1e-14)
     assert summary["quadratic_flux_final"] == pytest.approx(result.quadratic_flux, rel=1e-10)
     assert "&INDATA" in (tmp_path / "case_qfm_input.vmec").read_text()
+
+
+def test_injector_case_preserves_power_and_rates(tmp_path):
+    from essos.constants import ELEMENTARY_CHARGE
+
+    deck = INPUTS.parent / "particle_tracing" / "beam_penetration.toml"
+    case = tomllib.loads(deck.read_text())
+    case["injector"]["steps"] = 8
+    case["trace"].update(time_s=1e-9, saved_times=3)
+    case["output"] = dict(directory=str(tmp_path), figures=True)
+    summary = run(case, deck.parent, "beam")
+    b = summary["injector"]
+    assert 0 < b["transmitted_W"] < b["injected_W"]
+    assert b["transmitted_W"] + b["ion_birth_W"] + b["other_removed_W"] == pytest.approx(b["injected_W"], rel=1e-12)
+    assert summary["trace"]["launched_rate_s"] * b["energy_eV"] * ELEMENTARY_CHARGE == pytest.approx(b["ion_birth_W"])
+    assert summary["trace"]["launched"] == b["births"] > 0
+    case["trace"]["energy_eV"] = 1
+    with pytest.raises(ValueError, match="supplies both"):
+        check(case, deck.parent)
+    del case["trace"]
+    check(case, deck.parent)
+    case["field"]["scale_to_aries_cs"] = True
+    with pytest.raises(ValueError, match="scale_to_aries_cs"):
+        check(case, deck.parent)
+
+
+def test_monoenergetic_beam_in_a_wout(tmp_path, monkeypatch):
+    import jax
+    import jax.numpy as jnp
+    from essos.fields import Vmec
+
+    monkeypatch.chdir(tmp_path)
+    vmec = Vmec(str(WOUT))
+    q = jnp.array([[0.25, 1., 0.], [0.49, 2., 0.]])
+    xyz = np.asarray(jax.vmap(vmec.to_xyz)(q))
+    B = np.asarray(jax.vmap(vmec.B)(q))
+    folder = tmp_path / "inputs"
+    folder.mkdir()
+    np.savez(folder / "births.npz", xyz_m=np.vstack([xyz, xyz[0]*10]), direction=[B[0], -B[1], B[0]], rate_s=[1., 3., 2.])
+    case = dict(field=dict(wout=str(WOUT), scale_to_aries_cs=False),
+                trace=dict(beam="births.npz", energy_eV=20000., mass_amu=1.007276, charge_e=1.,
+                           time_s=1e-9, saved_times=2), output=dict(figures=False))
+    summary = run(case, folder)["trace"]
+    assert not {"particles", "s", "pitch", "birth"} & summary["inputs"].keys()
+    assert summary["launched_rate_s"] == 4 and summary["excluded_rate_s"] == 2
+    assert summary["unresolved_rate_s"] == 0 and summary["weighted_loss_fraction"] == 0
+    with np.load("essos_trace.npz") as out:
+        np.testing.assert_array_equal(out["beam_index"], [0, 1])
+        np.testing.assert_array_equal(out["rate_s"], [1., 3.])
+        np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
+    inline = np.column_stack((xyz, [B[0], -B[1]], [1., 3.])).tolist()
+    traced = run({**case, "trace": {**case["trace"], "beam": inline}}, folder)["trace"]
+    assert traced["launched_rate_s"] == 4 and traced["excluded_rate_s"] == 0
+    with np.load("essos_trace.npz") as out:
+        np.testing.assert_allclose(out["pitch"], [1., -1.], atol=1e-12, rtol=0)
+    for key in ("s", "pitch", "birth", "particles"):
+        with pytest.raises(ValueError, match="beam sets"):
+            check({**case, "trace": {**case["trace"], key: dict(s=.1, pitch=.5, birth="surface", particles=1)[key]}})
+    with pytest.raises(ValueError, match="no file"):
+        check(case, tmp_path)
+    with pytest.raises(ValueError, match="beam needs guiding_center"):
+        check({**case, "trace": {"beam": inline, "model": "field_line"}}, folder)
+    with pytest.raises(ValueError, match="energy_eV, mass_amu and charge_e"):
+        check({**case, "trace": {"beam": inline}}, folder)
+    np.save(folder / "positions.npy", xyz)
+    with pytest.raises(ValueError, match="numeric NPZ"):
+        run({**case, "trace": {**case["trace"], "beam": "positions.npy"}}, folder)
+    np.savez(folder / "births.npz", xyz_m=xyz)
+    with pytest.raises(ValueError, match="direction"):
+        run(case, folder)
+    with pytest.raises(ValueError, match="rows of"):
+        check({**case, "trace": {**case["trace"], "beam": [[1, 2, 3]]}})
+    case["field"].pop("scale_to_aries_cs")
+    with pytest.raises(ValueError, match="scale_to_aries_cs"):
+        check(case)
+
+
+def test_beam_losses_use_only_resolved_source_rates():
+    from essos.__main__ import _beam_losses
+
+    rates = np.array([1., 3., 9.])
+    stats = _beam_losses(rates, np.array([False, True, False]), np.array([False, False, True]))
+    assert stats == dict(launched_rate_s=13., edge_rate_s=0., unresolved_rate_s=9., weighted_loss_fraction=0.75)
+    assert _beam_losses(rates, np.zeros(3, bool), np.zeros(3, bool), 7.)["weighted_loss_fraction"] == 0.35
+    assert _beam_losses(rates, np.zeros(3, bool), np.ones(3, bool))["weighted_loss_fraction"] is None
+
+
+def test_bad_beam_inputs():
+    from essos.neutral_beam import beam_births
+    x = np.ones((1, 3))
+    for d, rate in ((x, [-1]), (x, [0]), (x, [np.nan]), (x*0, [1]), (x, [1, 2])):
+        with pytest.raises(ValueError):
+            beam_births(None, x, d, rate, 0.02)
+
+
+def test_beam_excludes_outside_but_refuses_bad_interior_points():
+    import jax.numpy as jnp
+    from essos.neutral_beam import beam_births
+
+    class Field:
+        def boundary_distance(self, x):
+            return jnp.where(x[0] == 2, jnp.nan, x[0])
+
+        def flux_coordinates(self, x):
+            return x, x[1]
+
+        def B(self, x):
+            return x[2] * jnp.array([1., 0., 0.])
+
+    for point, reason in (([2., 0., 1.], "nonfinite distance"), ([-1., 0., 0.], "no positive-rate"), ([0., 0., 0.], "no positive-rate"),
+                          ([.2, 1., 1.], "cannot resolve"), ([.2, 0., 0.], "magnetic field")):
+        with pytest.raises(ValueError, match=reason):
+            beam_births(Field(), [point], [[1., 0., 0.]], [1.], 0.02)
 
 
 # Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
