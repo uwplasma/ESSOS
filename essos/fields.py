@@ -928,7 +928,7 @@ class Vmec():
 class NearAxisField(MagneticField):
     """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
 
-    For a pyqsc_jax.near_axis.near_axis instance, use the first-order
+    For a near_axis instance of pyqsc_jax or nearax, its new name, use the first-order
     magnitude at the helical angle and express both tensors in ordinary
     Boozer coordinates. Other providers, including subclasses, must supply
     ordinary Boozer components, magnitude and Jacobian themselves.
@@ -942,8 +942,8 @@ class NearAxisField(MagneticField):
         self.nfp = qsc.nfp
         # A pyQSC instance already has its defining module loaded. Avoid
         # importing an optional dependency for unrelated providers.
-        module = sys.modules.get("pyqsc_jax.near_axis")
-        if type(qsc) is not getattr(module, "near_axis", None):
+        modules = [sys.modules.get(f"{name}.near_axis") for name in ("nearax", "pyqsc_jax")]
+        if type(qsc) not in [getattr(module, "near_axis", None) for module in modules]:
             self.B_covariant = qsc.B_covariant
             self.B_contravariant = qsc.B_contravariant
             self.AbsB = qsc.AbsB
