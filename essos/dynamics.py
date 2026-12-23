@@ -66,7 +66,7 @@ import diffrax
 import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
-from essos import pool, tasks
+from essos import coil_kernel, pool, tasks
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec, _coordinates
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -862,7 +862,7 @@ VMEC_STATUS = {
 # Event times are refined to |dt| < 1e-8 t + 1e-11 s. Every event function
 # starts on one side of zero, so its first sign change is the crossing sought.
 _EVENT_ROOT_FINDER = optx.Newton(rtol=1e-8, atol=1e-11)
-_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
+_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "nonfinite", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
                       "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies")
 
 
@@ -1310,6 +1310,7 @@ _SDE_MODELS = {
 # Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
 _POOL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FieldLineAdaptative', 'FieldLineArclength',
                 'FieldLineToroidal')
+_KERNEL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative')
 _ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative',
                     'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal')
 
@@ -1505,13 +1506,20 @@ class Tracing():
     or time dtypes also use Diffrax. Pooling requires a SOLVAX build with dense output and rolled stages. On GPUs the
     pool sizes batches from available device memory.
     An explicit ``particle_batch_size`` overrides that estimate and bounds the eager solve size for either backend.
+
+    ``gpu_kernel=True`` asks for one CUDA program per orbit (``essos.coil_kernel``) in place of the pool, for
+    ``GuidingCenterAdaptative`` and ``FullOrbitAdaptative`` in a coil field with no electric field, events, ``solver``
+    or more than 256 saves, on one CUDA device where Pallas lowers the kernel. Its step control bounds the position error in
+    metres and the velocity error relative to the speed by ``rtol + atol``. When the kernel cannot be used, one line says
+    why and the pool traces. A non-finite state, a non-finite event function or an exhausted step budget is ``failed``
+    on both paths, never lost; ``nonfinite`` marks the failed orbits whose last step was not finite.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False):
 
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
@@ -1526,6 +1534,7 @@ class Tracing():
                 raise ValueError("stopping_criteria must contain callable criteria")
             condition = stopping_criteria[0] if len(stopping_criteria) == 1 else stopping_criteria
         self.stopping_criteria = stopping_criteria
+        self.gpu_kernel = gpu_kernel
         self._has_custom_condition = condition is not None
         self.devices = tuple(jax.local_devices() if devices is None else devices)
         if not self.devices:
@@ -1721,12 +1730,13 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *nonfinite = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
         self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
+        self.nonfinite = nonfinite[0] if nonfinite else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1762,6 +1772,7 @@ class Tracing():
             # LevelsetStoppingCriterion) is lost at the crossing time, as in SIMPLE and simsopt, and not also unresolved.
             self.failed = self.failed & ~(self.lost_times >= 0)
             self.failure_times = jnp.where(self.failed, self.failure_times, jnp.inf)
+            self.nonfinite = self.nonfinite & self.failed
             self.total_particles_unresolved = jnp.sum(self.failed)
 
     def _trajectory_function(self):
@@ -1911,7 +1922,30 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _kernel_reason(self, traced):
+        """Why ``gpu_kernel=True`` cannot trace this, or None."""
+        if self.model not in _KERNEL_MODELS:
+            return "it traces GuidingCenterAdaptative and FullOrbitAdaptative"
+        if self._mu_state:
+            return "the coil kernel assumes fixed energy and cannot advance magnetic moment"
+        if not isinstance(self.field, BiotSavart):
+            return "it needs a coil field"
+        if (traced or self.solver is not None or self.condition is not _never or self.exterior_field is not None
+                or self.wall is not None or not isinstance(self.electric_field, Electric_field_zero)):
+            return "it does not take events, a solver, an electric field or traced inputs"
+        if len(self.times) > coil_kernel.MAX_SAVES:
+            return f"it saves at most {coil_kernel.MAX_SAVES} times"
+        if (np.ndim(self.rtol) or np.ndim(self.atol) or np.ndim(self.particles.energy)
+                or self.initial_conditions.dtype != jnp.float64):
+            return "it needs float64 states and scalar tolerances and energy"
+        return coil_kernel.unusable(self.devices)
+
     def _trace_backend(self, traced):
+        if self.gpu_kernel:
+            reason = self._kernel_reason(traced)
+            if reason is None:
+                return "coil kernel", None
+            coil_kernel.notice(reason)
         if self.model == "FullOrbit_Boris":
             return "Boris", None
         if self.model not in _POOL_MODELS:
@@ -1934,6 +1968,7 @@ class Tracing():
         n = len(y0)
         backend, fallback = self._trace_backend(traced)
         pooled = backend == "slot pool"
+        kernel = backend == "coil kernel"
         limit = None if traced else self.particle_batch_size
         if pooled and limit is None and self.devices[0].platform == "gpu":
             coil_nodes = (int(np.prod(self.field.coils.gamma.shape[:-1])) if isinstance(self.field, BiotSavart) else 0)
@@ -1957,7 +1992,7 @@ class Tracing():
             print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
                   file=sys.stderr, flush=True)
-        solve = _batch_solver(self, place, pooled)
+        solve = self._kernel_solve() if kernel else _batch_solver(self, place, pooled)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)
 
@@ -1996,6 +2031,19 @@ class Tracing():
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
+    def _kernel_solve(self):
+        """``solve(y0, keys)`` with the results of ``_pool_solve``, from the coil kernels."""
+        model = "gc" if self.model == "GuidingCenterAdaptative" else "lorentz"
+
+        batch = coil_kernel.batch_solver(
+            self.field, self.particles.mass, self.particles.charge, self.particles.energy, model, self.times,
+            self.timestep, self.rtol, self.atol, self.max_steps)
+
+        def solve(y0, keys):
+            ys, t_end, y_end, hit, failed, nonfinite = batch(y0)
+            return ys, hit, t_end, y_end, failed, nonfinite
+        return solve
+
     def _pool_solve(self, y0, mesh, build, arrays, serial=False):
         """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool.
 
@@ -2011,27 +2059,29 @@ class Tracing():
         def values(t, y, arrays):
             tracing = build(arrays)
             return _margin(tracing.condition, t, y, tracing.args)[None]
-        ys, t_end, y_end, hit, failed = pool.trace(
+        ys, t_end, y_end, hit, failed, nonfinite = pool.trace(
             rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,),
             serial=serial)
-        return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+        bad = ~jnp.isfinite(y_end).all(-1)
+        return ys, hit[:, 0], t_end, y_end, failed | bad, nonfinite | bad
 
     def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
         start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
         chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
-        ys, t_end, end, hit, failed = pool.trace(
+        ys, t_end, end, hit, failed, nonfinite = pool.trace(
             rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
             self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
-        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
+        nonfinite = (nonfinite | ~jnp.isfinite(end).all(-1)) & ~start
+        failed = (failed & ~start) | nonfinite
         crossed = (hit[:, 0] & ~failed) | start
         t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)
         window = (self.times <= t_end[:, None]) & jnp.isfinite(saves).all(-1)
         points = jnp.where(window[..., None], saves[..., :3], 0.5).reshape(-1, 3)
         xyz = lax.map(self.field.to_xyz, points, batch_size=4096).reshape(window.shape + (3,))
         x, energy = vmap(self._vmec_to_exterior)(end)
-        return dict(t=t_end, y=y0, x=x, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
+        return dict(t=t_end, y=y0, x=x, nonfinite=nonfinite, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
                     returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
                     lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
                     traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
@@ -2260,6 +2310,8 @@ class Tracing():
         reset to the surface that stopped them at each re-entry.
         """
         r = dict(status=o["status"], returns=o["returns"], region=o["region"])
+        if "nonfinite" in o:
+            r["nonfinite"] = o["nonfinite"]
         boundary = jnp.isfinite(o["lcfs_time"])
         r.update(failed=r["status"] == 4, wall_hits=r["status"] == 3, lcfs_times=o["lcfs_time"],
                  lcfs_states=o["lcfs_state"], lcfs_energies=o["lcfs_energy"], _trajectories=o["traj"],

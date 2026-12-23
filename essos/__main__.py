@@ -735,7 +735,9 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
             saved["lost_energies_eV"] = np.asarray(tracing.lost_energies) / constants.ONE_EV
         summary.update(lost=int(lost.sum()), loss_fraction=float(saved["loss_fractions"][-1]))
     failed = saved["failed"]
-    summary["unresolved"] = int(failed.sum())
+    nonfinite = failed & np.asarray(getattr(tracing, "nonfinite", np.zeros(n, bool)))
+    summary["failed"] = int(nonfinite.sum())  # a non-finite state or criterion: neither lost nor confined
+    summary["unresolved"] = int((failed & ~nonfinite).sum())  # the step budget ran out or no step could advance time
     if not lines:
         saved["pitch"] = np.asarray(pitch, dtype=float)
         # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
@@ -749,7 +751,7 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
     if "lost" in summary:
         paths = "field lines" if lines else "orbits"
         unit = {"FieldLineToroidal": "rad", "FieldLineArclength": "m"}.get(model, "s")
-        print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
+        print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}, failed {summary['failed']}; loss fraction over resolved "
               f"{paths} at {times[-1]:.3g} {unit}: {summary['loss_fraction']:.4g}")
     if not lines and np.isfinite(summary["mean_final_energy_eV"]):
         change = "change" if species else "error"
