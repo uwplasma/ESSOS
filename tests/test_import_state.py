@@ -160,3 +160,9 @@ def test_cache_handles_unavailable_affinity(tmp_path, monkeypatch):
     assert dynamics._user_cache_dir() == str(tmp_path / "essos" / "xla" / "cpus-3")
     monkeypatch.setattr(os, "process_cpu_count", lambda: None)
     assert dynamics._user_cache_dir() == str(tmp_path / "essos" / "xla" / "cpus-1")
+
+
+@pytest.mark.parametrize("module", ["coils", "coil_perturbation", "current_potential", "_winding_surface"])
+def test_cpu_guard_import(module, tmp_path):
+    code = f"import sys, essos.{module}; assert 'solvax' in sys.modules"
+    subprocess.run([sys.executable, "-c", code], env=_clean_env(tmp_path), check=True, timeout=120)
