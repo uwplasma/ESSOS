@@ -618,6 +618,25 @@ def _initialize_scale_fixed(gamma, scale_fixed):
     return scale_fixed
 
 
+def _free_dofs(kind, dof_names, names, starting, with_dofs):
+    """Select named entries in optimizer order and rebuild from the frozen starting vector."""
+    if len(set(names)) != len(names):
+        raise ValueError("free DOF names must be unique")
+    by_name = {name: i for i, name in enumerate(dof_names)}
+    try:
+        indices = jnp.asarray([by_name[name] for name in names], dtype=int)
+    except KeyError as exc:
+        raise ValueError(f"unknown {kind} DOF {exc.args[0]!r}") from exc
+
+    def rebuild(values):
+        values = jnp.asarray(values)
+        if values.shape != indices.shape:
+            raise ValueError(f"expected {len(names)} free DOF values in a one-dimensional vector")
+        return with_dofs(starting.at[indices].set(values))
+
+    return starting[indices], rebuild
+
+
 # TODO: change currents logic: save dofs_currents as dynamic -> alter main
 class Coils:
     """ Class to store the coils
@@ -761,23 +780,8 @@ class Coils:
         ``coil[i].xs(1) * sin(t)``. Use ``print(coils.dof_names)`` to list the
         exact names for a particular coil set.
         """
-        if len(set(names)) != len(names):
-            raise ValueError("free DOF names must be unique")
-        by_name = {name: i for i, name in enumerate(self.dof_names)}
-        try:
-            indices = jnp.asarray([by_name[name] for name in names], dtype=int)
-        except KeyError as exc:
-            raise ValueError(f"unknown coil DOF {exc.args[0]!r}") from exc
         coils = self.copy()
-        starting = coils.dofs
-
-        def rebuild(values):
-            values = jnp.asarray(values)
-            if values.shape != indices.shape:
-                raise ValueError(f"expected {len(names)} free DOF values in a one-dimensional vector")
-            return coils.with_dofs(starting.at[indices].set(values))
-
-        return starting[indices], rebuild
+        return _free_dofs("coil", self.dof_names, names, coils.dofs, coils.with_dofs)
 
     # TODO: remove x property. This is a placeholder for compatibility with the examples that need to be updated.
     # x property and setter 
