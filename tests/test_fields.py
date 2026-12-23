@@ -1513,3 +1513,22 @@ def test_electric_field_rejects_ambiguous_inputs():
         ElectricField(field=vec, params=vec)
     with pytest.raises(ValueError, match="scalar potential"):
         ElectricField(field=vec).potential(jnp.zeros(3))
+
+
+def test_boundary_distance_outside_corrugated_section():
+    # In the R,Z plane the radius about (3, 0) is 1 + 0.02 cos(13 theta).
+    # An unrestricted Newton step jumps to the far side and reports this point inside.
+    arrays = _asymmetric_vmec_arrays()
+    arrays.update(xm=np.array([0, 1, 12, 14]), xn=np.zeros(4, dtype=int))
+    ripple = 0.01 * jnp.linspace(0, 1, 5)**7
+    for name, signs in (('rmnc', (1, 1)), ('zmns', (-1, 1)), ('rmns', (0, 0)), ('zmnc', (0, 0))):
+        arrays[name] = jnp.column_stack((arrays[name], signs[0] * ripple, signs[1] * ripple))
+    field = Vmec.from_arrays(**arrays, ntheta=8, nphi=8)
+    point = jnp.array([4.28044, 0., 1.15008])
+    # Bound the minimum by sampling the exact curve. The nearest point lies
+    # no farther away than a sample and no closer than the outer circle.
+    distance = -field.boundary_distance(point)
+    theta = 0.84
+    radius = 1 + 0.02 * jnp.cos(13 * theta)
+    sample = jnp.hypot(point[0] - 3. - radius * jnp.cos(theta), point[2] - radius * jnp.sin(theta))
+    assert jnp.hypot(point[0] - 3., point[2]) - 1.02 <= distance <= sample
