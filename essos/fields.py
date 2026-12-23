@@ -500,7 +500,9 @@ class Vmec():
     its largest amplitude over the radial grid is below that fraction of the
     table's largest: R and Z for the geometry modes, and ``|B|``, sqrt(g) and the
     B components for the Nyquist modes. Evaluation cost scales with the
-    number of modes kept.
+    number of modes kept. Use 0 for particle losses: in nearly symmetric fields
+    they come mostly from the small symmetry-breaking modes, which a cut
+    relative to the largest mode changes.
     """
     coordinates = "vmec"
 
