@@ -36,7 +36,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
 
 @pytest.mark.parametrize("text, message", [
     ("", "needs a [field] table"),
-    (FIELD, "needs an [optimize], a [qfm], a [dipoles] or a [trace] table"),
+    (FIELD, "needs an [optimize], [qfm], [dipoles], [cyclotron] or [trace] table"),
     (f'[field]\ncoils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\n', "[dipoles] needs [field] wout"),
     (FIELD + f'coils = "{COILS}"\n[dipoles]\nmax_moment_A_m2 = 1\ntoroidal_field_T = 2\n',
      "toroidal_field_T is unused"),
@@ -563,6 +563,22 @@ def test_failed_trace_lists_only_files_written_this_time(tmp_path, monkeypatch, 
     assert "lines_trace.npz (3 bytes)" in report
     assert "lines_poincare.png" not in report and "lines_summary.json" not in report
     assert "Stopped by an error after" in report and "figure failed" in err
+
+
+def test_cyclotron_deck_on_qh_sections(tmp_path):
+    deck = INPUTS.parent / "particle_tracing" / "cyclotron_layers.toml"
+    case = tomllib.loads(deck.read_text())
+    case["cyclotron"].update(radial_points=9, poloidal_points=33)
+    case["output"] = dict(directory=str(tmp_path), figures=False)
+    summary = run(case, deck.parent, "qh")["cyclotron"]
+    assert len(summary["sections"]) == 2
+    with np.load(tmp_path / "qh_cyclotron_layers.npz") as data:
+        assert data["B_T"].shape == (2, 9, 33)
+        assert data["contour_in_sampled_range"].all()
+        np.testing.assert_allclose(data["resonant_B_T"], [5.71582, 5.93630], rtol=1e-5)
+    case["field"]["coils"] = str(COILS)
+    with pytest.raises(ValueError, match="without coils"):
+        check(case, deck.parent)
 
 
 def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch, capsys):
