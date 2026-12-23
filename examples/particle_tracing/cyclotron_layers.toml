@@ -1,0 +1,26 @@
+# Cold electron and ion cyclotron layers in the shipped reactor-scale QH equilibrium.
+# Frequencies are illustrative. Both layers use |B| from the same unmodified wout.
+[field]
+wout = "../input_files/wout_QH_simple_scaled.nc"
+scale_to_aries_cs = false
+
+[cyclotron]
+toroidal_angles_deg = [0.0, 45.0]
+radial_points = 65
+poloidal_points = 193
+
+[[cyclotron.resonances]]
+species = "electron"
+frequency_hz = 320e9
+harmonic = 2
+label = "320 GHz electron, h=2"
+
+[[cyclotron.resonances]]
+species = "proton"
+frequency_hz = 90.5e6
+harmonic = 1
+label = "90.5 MHz proton, h=1"
+
+[output]
+prefix = "qh"
+figures = true
