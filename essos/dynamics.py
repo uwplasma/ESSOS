@@ -1215,15 +1215,32 @@ class _CollisionKick(diffrax.AbstractTerm):
 class _DriftBeforeKick(diffrax.LocalLinearInterpolation):
     """The state inside a split step: linear in time, but for the change of velocity by the kick, which comes over the last
     1e-3 of the step. A speed between those before and after a kick is not one of the distribution: slow particles would be
-    too few. The short ramp gives a stop on the speed a time that can be found and differentiated."""
+    too few. The short ramp gives a stop on the speed a time that can be found and differentiated, and finishes a
+    dtype-aware endpoint-rounding tolerance before ``self.t1`` so saves within that tolerance of the step end (including
+    1000-step FP64 cumulative ``k * dt`` saves) get the full kick once. Strictly at ``t0 == self.t1`` when saturated above
+    the ramp, a zero-primal surrogate preserves the ramp slope so Newton event root-finding starting at ``self.t1`` stays
+    nonsingular without affecting interior plateau derivatives."""
     kick: jax.Array
 
     def evaluate(self, t0, t1=None, left=True):
         if t1 is not None:
             return self.evaluate(t1) - self.evaluate(t0)
-        ramp = 1e-3*(self.t1 - self.t0)
-        done = 1 + (t0 - self.t1)/jnp.where(ramp > 0, ramp, 1.)
-        return super().evaluate(t0) + jnp.maximum(done, 0.)*self.kick
+        ramp = jnp.maximum(1e-3*(self.t1 - self.t0), 0.)
+        eps = jnp.finfo(jnp.result_type(ramp, t0 - self.t1)).eps
+        scale = jnp.maximum(jnp.abs(self.t0), jnp.maximum(jnp.abs(t0), jnp.abs(self.t1)))
+        tol = jnp.minimum(jax.lax.stop_gradient(256.*eps*scale), 5e-2*ramp)
+        t_start = self.t1 - ramp
+        t_end = self.t1 - tol
+        width = t_end - t_start
+        safe_width = jnp.where(width > 0, width, 1.)
+        raw = jnp.where(width > 0, (t0 - t_start)/safe_width, jnp.where(t0 >= t_end, 1., 0.))
+        done = jnp.clip(raw, 0., 1.)
+        # Strictly at t0 == self.t1 (when raw > 1 so clip is saturated with zero derivative), preserve the ramp slope
+        # so Newton event root-finding starting at self.t1 is nonsingular without perturbing interior plateau or t_end AD.
+        at_step_end = (width > 0) & (raw > 1.) & (t0 == self.t1)
+        delta = t0 - self.t1
+        done = done + jnp.where(at_step_end, (delta - jax.lax.stop_gradient(delta))/jax.lax.stop_gradient(safe_width), 0.)
+        return super().evaluate(t0) + done*self.kick
 
 
 def _split_step_interpolation(y0, y_gc, y1):
