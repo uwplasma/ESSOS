@@ -855,7 +855,11 @@ class Vmec():
             Rb, Zb, dR, dZ, d2R, d2Z = self._boundary_rz(theta, phi)
             slope = -(R - Rb) * dR - (Z - Zb) * dZ
             curvature = dR**2 + dZ**2 - (R - Rb) * d2R - (Z - Zb) * d2Z
-            return theta - slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2), None
+            # Far from the LCFS a nearly flat distance minimum can send Newton
+            # to the opposite side of the section. Limit each step to half a grid cell.
+            step = slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2)
+            limit = jnp.pi / grid.size
+            return theta - jnp.clip(step, -limit, limit), None
 
         theta, _ = lax.scan(newton, theta, None, length=4)
         Rb, Zb, dR, dZ = self._boundary_rz(theta, phi)[:4]
