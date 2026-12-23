@@ -987,3 +987,103 @@ def test_split_step_increment_includes_the_kick_only_at_the_end():
     step = _DriftBeforeKick(t0=0., t1=1., **data)
     np.testing.assert_allclose(step.evaluate(0.25, 0.75), 0.5 * drift)
     np.testing.assert_allclose(step.evaluate(0.75, 1.), end - 0.75 * drift)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("t_end,dt", [(1e-4, 1e-4), (1e3, 1e3)])
+def test_drift_before_kick_end_is_exact_within_ulps_and_clamped(dtype, t_end, dt):
+    """Evaluating within +/-100 ULPs of t1 (inside the dtype-aware endpoint-rounding tolerance) returns the exact full
+    kick with no overshoot or ramp under-counting."""
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    np_dtype = np.dtype(dtype)
+    t_start = np_dtype.type(t_end - dt)
+    t_end_v = np_dtype.type(t_end)
+    y0 = jnp.array([0., 0., 0., 1., 0.5], dtype=dtype)
+    kick = jnp.array([0., 0., 0., 0.25, -0.15], dtype=dtype)
+    y1 = y0 + kick
+    step = _DriftBeforeKick(t0=dtype(t_start), t1=dtype(t_end_v), **_split_step_interpolation(y0, y0, y1))
+
+    for n_ulps in (0, -1, 1, -10, 10, -100, 100):
+        tq = t_end_v
+        target = np_dtype.type(np.inf if n_ulps > 0 else -np.inf)
+        for _ in range(abs(n_ulps)):
+            tq = np.nextafter(tq, target)
+        np.testing.assert_array_equal(np.asarray(step.evaluate(dtype(tq))), np.asarray(y1))
+
+    ramp = np_dtype.type(1e-3 * (t_end_v - t_start))
+    vals = [float(step.evaluate(dtype(t_end_v - np_dtype.type(f) * ramp))[3] - y0[3]) / float(kick[3])
+            for f in (0.9, 0.5, 0.1)]
+    assert 0.0 < vals[0] < vals[1] < vals[2] < 1.0
+    for tq in (t_start, np_dtype.type(t_end_v - ramp), np_dtype.type(t_end_v - np_dtype.type(2.0) * ramp)):
+        np.testing.assert_array_equal(np.asarray(step.evaluate(dtype(tq))), np.asarray(y0))
+
+
+def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad():
+    """FP64 cumulative t1 = prev + dt vs t0 = k * dt over 1000 steps stays within the endpoint-rounding tolerance and
+    gets the exact full kick (unbounded FP32 cumulative drift can still exceed the ramp-capped tolerance); short/zero
+    steps stay finite under jax.jit and jax.grad, and the Newton slope surrogate applies strictly at t0 == self.t1."""
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    y0 = jnp.array([0., 0., 0., 1., 0.5])
+    kick = jnp.array([0., 0., 0., 0.25, -0.15])
+    y1 = y0 + kick
+    data = _split_step_interpolation(y0, y0, y1)
+
+    dt = np.float64(1.2345678901234567e-7)
+    t_prev = np.float64(0.0)
+    for k in range(1, 1001):
+        t_curr = np.float64(t_prev + dt)
+        t_save = np.float64(k * dt)
+        step = _DriftBeforeKick(t0=jnp.float64(t_prev), t1=jnp.float64(t_curr), **data)
+        np.testing.assert_array_equal(np.asarray(step.evaluate(jnp.float64(t_save))), np.asarray(y1))
+        t_prev = t_curr
+
+    def eval_v(t_query, ts, te, k_vec):
+        st = _DriftBeforeKick(t0=ts, t1=te, y0=y0, y1=y0, kick=k_vec)
+        return st.evaluate(t_query)[3]
+
+    jval = jax.jit(eval_v)
+    jgrad = jax.jit(jax.grad(eval_v, argnums=(0, 1, 2, 3)))
+    for t_end, step_dt in ((1.0, 1e-12), (1.0, 1e-15), (1e3, 1e-12), (1.0, 0.0), (0.0, 0.0)):
+        ts, te = jnp.float64(t_end - step_dt), jnp.float64(t_end)
+        for tq in (ts, jnp.float64(0.5 * (t_end - step_dt + t_end)), te):
+            assert np.isfinite(float(jval(tq, ts, te, kick)))
+            assert all(np.all(np.isfinite(np.asarray(g))) for g in jgrad(tq, ts, te, kick))
+        np.testing.assert_array_equal(float(jval(te, ts, te, kick)), float(y1[3]))
+
+    # Smooth derivative inside the ramp matches central differences.
+    ts, te = jnp.float64(1e-4 - 1e-7), jnp.float64(1e-4)
+    ramp = 1e-3 * 1e-7
+    tq = jnp.float64(1e-4 - 0.5 * ramp)
+    g0 = float(jgrad(tq, ts, te, kick)[0])
+    h = 1e-4 * ramp
+    fd0 = (float(jval(tq + h, ts, te, kick)) - float(jval(tq - h, ts, te, kick))) / (2 * h)
+    np.testing.assert_allclose(g0, fd0, rtol=1e-6)
+
+    # Unit kick, no drift on [0, 1]: check plateau interior, t_end, and exact t1 derivatives.
+    unit_kick = jnp.array([0., 0., 0., 1., 0.])
+    zero = jnp.zeros(5)
+    unit_step = _DriftBeforeKick(t0=jnp.float64(0.0), t1=jnp.float64(1.0), y0=zero, y1=zero, kick=unit_kick)
+    f_unit = lambda t: unit_step.evaluate(t)[3]
+    eps = np.finfo(np.float64).eps
+    tol = min(256.0 * eps * 1.0, 5e-2 * 1e-3)
+    t_end_unit = np.float64(1.0 - tol)
+    width_unit = float(t_end_unit - np.float64(1.0 - 1e-3))
+
+    # (a) Interior of [t_end, t1]: AD time derivative is exact 0.0, matching FD with h = 8*eps.
+    t_interior = jnp.float64(1.0 - 100.0 * eps)
+    h_plat = jnp.float64(8.0 * eps)
+    fd_interior = (float(f_unit(t_interior + h_plat)) - float(f_unit(t_interior - h_plat))) / float(2.0 * h_plat)
+    assert fd_interior == 0.0
+    assert float(jax.grad(f_unit)(t_interior)) == 0.0
+    assert float(jax.jvp(f_unit, (t_interior,), (jnp.float64(1.0),))[1]) == 0.0
+
+    # (b) At t0 == t_end: clip subgradient is not double-counted with the t1 surrogate.
+    g_tend = float(jax.grad(f_unit)(jnp.float64(t_end_unit)))
+    assert 0.0 <= g_tend <= 1.0 / width_unit
+
+    # (c) Strictly at t0 == t1: AD time derivative is exact 1/width (nonsingular for Newton, not doubled).
+    np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
+                               1.0 / width_unit, rtol=1e-12, atol=0.0)
