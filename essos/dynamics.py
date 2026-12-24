@@ -2138,7 +2138,7 @@ class Tracing():
     def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False, build=None):
         """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS or,
         with a singular perturbation, its inner boundary (a second criterion, status 6)."""
-        wave = self.perturbation is not None
+        wave = getattr(self, "perturbation", None) is not None
         axis = wave and self.perturbation.axis_stop_threshold() is not None
         cutoff = build(arrays).perturbation.axis_stop_threshold() if axis else None
         outside = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
@@ -2275,7 +2275,7 @@ class Tracing():
         change adds or removes a crossing or a re-entry, the result jumps (it is finite, not smoothed).
         """
         T, times, ext = self.maxtime, self.times, self.exterior_field
-        wave = self.perturbation is not None
+        wave = getattr(self, "perturbation", None) is not None
         cutoff = self.perturbation.axis_stop_threshold() if wave else None
         lcfs = lambda y: 1.0 - y[0]**2 - y[1]**2
         boundaries, events = (lcfs,), (lcfs,)
