@@ -1604,7 +1604,7 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None, spatial_diffusion=False, collision_solver="diffrax", gpu_kernel=False):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, spatial_diffusion=False, collision_solver="diffrax"):
 
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
@@ -1882,11 +1882,11 @@ class Tracing():
 
         def interval(start, stop):
             def running(state):
-                t, _, _, attempts, _, failed = state
+                t, _, _, attempts, _, _, failed, _ = state
                 return (t < stop) & (attempts < self.max_steps) & ~failed
 
             def trial(state):
-                t, y, proposed, attempts, accepted, _ = state
+                t, y, proposed, attempts, accepted, nonfinite, _, fail_time = state
                 h = jnp.minimum(jnp.minimum(proposed, controller._limit(y, self.args)), stop - t)
                 end = jnp.where(h == stop - t, stop, t + h)
                 orbit, err, _ = ode.erk_step(rhs, t, y, h, ode.DOPRI5_4, unroll=False)
@@ -1900,15 +1900,23 @@ class Tracing():
                     return orbit + kick.vf_prod(end, orbit, self.args, (h, jnp.sqrt(h)*noise))
 
                 new = lax.cond(take, collide, lambda: y)
-                bad = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all() | ~(end > t)
-                return jnp.where(take, end, t), new, next_h, attempts + 1, accepted + take, bad
+                bad_nonfinite = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all()
+                bad = bad_nonfinite | ~(end > t)
+                advance = take & ~bad
+                next_t = jnp.where(advance, end, t)
+                next_y = jnp.where(advance, new, y)
+                next_fail_time = jnp.where(bad, jnp.where(take, end, t), fail_time)
+                return (next_t, next_y, next_h, attempts + 1, accepted + advance,
+                        nonfinite | bad_nonfinite, bad, next_fail_time)
 
             state = lax.while_loop(running, trial, start)
-            return state, jnp.where((state[0] == stop) & ~state[-1], state[1], jnp.nan)
+            return state, jnp.where((state[0] == stop) & ~state[6], state[1], jnp.nan)
 
-        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0, ~jnp.isfinite(initial).all())
-        (t, y, _, _, _, failed), saves = lax.scan(interval, start, self.times[1:])
-        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime)
+        init_nonfinite = ~jnp.isfinite(initial).all()
+        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
+                 init_nonfinite, init_nonfinite, jnp.asarray(jnp.inf, dtype=self.times.dtype))
+        (t, y, _, _, _, nonfinite, failed, _), saves = lax.scan(interval, start, self.times[1:])
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite
 
     def _trajectory_function(self):
         if self.collision_solver == "native":

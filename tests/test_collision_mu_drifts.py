@@ -1312,3 +1312,88 @@ def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad()
     np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
                                1.0 / width_unit, rtol=1e-12, atol=0.0)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and new options are keyword-only."""
+    import inspect
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    for name in ("spatial_diffusion", "collision_solver"):
+        assert inspect.signature(Tracing.__init__).parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD][:-1]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].spatial_diffusion is False
+    assert captured["tracing"].collision_solver == "diffrax"
+    with pytest.raises(TypeError):
+        Tracing(*args, True)
+
+
+def test_native_collisions_nonfinite_kick_preserves_last_finite_state(monkeypatch):
+    """An injected NaN kick sets failed and nonfinite while preserving the last finite state and time."""
+    import essos.dynamics as dyn
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+    orig_kick = dyn._kick_mu
+
+    def nan_kick_after_first(t, y, args, h, dW):
+        out = orig_kick(t, y, args, h, dW)
+        return jnp.where(t > 1.5 * dt, jnp.full_like(out, jnp.nan), out)
+
+    monkeypatch.setattr(dyn, "_kick_mu", nan_kick_after_first)
+    tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                 particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=5,
+                 progress=False, collision_solver="native")
+    assert bool(tr.failed[0]) is True
+    assert bool(tr.nonfinite[0]) is True
+    assert np.all(np.isfinite(np.asarray(tr._end_states[0])))
+    assert np.isfinite(float(tr._end_times[0]))
+    assert 0.0 < float(tr._end_times[0]) < 4 * dt
+
+
+def test_native_collisions_nonfinite_error_distinct_from_max_steps(monkeypatch):
+    """An injected NaN error sets nonfinite=True while keeping the last finite state, distinct from max_steps."""
+    from solvax import ode
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+
+    tr_budget = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                        particles=particles, species=species, maxtime=10 * dt, timestep=dt, times_to_trace=3,
+                        max_steps=1, progress=False, collision_solver="native")
+    assert bool(tr_budget.failed[0]) is True
+    assert bool(tr_budget.nonfinite[0]) is False
+    assert np.all(np.isfinite(np.asarray(tr_budget._end_states[0])))
+
+    monkeypatch.setattr(ode, "error_norm", lambda *args, **kwargs: jnp.asarray(jnp.nan))
+    tr_nan = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                     particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=3,
+                     progress=False, collision_solver="native")
+    assert bool(tr_nan.failed[0]) is True
+    assert bool(tr_nan.nonfinite[0]) is True
+    assert np.all(np.isfinite(np.asarray(tr_nan._end_states[0])))
+    assert float(tr_nan._end_times[0]) == 0.0
