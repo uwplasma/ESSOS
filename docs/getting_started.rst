@@ -27,7 +27,7 @@ Run an example
 CPU, GPU and multi-device defaults
 ----------------------------------
 
-ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, splits the points of ``B_on_surface`` (and so of every normal-field loss) over the devices in memory-bounded chunks, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``~/.cache/essos/xla``.
+ESSOS requests one JAX CPU device per core it may use, shards particles over all devices of the default backend, splits the points of ``B_on_surface`` (and so of every normal-field loss) over the devices in memory-bounded chunks, and enables float64 when a submodule such as ``essos.fields`` is imported. Compiled traces are cached in ``essos/xla/cpus-<n>`` of the user cache directory (``$XDG_CACHE_HOME`` or ``~/.cache`` on Linux, ``~/Library/Caches`` on macOS), one directory per number ``n`` of usable CPUs, when it can be written; otherwise they compile every run.
 
 .. list-table::
    :header-rows: 1
@@ -54,7 +54,7 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - points per chunk from the free device memory (at most 1 GiB, 200 bytes per point and coil node)
      - A smaller chunk to fit a large surface; ``0`` for all points at once
    * - ``ESSOS_XLA_CACHE``
-     - ``~/.cache/essos/xla`` with jaxlib 0.10 or later, off with older jaxlib
+     - ``essos/xla/cpus-<n>`` in the user cache directory, with jaxlib 0.10 or later; off with older jaxlib or no writable cache directory
      - The filesystem is slow or small; empty disables it
    * - ``progress=False`` or ``ESSOS_PROGRESS=0``
      - a progress bar on long traces
@@ -187,8 +187,30 @@ times at ``timestep = 0.1/nu``, and the Ar+ mobility is the same at
 ``timestep = 0.05/nu`` and ``0.2/nu``. ``Tracing`` warns when the
 momentum-transfer rate times the timestep exceeds 0.5 or omega_c times the
 timestep exceeds 0.35, where drift velocities or the gyration frequency err by
-more than 1%. Only elastic collisions are modelled: electron excitation and
-ionisation are not included, so electrons above a few eV are not physical.
+more than 1%. With ``"Ar"``, a constant or a table only elastic collisions are
+modelled, so electrons above a few eV are not physical.
+
+For electrons with excitation and ionisation, give the gas the channels of an
+LXCat text file::
+
+    from essos.background_species import BackgroundSpecies, read_lxcat
+    gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.]), jnp.array([1e22]),
+                            jnp.array([0.026]), cross_sections=[read_lxcat("argon.txt")])
+
+ESSOS ships no such file: download one from www.lxcat.net under its terms and
+cite the database as its header asks. ``electron_collisions`` builds the same
+object from arrays. ``FullOrbitCollisions`` then samples single collisions with
+the null-collision method (Vahedi & Surendra 1995). Scattering is isotropic in
+the centre of mass, so the elastic entry must be the momentum-transfer cross
+section. Ionisation shares the energy above the threshold equally between two
+electrons and follows one of them; the other is neither traced nor counted, so
+averages over the traced electrons are not those of the whole swarm once ionisation
+matters. The largest collision rate is ``nu_max = n * table.max_rate() / sqrt(m)``,
+with the electron mass ``m`` and ``table`` the result of ``read_lxcat``. In a gas
+with a constant cross section the mean energy is 1.2 % too high at
+``timestep = 0.8 / nu_max`` and 3.1 % at ``1.6 / nu_max``; ``Tracing`` rejects a
+``timestep`` above ``2 / nu_max``. Collisions are discrete events, so gradients
+through a trace (reverse mode only) miss the change of the collision probabilities.
 
 The neutral operator is a Fokker-Planck model that matches the momentum-transfer
 rate, so low-field ion mobilities come out within a few percent (Ar+ in Ar at

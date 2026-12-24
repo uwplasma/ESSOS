@@ -7,7 +7,8 @@ from jax import config
 config.update("jax_enable_x64", True)
 from jax import jit
 from solvax import cubic_spline_evaluate
-from essos._cross_sections import _ENERGY_KNOTS_EV, _neutral_tables
+from essos._cross_sections import (  # noqa: F401  electron_collisions and read_lxcat are public here
+    _ENERGY_KNOTS_EV, ElectronCollisions, _neutral_tables, electron_collisions, read_lxcat)
 from essos.constants import ELEMENTARY_CHARGE, EPSILON_0, PROTON_MASS, SPEED_OF_LIGHT
 
 
@@ -29,7 +30,9 @@ class BackgroundSpecies():
     ``cross_sections`` (``None`` for charged species): ``"Ar"`` for the
     tabulated elastic momentum-transfer cross sections, a
     constant [m^2], or an ``(energy_eV, sigma_m2)`` table, which then applies to
-    every charged test particle.
+    every charged test particle. The :class:`ElectronCollisions` of
+    ``read_lxcat`` or ``electron_collisions`` selects Monte Carlo elastic,
+    excitation and ionisation collisions, for electrons in ``FullOrbitCollisions``.
     """
     def __init__(self, number_species, mass_array, charge_array, n_array, T_array, radial_grid=None, cross_sections=None):
         self.number_species = number_species
@@ -42,6 +45,8 @@ class BackgroundSpecies():
         charge_np = np.asarray(charge_array, dtype=np.float64)[:number_species]
         self.has_neutrals = bool(np.any(charge_np == 0.0))
         self.named_gases = tuple(c for c in (cross_sections or ()) if isinstance(c, str))
+        self.monte_carlo = {b: c for b, c in enumerate(cross_sections or ()) if isinstance(c, ElectronCollisions)
+                            and charge_np[b] == 0.0}
         if self.has_neutrals:
             self._sigma_e_spline, self._sigma_i_spline, self._polarizability, self._has_parent_ion = _neutral_tables(
                 number_species, charge_np, cross_sections)

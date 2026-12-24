@@ -114,6 +114,9 @@ def _cache_line(jax):
 def _cache_off():
     if os.environ.get("ESSOS_XLA_CACHE") == "":
         return "ESSOS_XLA_CACHE is empty"
+    import essos.dynamics
+    if essos.dynamics._jaxlib_reloads_cache():
+        return "no writable user cache directory; ESSOS_XLA_CACHE=<directory> names one"
     return "jaxlib < 0.10; ESSOS_XLA_CACHE=<directory> turns it on"
 
 

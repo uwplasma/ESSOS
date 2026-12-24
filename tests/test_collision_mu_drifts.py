@@ -784,7 +784,7 @@ def test_adaptive_mu_model_steps_at_timestep_when_collisions_are_unresolved():
     np.testing.assert_allclose(h, 1e-8, rtol=1e-6)
 
 
-def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_exactly():
+def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_exactly(capsys):
     """Electrons on cold heavy ions over nu_D t = 0.5, where the speed, and so nu, changes by less than 1e-4: every
     step but the last, which ends on the save time, lies between timestep and 0.02 / nu_D (to that 1e-4). Tracing twice gives the same states bit for
     bit, and one marker traced alone gives the state it has in a batch of eight (one noise key per marker)."""
@@ -803,7 +803,9 @@ def test_adaptive_mu_steps_stay_between_timestep_and_the_rate_limit_and_repeat_e
                               stepsize_controller=controller, max_steps=1000, saveat=diffrax.SaveAt(steps=True))
     h = np.diff(np.concatenate([[0.0], np.asarray(sol.ts)[np.isfinite(np.asarray(sol.ts))]]))
     assert (h[:-1] >= tr.timestep * (1 - 1e-9)).all() and (h <= 0.02 / nu * (1 + 1e-4)).all()
-    again, _ = _adaptive_mu_trace(species, particles, 0.5 / nu)
+    # A collisionless kernel request must keep the stochastic step and the same marker keys.
+    again, _ = _adaptive_mu_trace(species, particles, 0.5 / nu, gpu_kernel=True)
+    assert capsys.readouterr().err.count("gpu_kernel=True is not used") == 1
     np.testing.assert_array_equal(again, y)
     one = Particles(X0[None], jnp.full(1, 0.6), charge=-Q, mass=ELECTRON_MASS, energy=1e3 * JOULE_PER_EV)
     one.random_keys = particles.random_keys[3:4]
@@ -844,6 +846,112 @@ def test_adaptive_mu_model_slows_fast_ions_down_as_a_finely_stepped_reference():
     assert abs(va.mean() - drag) < 0.01
 
 
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_a_save_that_the_timestep_does_not_reach_keeps_the_slow_electrons(model):
+    """8000 electrons of the bath's Maxwellian, saved halfway through their second step of nu_s(v_t) dt = 0.2: the fraction
+    below v_t / 2 is the Maxwellian's within 25 % (statistical error 4 %). Speeds between those of two kicks give less
+    than half of it."""
+    from scipy import stats
+    from essos.dynamics import Particles, Tracing
+    particle, species = _electron_in_electron_bath()
+    m, n = particle.mass, 8000
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    nu = float(nu_s_ab(m, particle.charge, 0, vt, X0, species))
+    w = np.random.default_rng(1).normal(scale=np.sqrt(0.5), size=(n, 3))
+    v = np.linalg.norm(w, axis=1)
+    electrons = Particles(initial_xyz=jnp.tile(X0, (n, 1)), initial_vparallel_over_v=jnp.asarray(w[:, 2] / v), mass=m,
+                          charge=particle.charge, energy=jnp.asarray(m * (v * vt)**2 / 2))
+    trace = Tracing(field=FIELD, model=model, particles=electrons, species=species, maxtime=0.6 / nu, timestep=0.2 / nu,
+                    times_to_trace=3, tag_gc=0.0, progress=False)
+    speed = _speed_pitch(model, trace.trajectories[:, 1], m)[0]
+    np.testing.assert_allclose(np.mean(speed < vt / 2), stats.maxwell.cdf(0.5, scale=np.sqrt(0.5)), rtol=0.25)
+
+
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_a_save_on_the_end_of_a_step_has_its_kick_once(model):
+    """Saves at k dt are the states that the solver steps through, also when the added steps round differently."""
+    import diffrax
+    particle, species = _electron_in_electron_bath()
+    vt = float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / particle.mass))
+    dt, n = 0.01 / float(nu_s_ab(particle.mass, particle.charge, 0, vt, X0, species)), 1000
+    keys = jax.random.split(jax.random.PRNGKey(3), 4)
+    steps, saves = (_fixed_step_run(model, _launch(model, vt, 0.3, particle.mass), species, particle, dt, n, keys, saveat)
+                    for saveat in (diffrax.SaveAt(steps=True), diffrax.SaveAt(ts=jnp.arange(1, n + 1) * dt)))
+    size = np.abs(steps[:, :n, 3:]).max((0, 1))
+    np.testing.assert_allclose(saves[:, :, 3:] / size, steps[:, :n, 3:] / size, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed",
+                                   "GuidingCenterCollisionsMuAdaptative"])
+def test_an_electron_reaches_a_boundary_with_the_speed_of_its_last_kick(model):
+    """The drift in a uniform field keeps the speed, so the speed at the crossing is one of the saved speeds (ten saves
+    per step of nu_s dt of order 1e-3), not one between two of them."""
+    from essos.dynamics import Particles, Tracing
+    from essos.surfaces import SurfaceClassifier
+
+    class Plane(SurfaceClassifier):
+        def __init__(self):
+            pass
+
+        def evaluate_xyz(self, xyz):
+            return 0.12 - xyz[2]
+
+    particle, species = _electron_in_electron_bath()
+    electrons = Particles(initial_xyz=X0[None], initial_vparallel_over_v=jnp.array([0.9]), mass=particle.mass,
+                          charge=particle.charge, energy=jnp.array([1000.0 * JOULE_PER_EV]))
+    trace = Tracing(field=FIELD, model=model, particles=electrons, species=species, maxtime=2e-8, timestep=1e-9,
+                    times_to_trace=201, boundary=Plane(), tag_gc=1.0, progress=False)
+    assert trace.stopped.all() and not trace.failed.any()
+    speeds = np.asarray(_speed_pitch(model, trace.trajectories[0], particle.mass)[0])
+    speeds = speeds[np.isfinite(speeds)]
+    end = float(_speed_pitch(model, trace._end_states[0], particle.mass)[0])
+    assert np.ptp(speeds) > 1e-3 * end  # the kicks do change the speed
+    assert np.min(np.abs(speeds - end)) < 1e-9 * end
+
+
+def _speed_stop_trace(model, pitches, maxtime, **options):
+    """1 keV electrons in a uniform field that stop at 0.95 of their launch speed; dt = 1e-8 s, one save per step."""
+    from essos.dynamics import Particles, Tracing
+    particle, species = _electron_in_electron_bath()
+    m, n = particle.mass, len(pitches)
+    limit = 0.95 * float(jnp.sqrt(2 * 1000.0 * JOULE_PER_EV / m))
+    electrons = Particles(initial_xyz=jnp.tile(X0, (n, 1)), initial_vparallel_over_v=pitches, mass=m,
+                          charge=particle.charge, energy=jnp.full(n, 1000.0 * JOULE_PER_EV))
+    speed = lambda y: _speed_pitch(model, y, m)[0] / limit
+    return speed, Tracing(field=FIELD, model=model, particles=electrons, species=species, maxtime=maxtime, timestep=1e-8,
+                          times_to_trace=round(maxtime / 1e-8) + 1, tag_gc=1.0, progress=False,
+                          condition=lambda t, y, args, **kwargs: speed(y) - 1, **options)
+
+
+@pytest.mark.parametrize("model", ["GuidingCenterCollisions", "GuidingCenterCollisionsMuFixed"])
+def test_a_stop_on_the_speed_comes_with_the_kick_that_passes_it(model):
+    """In a uniform field only the kicks change the speed: an electron stops at the end of the first step whose kick
+    takes it below the limit, and this is not a failure."""
+    speed, trace = _speed_stop_trace(model, jnp.array([0.4]), 1e-5)
+    assert trace.stopped.all() and not trace.failed.any()
+    speeds = np.asarray(speed(trace.trajectories[0]))
+    speeds = speeds[np.isfinite(speeds)]
+    assert (speeds > 1).all()
+    np.testing.assert_allclose(speed(trace._end_states[0]), 1, rtol=1e-9)
+    np.testing.assert_allclose(trace._end_times[0] / 1e-8, speeds.size, rtol=0, atol=1.001e-3)
+
+
+@pytest.mark.parametrize("model, mode", [("GuidingCenterCollisions", "reverse"), ("GuidingCenterCollisions", "forward"),
+                                         ("GuidingCenterCollisionsMuFixed", "reverse"),
+                                         ("GuidingCenterCollisionsMuAdaptative", "reverse")])
+def test_a_batch_with_a_stop_on_the_speed_is_differentiable(model, mode):
+    """The end positions of electrons that stop at a kick and of those that do not, against central differences."""
+    import diffrax
+    options = dict(adjoint=diffrax.ForwardMode()) if mode == "forward" else {}
+    pitches, h = jnp.array([0.4, 0.6, -0.3, 0.1]), 1e-6
+    end = lambda xi, **k: _speed_stop_trace(model, xi, 2e-6, **k)[1]._end_states[:, 2]
+    trace = _speed_stop_trace(model, pitches, 2e-6)[1]
+    assert 0 < np.sum(trace.stopped) < 4 and not trace.failed.any()
+    jacobian = (jax.jacfwd if mode == "forward" else jax.jacrev)(lambda xi: end(xi, **options))(pitches)
+    central = (end(pitches + h) - end(pitches - h)) / (2 * h)
+    np.testing.assert_allclose(jacobian, np.diag(central), rtol=1e-6, atol=1e-9)
+
+
 @pytest.mark.slow
 def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     """The Maxwellian of test_collision_steps_keep_the_isotropic_maxwellian, traced by Tracing with
@@ -868,3 +976,114 @@ def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     np.testing.assert_allclose(np.mean((vpar / v)**2), 1 / 3, atol=0.01)
     np.testing.assert_allclose(np.mean(0.5 * m * v**2) / (1000.0 * JOULE_PER_EV), 1.5, atol=0.03)
     np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
+
+
+def test_split_step_increment_includes_the_kick_only_at_the_end():
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    drift = jnp.array([2., 0., 0., 4., 6.])
+    end = drift.at[3:5].add(jnp.array([3., -1.]))
+    data = _split_step_interpolation(jnp.zeros_like(drift), drift, end)
+    step = _DriftBeforeKick(t0=0., t1=1., **data)
+    np.testing.assert_allclose(step.evaluate(0.25, 0.75), 0.5 * drift)
+    np.testing.assert_allclose(step.evaluate(0.75, 1.), end - 0.75 * drift)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("t_end,dt", [(1e-4, 1e-4), (1e3, 1e3)])
+def test_drift_before_kick_end_is_exact_within_ulps_and_clamped(dtype, t_end, dt):
+    """Evaluating within +/-100 ULPs of t1 (inside the dtype-aware endpoint-rounding tolerance) returns the exact full
+    kick with no overshoot or ramp under-counting."""
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    np_dtype = np.dtype(dtype)
+    t_start = np_dtype.type(t_end - dt)
+    t_end_v = np_dtype.type(t_end)
+    y0 = jnp.array([0., 0., 0., 1., 0.5], dtype=dtype)
+    kick = jnp.array([0., 0., 0., 0.25, -0.15], dtype=dtype)
+    y1 = y0 + kick
+    step = _DriftBeforeKick(t0=dtype(t_start), t1=dtype(t_end_v), **_split_step_interpolation(y0, y0, y1))
+
+    for n_ulps in (0, -1, 1, -10, 10, -100, 100):
+        tq = t_end_v
+        target = np_dtype.type(np.inf if n_ulps > 0 else -np.inf)
+        for _ in range(abs(n_ulps)):
+            tq = np.nextafter(tq, target)
+        np.testing.assert_array_equal(np.asarray(step.evaluate(dtype(tq))), np.asarray(y1))
+
+    ramp = np_dtype.type(1e-3 * (t_end_v - t_start))
+    vals = [float(step.evaluate(dtype(t_end_v - np_dtype.type(f) * ramp))[3] - y0[3]) / float(kick[3])
+            for f in (0.9, 0.5, 0.1)]
+    assert 0.0 < vals[0] < vals[1] < vals[2] < 1.0
+    for tq in (t_start, np_dtype.type(t_end_v - ramp), np_dtype.type(t_end_v - np_dtype.type(2.0) * ramp)):
+        np.testing.assert_array_equal(np.asarray(step.evaluate(dtype(tq))), np.asarray(y0))
+
+
+def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad():
+    """FP64 cumulative t1 = prev + dt vs t0 = k * dt over 1000 steps stays within the endpoint-rounding tolerance and
+    gets the exact full kick (unbounded FP32 cumulative drift can still exceed the ramp-capped tolerance); short/zero
+    steps stay finite under jax.jit and jax.grad, and the Newton slope surrogate applies strictly at t0 == self.t1."""
+    from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
+
+    y0 = jnp.array([0., 0., 0., 1., 0.5])
+    kick = jnp.array([0., 0., 0., 0.25, -0.15])
+    y1 = y0 + kick
+    data = _split_step_interpolation(y0, y0, y1)
+
+    dt = np.float64(1.2345678901234567e-7)
+    t_prev = np.float64(0.0)
+    for k in range(1, 1001):
+        t_curr = np.float64(t_prev + dt)
+        t_save = np.float64(k * dt)
+        step = _DriftBeforeKick(t0=jnp.float64(t_prev), t1=jnp.float64(t_curr), **data)
+        np.testing.assert_array_equal(np.asarray(step.evaluate(jnp.float64(t_save))), np.asarray(y1))
+        t_prev = t_curr
+
+    def eval_v(t_query, ts, te, k_vec):
+        st = _DriftBeforeKick(t0=ts, t1=te, y0=y0, y1=y0, kick=k_vec)
+        return st.evaluate(t_query)[3]
+
+    jval = jax.jit(eval_v)
+    jgrad = jax.jit(jax.grad(eval_v, argnums=(0, 1, 2, 3)))
+    for t_end, step_dt in ((1.0, 1e-12), (1.0, 1e-15), (1e3, 1e-12), (1.0, 0.0), (0.0, 0.0)):
+        ts, te = jnp.float64(t_end - step_dt), jnp.float64(t_end)
+        for tq in (ts, jnp.float64(0.5 * (t_end - step_dt + t_end)), te):
+            assert np.isfinite(float(jval(tq, ts, te, kick)))
+            assert all(np.all(np.isfinite(np.asarray(g))) for g in jgrad(tq, ts, te, kick))
+        np.testing.assert_array_equal(float(jval(te, ts, te, kick)), float(y1[3]))
+
+    # Smooth derivative inside the ramp matches central differences.
+    ts, te = jnp.float64(1e-4 - 1e-7), jnp.float64(1e-4)
+    ramp = 1e-3 * 1e-7
+    tq = jnp.float64(1e-4 - 0.5 * ramp)
+    g0 = float(jgrad(tq, ts, te, kick)[0])
+    h = 1e-4 * ramp
+    fd0 = (float(jval(tq + h, ts, te, kick)) - float(jval(tq - h, ts, te, kick))) / (2 * h)
+    np.testing.assert_allclose(g0, fd0, rtol=1e-6)
+
+    # Unit kick, no drift on [0, 1]: check plateau interior, t_end, and exact t1 derivatives.
+    unit_kick = jnp.array([0., 0., 0., 1., 0.])
+    zero = jnp.zeros(5)
+    unit_step = _DriftBeforeKick(t0=jnp.float64(0.0), t1=jnp.float64(1.0), y0=zero, y1=zero, kick=unit_kick)
+    f_unit = lambda t: unit_step.evaluate(t)[3]
+    eps = np.finfo(np.float64).eps
+    tol = min(256.0 * eps * 1.0, 5e-2 * 1e-3)
+    t_end_unit = np.float64(1.0 - tol)
+    width_unit = float(t_end_unit - np.float64(1.0 - 1e-3))
+
+    # (a) Interior of [t_end, t1]: AD time derivative is exact 0.0, matching FD with h = 8*eps.
+    t_interior = jnp.float64(1.0 - 100.0 * eps)
+    h_plat = jnp.float64(8.0 * eps)
+    fd_interior = (float(f_unit(t_interior + h_plat)) - float(f_unit(t_interior - h_plat))) / float(2.0 * h_plat)
+    assert fd_interior == 0.0
+    assert float(jax.grad(f_unit)(t_interior)) == 0.0
+    assert float(jax.jvp(f_unit, (t_interior,), (jnp.float64(1.0),))[1]) == 0.0
+
+    # (b) At t0 == t_end: clip subgradient is not double-counted with the t1 surrogate.
+    g_tend = float(jax.grad(f_unit)(jnp.float64(t_end_unit)))
+    assert 0.0 <= g_tend <= 1.0 / width_unit
+
+    # (c) Strictly at t0 == t1: AD time derivative is exact 1/width (nonsingular for Newton, not doubled).
+    np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
+                               1.0 / width_unit, rtol=1e-12, atol=0.0)
