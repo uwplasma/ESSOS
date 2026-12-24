@@ -1,6 +1,6 @@
 """ESSOS command line: ``essos case.toml`` (or ``python -m essos case.toml``).
 
-A case file has a [field] table and one or more of [optimize], [qfm], [dipoles] and [trace]; [[species]] tables add a collisional
+A case file has a [field] table and one or more of [optimize], [qfm], [dipoles], [cyclotron] and [trace]; [[species]] tables add a collisional
 background and [output] names the files. Every key has a default unless it is marked required: quantities ESSOS
 defines (alpha mass, charge and energy, tolerances, step limits) are read from the library, coil sizes and penalty
 thresholds are derived from the equilibrium. Relative input paths are read from the folder of the case file,
@@ -91,6 +91,8 @@ KINDS = {
              and all(_number(x) and 0 <= x <= 1 for x in v) and all(a < b for a, b in zip(v, v[1:]))),
     "points": ("a list of [x, y, z] or [s, theta, phi] triples", lambda v: isinstance(v, list) and v != []
                and all(isinstance(p, list) and len(p) == 3 and all(map(_number, p)) for p in v)),
+    "angles": ("a list of angles in degrees", lambda v: isinstance(v, list) and v and all(map(_number, v))),
+    "layers": ("a list of resonance tables", lambda v: isinstance(v, list) and v and all(isinstance(r, dict) for r in v)),
     "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
     "collision_solver": ('"native" or "diffrax"', lambda v: v in ("native", "diffrax")),
     "model": ('"guiding_center", "full_orbit" or "field_line"',
@@ -175,6 +177,12 @@ SCHEMA = {
                                 "native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise"),
         "spatial_diffusion": Key("flag", Library("Tracing", "spatial_diffusion"), "",
                                  "collisions: the cross-field step of the guiding centre (requires coils and species)"),
+    },
+    "cyclotron": {
+        "toroidal_angles_deg": Key("angles", [0.0, 45.0], "deg", "toroidal sections of the equilibrium"),
+        "radial_points": Key("count", 65, "", "radial samples per section"),
+        "poloidal_points": Key("count", 193, "", "poloidal samples per surface"),
+        "resonances": Key("layers", REQUIRED, "", "tables with species, frequency_hz, harmonic and optional label"),
     },
     "qfm": {
         "s": Key("positive", 1.0, "", "flux surface of the wout where the search starts, 0 < s <= 1; it also sets "
@@ -292,8 +300,8 @@ def check(parameters, folder="."):
     field, trace = parameters.get("field", {}), parameters.get("trace")
     if not field:
         raise ValueError("needs a [field] table with wout and/or coils")
-    if not {"optimize", "qfm", "dipoles"} & set(parameters) and trace is None:
-        raise ValueError("needs an [optimize], a [qfm], a [dipoles] or a [trace] table")
+    if not parameters.keys() & {"optimize", "qfm", "dipoles", "cyclotron", "trace"}:
+        raise ValueError("needs an [optimize], [qfm], [dipoles], [cyclotron] or [trace] table")
     for key, path in field.items():
         if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
             raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
@@ -305,6 +313,11 @@ def check(parameters, folder="."):
         raise ValueError("[field] scale_to_aries_cs = true needs wout and no coils: coils have a size of their own")
     if "electric_field" in field and ("wout" not in field or "coils" in field or "optimize" in parameters):
         raise ValueError("[field] electric_field needs wout and no coils: Er is given on its flux surfaces")
+    if "cyclotron" in parameters:
+        from essos.cyclotron import validate_cyclotron
+        if "wout" not in field or "coils" in field or "optimize" in parameters:
+            raise ValueError("[cyclotron] needs a wout without coils or coil optimization")
+        validate_cyclotron(settings("cyclotron", parameters["cyclotron"]))
     if "qfm" in parameters:
         if "wout" not in field or ("coils" not in field and "optimize" not in parameters):
             raise ValueError("[qfm] needs [field] wout, for the start surface, and coils from [field] coils or "
@@ -733,7 +746,9 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
             saved["lost_energies_eV"] = np.asarray(tracing.lost_energies) / constants.ONE_EV
         summary.update(lost=int(lost.sum()), loss_fraction=float(saved["loss_fractions"][-1]))
     failed = saved["failed"]
-    summary["unresolved"] = int(failed.sum())
+    nonfinite = failed & np.asarray(getattr(tracing, "nonfinite", np.zeros(n, bool)))
+    summary["failed"] = int(nonfinite.sum())  # a non-finite state or criterion: neither lost nor confined
+    summary["unresolved"] = int((failed & ~nonfinite).sum())  # the step budget ran out or no step could advance time
     if not lines:
         saved["pitch"] = np.asarray(pitch, dtype=float)
         # Double precision: an energy error of 1e-8 is below the 6e-8 resolution of single precision.
@@ -747,7 +762,7 @@ def trace(o, species, vmec, coils, electric_field, out, field=None):
     if "lost" in summary:
         paths = "field lines" if lines else "orbits"
         unit = {"FieldLineToroidal": "rad", "FieldLineArclength": "m"}.get(model, "s")
-        print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}; loss fraction over resolved "
+        print(f"Lost {summary['lost']} of {n}, unresolved {summary['unresolved']}, failed {summary['failed']}; loss fraction over resolved "
               f"{paths} at {times[-1]:.3g} {unit}: {summary['loss_fraction']:.4g}")
     if not lines and np.isfinite(summary["mean_final_energy_eV"]):
         change = "change" if species else "error"
@@ -902,7 +917,7 @@ def _unused(trace):
 def echo(parameters, device, output):
     """Print the settings the run uses, defaults filled in, before any work starts."""
     print(f"ESSOS case on {device}; settings with the defaults filled in:")
-    for table in ("field", "optimize", "qfm", "dipoles", "trace"):
+    for table in ("field", "optimize", "qfm", "dipoles", "cyclotron", "trace"):
         if table in parameters:
             values = settings(table, parameters[table])
             if table == "trace":
@@ -953,6 +968,17 @@ def run(parameters, folder=".", name="essos"):
                 t = time.perf_counter()
                 coils = optimize(settings("optimize", parameters["optimize"]), vmec, out)
                 out.summary["wall_time_s"]["optimize"] = time.perf_counter() - t
+            if "cyclotron" in parameters:
+                from essos.cyclotron import run_cyclotron
+                from essos.tasks import Heartbeat
+                t = time.perf_counter()
+                with Heartbeat("cyclotron"):
+                    out.summary["cyclotron"] = run_cyclotron(
+                        vmec, settings("cyclotron", parameters["cyclotron"]), out, equilibrium=Path(files["wout"]).name)
+                for section in out.summary["cyclotron"]["sections"]:
+                    print(f"Section {section['toroidal_angle_deg']:g} deg, "
+                          f"|B| = {section['b_min_T']:.5g} to {section['b_max_T']:.5g} T.")
+                out.summary["wall_time_s"]["cyclotron"] = time.perf_counter() - t
             if "qfm" in parameters:
                 t = time.perf_counter()
                 qfm(settings("qfm", parameters["qfm"]), vmec, coils, out)

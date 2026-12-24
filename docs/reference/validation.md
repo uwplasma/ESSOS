@@ -21,6 +21,7 @@ marked `slow` in the nightly job).
 | Energy and toroidal canonical momentum in axisymmetry | Exact invariants | `test_boozer.py` |
 | Bounce period of a trapped orbit | Pendulum period | `test_boozer.py` |
 | Alpha slowing down on electrons | Spitzer time (Stix 1972) | `test_boozer.py` |
+| Fast-ion power to electrons and ions | Critical-energy split (Stix 1972); zero exchange for a Maxwellian; closed balance in watts | `test_heating.py` |
 | Deflection rate | Rutherford pitch decay; decay of a Maxwellian flow | `test_background_species.py` |
 | Coulomb logarithm | NRL Plasma Formulary (2019), per species pair | `test_background_species.py` |
 | Collisional drift and diffusion in $(v_\parallel, \mu)$ | Velocity-space tensor and its divergence; zero flux for a Maxwellian | `test_collision_mu_drifts.py` |

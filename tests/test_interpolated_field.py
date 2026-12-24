@@ -70,7 +70,8 @@ def test_pytree_grad_and_tracing(field):
     # rtol, not ==: two compilations of the same sum may round differently (1 ulp on GPU with JAX 0.8.2)
     np.testing.assert_allclose(jax.jit(lambda g: g.AbsB(point))(jax.tree_util.tree_unflatten(tree, leaves)), f.AbsB(point),
                                rtol=1e-15)
-    assert jnp.all(jnp.isfinite(jax.grad(lambda g: g.AbsB(point))(f).table))
+    grad = jax.grad(lambda g: g.AbsB(point))(f).coefficients
+    np.testing.assert_allclose(jnp.vdot(grad, f.coefficients), f.AbsB(point), rtol=1e-12)
     # births committed to one device while the orbits are split over several
     births = jax.device_put(jnp.array([[1.75, 0.0, 0.0], [1.8, 0.0, 0.0]]), jax.devices()[0])
     particles = Particles(initial_xyz=births, energy=3.5e6 * 1.602e-19 / 100)
@@ -184,7 +185,7 @@ def test_periodic_exclusion_fill_and_both_cell_faces(monkeypatch, guard):
     monkeypatch.setattr("essos.fields._inside", lambda *args: inside)
     field = InterpolatedField(table=table, exclude=object(), guard=guard)
     # The unique nearest exterior node to plane zero is across the periodic seam.
-    np.testing.assert_array_equal(field.table[0], table[-1])
+    np.testing.assert_allclose(field.table[0], table[-1], rtol=1e-13)
     valid = np.ones(16)
     valid[:3 + guard] = 0
     valid[-1 - guard:] = 0
@@ -199,3 +200,26 @@ def test_invalid_exclusion_grid(monkeypatch):
         InterpolatedField(exclude=object(), guard=-1)
     with pytest.raises(ValueError, match="exterior grid nodes"):
         InterpolatedField(exclude=object())
+
+
+def test_spline_updates_and_node_gradients(field, tmp_path):
+    import equinox as eqx
+
+    f = InterpolatedField(field, nr=8, nz=8, nphi=12, **BOX)
+    point = jnp.array([1.7, 0.1, 0.05])
+    moved = eqx.tree_at(lambda g: g.coefficients, f, 2*f.coefficients)
+    moved.save(tmp_path / "moved.npz")
+    loaded = InterpolatedField.load(tmp_path / "moved.npz")
+    np.testing.assert_allclose(loaded.B(point), moved.B(point), rtol=1e-12, atol=1e-14)
+    with pytest.raises(AttributeError):
+        f.table = 2*f.table
+
+    def loss(nodes):
+        return InterpolatedField(table=nodes, **BOX).AbsB(point)
+
+    nodes = f.table
+    direction = jax.random.normal(jax.random.key(0), nodes.shape)
+    h = 1.e-5
+    fd = (loss(nodes + h*direction) - loss(nodes - h*direction))/(2*h)
+    assert abs(fd) > 1.e-5
+    np.testing.assert_allclose(jnp.vdot(jax.jit(jax.grad(loss))(nodes), direction), fd, rtol=1e-8)

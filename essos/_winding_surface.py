@@ -1,6 +1,7 @@
 """Geometry and sampled dipole response for winding-surface optimization."""
 
 import jax
+import solvax  # noqa: F401  Install CPU hang guards before JAX traces these kernels.
 import jax.numpy as jnp
 
 from essos.constants import mu_0

@@ -5,6 +5,7 @@ The current potential is ``Phi = sum_j c_j sin(m_j theta - n_j phi) + G phi / (2
 ``f_B + lam f_K`` with ``f_B = int (B.n)^2 dA`` on the plasma surface and ``f_K = int |K|^2 dA``.
 """
 import jax
+import solvax  # noqa: F401  Install CPU hang guards before JAX traces these kernels.
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 

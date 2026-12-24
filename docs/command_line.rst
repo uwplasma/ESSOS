@@ -46,7 +46,9 @@ to include the local cross-field displacement from Coulomb collisions. The defau
 only. The spatial step uses divergence-form diffusion at fixed speed and pitch.
 For position noise matrix S, its Itô drift is the divergence of :math:`D = SS^T/2`.
 This requires differentiable field and background profiles and preserves the
-perpendicular energy during the displacement. Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+perpendicular energy during the displacement. The background plasma is taken to
+be at rest, so the collisional cross-field step does not include an E×B drift.
+Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
 because the displacement changes the number of random increments per step.
 
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
@@ -59,6 +61,32 @@ Tracing falls back to the default ``"diffrax"`` for non-Cartesian fields, stoppi
 differentiated traces, or state and time arrays outside the default JAX precision. The two
 solvers use different random paths for a given seed. Compare statistics over many particles.
 
+Cyclotron resonance layers
+--------------------------
+
+Run ``essos examples/particle_tracing/cyclotron_layers.toml`` to plot where
+electron and ion cyclotron resonances fall in two sections of a QH equilibrium.
+The companion Python driver reads the same input. For a different device, set
+``wout``, keep ``scale_to_aries_cs = false`` to retain its physical field, and
+change the toroidal angles and the frequencies in Hz.
+
+Each ``[[cyclotron.resonances]]`` entry specifies a species, frequency and
+positive harmonic. In the cold, zero parallel Doppler shift limit the target
+field in tesla is :math:`2 \pi m f / (n |q|)`. The electron example uses
+the second harmonic and the proton example uses the fundamental. Compare
+the sampled field range with the target before interpreting a missing line.
+The ``cyclotron_layers.npz`` archive records the grid, field strength and
+target fields. The PNG shows the resonance contours on the flux surfaces.
+
+These contours locate candidate ECRH and ICRH layers. They cannot establish
+wave accessibility, polarization, absorption or heating. See the
+`HSX electron cyclotron design <https://wippl.wisc.edu/wp-content/uploads/2025/12/Geiger_HSXPlansFor70GHzECRH.pdf>`_
+and `Kazakov et al. on ion cyclotron resonance <https://juser.fz-juelich.de/record/283655/files/Kazakov_HC-1.pdf>`_.
+The example frequencies suit the supplied QH field.
+
+Case file checks
+----------------
+
 Units are in the key names (``time_s``, ``energy_eV``, ``density_m3``). Relative input paths are read from the folder of
 the case file.
 
@@ -69,7 +97,7 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, ``[qfm]``, ``[dipoles]``, ``[cyclotron]`` or ``[trace]``
   table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
 - ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
@@ -137,8 +165,8 @@ code 1 and a message that names the failed particles.
     mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
     ``max_abs_B_dot_n_over_B`` on the QFM surface.
 ``trace``
-    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
-    ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
+    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched``,
+    ``unresolved`` (the step budget ran out) and ``failed`` (a non-finite state or criterion); for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
     and ``max_relative_energy_change``.
 
 The arrays of ``trace.npz``, with ``n`` the number of particles or lines and ``m`` the number of saved times:
@@ -319,6 +347,17 @@ max_steps               1000000                                     steps after 
 collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
 spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
+
+``[cyclotron]``
+
+===================  ===========  ====  ==============================================================
+key                  default      unit  meaning
+===================  ===========  ====  ==============================================================
+toroidal_angles_deg  [0.0, 45.0]  deg   toroidal sections of the equilibrium
+radial_points        65                 radial samples per section
+poloidal_points      193                poloidal samples per surface
+resonances           required           tables with species, frequency_hz, harmonic and optional label
+===================  ===========  ====  ==============================================================
 
 ``[qfm]``
 

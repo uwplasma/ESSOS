@@ -500,7 +500,9 @@ class Vmec():
     its largest amplitude over the radial grid is below that fraction of the
     table's largest: R and Z for the geometry modes, and ``|B|``, sqrt(g) and the
     B components for the Nyquist modes. Evaluation cost scales with the
-    number of modes kept.
+    number of modes kept. Use 0 for particle losses: in nearly symmetric fields
+    they come mostly from the small symmetry-breaking modes, which a cut
+    relative to the largest mode changes.
     """
     coordinates = "vmec"
 
@@ -853,7 +855,11 @@ class Vmec():
             Rb, Zb, dR, dZ, d2R, d2Z = self._boundary_rz(theta, phi)
             slope = -(R - Rb) * dR - (Z - Zb) * dZ
             curvature = dR**2 + dZ**2 - (R - Rb) * d2R - (Z - Zb) * d2Z
-            return theta - slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2), None
+            # Far from the LCFS a nearly flat distance minimum can send Newton
+            # to the opposite side of the section. Limit each step to half a grid cell.
+            step = slope / jnp.where(curvature > 0, curvature, dR**2 + dZ**2)
+            limit = jnp.pi / grid.size
+            return theta - jnp.clip(step, -limit, limit), None
 
         theta, _ = lax.scan(newton, theta, None, length=4)
         Rb, Zb, dR, dZ = self._boundary_rz(theta, phi)[:4]
@@ -928,7 +934,7 @@ class Vmec():
 class NearAxisField(MagneticField):
     """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
 
-    For a pyqsc_jax.near_axis.near_axis instance, use the first-order
+    For a near_axis instance of pyqsc_jax or nearax, its new name, use the first-order
     magnitude at the helical angle and express both tensors in ordinary
     Boozer coordinates. Other providers, including subclasses, must supply
     ordinary Boozer components, magnitude and Jacobian themselves.
@@ -942,8 +948,8 @@ class NearAxisField(MagneticField):
         self.nfp = qsc.nfp
         # A pyQSC instance already has its defining module loaded. Avoid
         # importing an optional dependency for unrelated providers.
-        module = sys.modules.get("pyqsc_jax.near_axis")
-        if type(qsc) is not getattr(module, "near_axis", None):
+        modules = [sys.modules.get(f"{name}.near_axis") for name in ("nearax", "pyqsc_jax")]
+        if type(qsc) not in [getattr(module, "near_axis", None) for module in modules]:
             self.B_covariant = qsc.B_covariant
             self.B_contravariant = qsc.B_contravariant
             self.AbsB = qsc.AbsB
@@ -1682,11 +1688,25 @@ class InterpolatedField(MagneticField):
             bad = bad | np.roll(bad, -1, axis=0)
             self.valid = 1. - jnp.asarray(bad[:, :-1, :-1] | bad[:, 1:, :-1] | bad[:, :-1, 1:] | bad[:, 1:, 1:])
         self.field = field if exclude is not None and field is not None else None  # direct evaluation inside the guard band
-        self.table = jnp.asarray(table)  # (nphi, nz, nr, 3) node values of (B_R, B_phi, B_Z), mgrid layout
-        nphi, nz, nr, _ = self.table.shape
-        c = jnp.einsum("pi,ijkc->pjkc", _bspline_prefilter(nphi, True), self.table)  # one axis at a time: no large intermediate
+        table = jnp.asarray(table)  # (nphi, nz, nr, 3) node values of (B_R, B_phi, B_Z), mgrid layout
+        nphi, nz, nr, _ = table.shape
+        c = jnp.einsum("pi,ijkc->pjkc", _bspline_prefilter(nphi, True), table)  # one axis at a time: no large intermediate
         c = jnp.einsum("zj,pjkc->pzkc", _bspline_prefilter(nz, False), c)
         self.coefficients = jnp.einsum("rk,pzkc->pzrc", _bspline_prefilter(nr, False), c)
+
+    @property
+    def table(self):
+        """Cylindrical node values reconstructed from the spline coefficients.
+
+        Field gradients are with respect to ``coefficients``. For gradients with respect
+        to node samples, construct ``InterpolatedField(table=nodes, ...)`` inside the loss.
+        Reading this property on a gradient object does not give node sensitivities.
+        """
+        # At a knot the cubic weights are (1, 4, 1)/6. R and Z have ghost coefficients.
+        c = self.coefficients
+        c = (c[:, :, :-2] + 4*c[:, :, 1:-1] + c[:, :, 2:])/6
+        c = (c[:, :-2] + 4*c[:, 1:-1] + c[:, 2:])/6
+        return (jnp.roll(c, 1, axis=0) + 4*c + jnp.roll(c, -1, axis=0))/6
 
     @classmethod
     def around(cls, field, surface, margin=0.05, n=48, **kwargs):
@@ -1711,14 +1731,19 @@ class InterpolatedField(MagneticField):
         return cls(R=d["R"], Z=d["Z"], nfp=int(d["nfp"]), table=d["table"])
 
     def save(self, filename):
-        """Write the node table to ``.npz``, or to a VMEC mgrid ``.nc`` file."""
+        """Write current node samples to ``.npz`` or a VMEC mgrid ``.nc`` file.
+
+        Reloading fits a not-a-knot spline. Edits to individual ghost coefficients
+        that violate this boundary condition can change the fit between nodes.
+        """
+        table = np.asarray(self.table)
         if str(filename).endswith(".nc"):
             from essos.mgrid import MGrid
-            nphi, nz, nr, _ = self.table.shape
+            nphi, nz, nr, _ = table.shape
             g = MGrid(nr=nr, nz=nz, nphi=nphi, nfp=self.nfp, rmin=self.rmin, rmax=self.rmax, zmin=self.zmin, zmax=self.zmax)
-            g.add_field_cylindrical(*np.moveaxis(np.asarray(self.table), -1, 0))
+            g.add_field_cylindrical(*np.moveaxis(table, -1, 0))
             return g.write(filename)
-        np.savez(filename, table=self.table, R=(self.rmin, self.rmax), Z=(self.zmin, self.zmax), nfp=self.nfp)
+        np.savez(filename, table=table, R=(self.rmin, self.rmax), Z=(self.zmin, self.zmax), nfp=self.nfp)
 
     @jit
     def sqrtg(self, points):
@@ -1794,12 +1819,12 @@ class InterpolatedField(MagneticField):
         return _gc_from_jacobian(*self.B_and_dB_by_dX(points))
 
     def _tree_flatten(self):
-        return (self.table, self.coefficients, self.valid), (self.rmin, self.rmax, self.zmin, self.zmax, self.nfp, self.field, self.stellsym)
+        return (self.coefficients, self.valid), (self.rmin, self.rmax, self.zmin, self.zmax, self.nfp, self.field, self.stellsym)
 
     @classmethod
     def _tree_unflatten(cls, aux_data, children):
         obj = object.__new__(cls)
-        obj.table, obj.coefficients, obj.valid = children
+        obj.coefficients, obj.valid = children
         obj.rmin, obj.rmax, obj.zmin, obj.zmax, obj.nfp, obj.field, obj.stellsym = aux_data
         return obj
 
