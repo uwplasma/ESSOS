@@ -1230,3 +1230,33 @@ def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad()
     np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
                                1.0 / width_unit, rtol=1e-12, atol=0.0)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and spatial_diffusion is keyword-only."""
+    import inspect
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    assert inspect.signature(Tracing.__init__).parameters["spatial_diffusion"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params[:-2]]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].spatial_diffusion is False
+    with pytest.raises(TypeError):
+        Tracing(*args, True)
