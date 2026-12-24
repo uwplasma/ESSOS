@@ -105,6 +105,19 @@ optimized = rebuild(result.x)
 
 For current-only optimization, pass names such as `"coil[0].current"`.
 
+`SurfaceRZFourier.free_dofs` works the same way for the plasma boundary. Its
+names are `rc(m,n)` and `zs(m,n)` (and `rs`, `zc` for asymmetric surfaces),
+with `m` the poloidal and `n` the toroidal mode number in units of `nfp`;
+print `surface.dof_names` to list them. Modes that are not named keep their
+starting values.
+
+```python
+start, rebuild = surface.free_dofs("rc(0,0)", "rc(1,0)")
+```
+
+`python examples/simple_examples/free_surface_dofs.py` fits the major radius
+of a torus to the volume in the adjacent TOML file with `rc(1,0)` and `zs(1,0)` held fixed.
+
 Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
 a circular coil’s axial position and current while holding its radius fixed.
 The TOML file beside the driver sets the targets and free variables.

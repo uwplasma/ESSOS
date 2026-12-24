@@ -10,7 +10,7 @@ pumping. Install the solver with
 pip install "essos[ash]"
 ```
 
-The ESSOS core already requires `solvax>=0.38.0`. The source is `essos/ash.py`.
+The ESSOS core already requires `solvax>=0.44.1`. The source is `essos/ash.py`.
 
 ## Model
 
