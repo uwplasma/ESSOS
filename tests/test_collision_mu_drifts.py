@@ -1347,12 +1347,14 @@ def test_tracing_positional_gpu_kernel_order(monkeypatch):
 
 
 def test_native_collisions_nonfinite_kick_preserves_last_finite_state(monkeypatch):
-    """An injected NaN kick sets failed and nonfinite while preserving the last finite state and time."""
+    """An injected NaN kick on step 2 keeps _end_times at the good save, sets failure_times to the failed trial,
+    and keeps the good save resolved in loss_fraction (including across particle batching)."""
     import essos.dynamics as dyn
     from essos.dynamics import Particles, Tracing
 
     electron, species = _electron_in_electron_bath()
-    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+    particles = Particles(initial_xyz=jnp.repeat(X0[None, :], 2, axis=0),
+                          initial_vparallel_over_v=jnp.array([0.4, 0.4]),
                           energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
     dt = 1e-8
     orig_kick = dyn._kick_mu
@@ -1364,16 +1366,24 @@ def test_native_collisions_nonfinite_kick_preserves_last_finite_state(monkeypatc
     monkeypatch.setattr(dyn, "_kick_mu", nan_kick_after_first)
     tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
                  particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=5,
-                 progress=False, collision_solver="native")
-    assert bool(tr.failed[0]) is True
-    assert bool(tr.nonfinite[0]) is True
-    assert np.all(np.isfinite(np.asarray(tr._end_states[0])))
-    assert np.isfinite(float(tr._end_times[0]))
-    assert 0.0 < float(tr._end_times[0]) < 4 * dt
+                 particle_batch_size=1, progress=False, collision_solver="native")
+    assert np.all(np.asarray(tr.failed))
+    assert np.all(np.asarray(tr.nonfinite))
+    assert np.all(np.isfinite(np.asarray(tr._end_states)))
+    np.testing.assert_allclose(np.asarray(tr._end_times), dt, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(np.asarray(tr.failure_times), 2 * dt, rtol=1e-12, atol=0.0)
+    assert np.all(np.isfinite(np.asarray(tr.trajectories[:, 1, :])))
+    assert np.all(np.isnan(np.asarray(tr.trajectories[:, 2:, :])))
+
+    # failure_times == 2*dt > dt, so the good save at t=dt stays resolved in loss_fraction.
+    loss_frac, n_lost, *_ = tr.loss_fraction(r_max=100.0)
+    assert int(n_lost) == 0
+    np.testing.assert_allclose(np.asarray(loss_frac[:2]), 0.0, rtol=0.0, atol=0.0)
+    assert np.all(np.isnan(np.asarray(loss_frac[2:])))
 
 
 def test_native_collisions_nonfinite_error_distinct_from_max_steps(monkeypatch):
-    """An injected NaN error sets nonfinite=True while keeping the last finite state, distinct from max_steps."""
+    """Rejected nonfinite error with finite proposed endpoint, initial failure, and max_steps budget exhaustion."""
     from solvax import ode
     from essos.dynamics import Particles, Tracing
 
@@ -1382,18 +1392,77 @@ def test_native_collisions_nonfinite_error_distinct_from_max_steps(monkeypatch):
                           energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
     dt = 1e-8
 
+    # 1. Exhausted budget (max_steps): failed=True, nonfinite=False, failure_times == _end_times.
     tr_budget = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
                         particles=particles, species=species, maxtime=10 * dt, timestep=dt, times_to_trace=3,
                         max_steps=1, progress=False, collision_solver="native")
     assert bool(tr_budget.failed[0]) is True
     assert bool(tr_budget.nonfinite[0]) is False
     assert np.all(np.isfinite(np.asarray(tr_budget._end_states[0])))
+    assert float(tr_budget.failure_times[0]) == float(tr_budget._end_times[0])
 
-    monkeypatch.setattr(ode, "error_norm", lambda *args, **kwargs: jnp.asarray(jnp.nan))
+    # 2. Initial failure (nonfinite initial state before first save): failure_times == _end_times == 0.0.
+    bad_particles = Particles(initial_xyz=jnp.array([[jnp.nan, 0.0, 0.0]]),
+                              initial_vparallel_over_v=jnp.array([0.4]),
+                              energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    tr_init = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                      particles=bad_particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=3,
+                      progress=False, collision_solver="native")
+    assert bool(tr_init.failed[0]) is True
+    assert bool(tr_init.nonfinite[0]) is True
+    assert float(tr_init._end_times[0]) == 0.0
+    assert float(tr_init.failure_times[0]) == 0.0
+    loss_init, *_ = tr_init.loss_fraction(r_max=100.0)
+    assert np.all(np.isnan(np.asarray(loss_init)))
+
+    # 3. Rejected nonfinite error with finite proposed endpoint (take=False, h > dtmin, end > t):
+    #    interval 1 reaches the good save at t=10*dt with proposed > dtmin; on the first trial of interval 2
+    #    (h > dtmin), error_norm returns NaN -> take=False, _end_times==10*dt, failure_times > 10*dt.
+    orig_err = ode.error_norm
+    save1 = 10 * dt
+
+    def nan_error_on_second_interval(err, y, orbit, rtol, atol):
+        # Trigger once y has moved past the first save (at least 10*dt of guiding-center motion).
+        step_size = jnp.linalg.norm(orbit[:3] - y[:3])
+        # On the first step h=dt, step_size is ~v*dt; after reaching save1 with grown h > dtmin, step_size > 1.5*v*dt.
+        return jnp.where(step_size > 1.5e-1, jnp.asarray(jnp.nan, dtype=y.dtype), orig_err(err, y, orbit, rtol, atol))
+
+    monkeypatch.setattr(ode, "error_norm", nan_error_on_second_interval)
     tr_nan = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
-                     particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=3,
+                     particles=particles, species=species, maxtime=2 * save1, timestep=dt, times_to_trace=3,
                      progress=False, collision_solver="native")
     assert bool(tr_nan.failed[0]) is True
     assert bool(tr_nan.nonfinite[0]) is True
     assert np.all(np.isfinite(np.asarray(tr_nan._end_states[0])))
-    assert float(tr_nan._end_times[0]) == 0.0
+    assert float(tr_nan.failure_times[0]) > float(tr_nan._end_times[0])
+    assert float(tr_nan.failure_times[0]) <= 2 * save1
+    assert np.isfinite(float(tr_nan.failure_times[0]))
+
+
+def test_tracing_six_field_backend_compatibility(monkeypatch):
+    """A 6-field _trace backend (without separate fail_time) still sets failure_times=end_time and nonfinite."""
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+
+    def fake_trace(self):
+        n_t = len(self.times)
+        traj = jnp.zeros((1, n_t, 5))
+        events = jnp.array([False])
+        end_time = jnp.array([dt])
+        end_state = jnp.zeros((1, 5))
+        failed = jnp.array([True])
+        nonfinite = jnp.array([True])
+        return traj, events, end_time, end_state, failed, nonfinite
+
+    monkeypatch.setattr(Tracing, "_trace", fake_trace)
+    tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                 particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=5,
+                 progress=False, collision_solver="native")
+    assert bool(tr.failed[0]) is True
+    assert bool(tr.nonfinite[0]) is True
+    np.testing.assert_allclose(float(tr._end_times[0]), dt, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(float(tr.failure_times[0]), dt, rtol=1e-12, atol=0.0)

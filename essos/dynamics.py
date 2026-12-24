@@ -1825,13 +1825,14 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed, *nonfinite = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *extra = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
-        self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
-        self.nonfinite = nonfinite[0] if nonfinite else self.failed & ~jnp.isfinite(end_state).all(-1)
+        fail_time = extra[1] if len(extra) > 1 else end_time
+        self.failure_times = jnp.where(self.failed, fail_time, jnp.inf)
+        self.nonfinite = extra[0] if extra else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1905,7 +1906,8 @@ class Tracing():
                 advance = take & ~bad
                 next_t = jnp.where(advance, end, t)
                 next_y = jnp.where(advance, new, y)
-                next_fail_time = jnp.where(bad, jnp.where(take, end, t), fail_time)
+                trial_fail_time = jnp.where(jnp.isfinite(end) & (end > t), end, t)
+                next_fail_time = jnp.where(bad, trial_fail_time, fail_time)
                 return (next_t, next_y, next_h, attempts + 1, accepted + advance,
                         nonfinite | bad_nonfinite, bad, next_fail_time)
 
@@ -1913,10 +1915,13 @@ class Tracing():
             return state, jnp.where((state[0] == stop) & ~state[6], state[1], jnp.nan)
 
         init_nonfinite = ~jnp.isfinite(initial).all()
+        init_fail_time = jnp.where(init_nonfinite, self.times[0], jnp.asarray(jnp.inf, dtype=self.times.dtype))
         start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
-                 init_nonfinite, init_nonfinite, jnp.asarray(jnp.inf, dtype=self.times.dtype))
-        (t, y, _, _, _, nonfinite, failed, _), saves = lax.scan(interval, start, self.times[1:])
-        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite
+                 init_nonfinite, init_nonfinite, init_fail_time)
+        (t, y, _, _, _, nonfinite, failed, fail_time), saves = lax.scan(interval, start, self.times[1:])
+        out_fail_time = jnp.where(
+            failed, fail_time, jnp.where(t < self.maxtime, t, jnp.asarray(jnp.inf, dtype=self.times.dtype)))
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite, out_fail_time
 
     def _trajectory_function(self):
         if self.collision_solver == "native":
