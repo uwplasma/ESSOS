@@ -696,3 +696,104 @@ def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
         moments = data["moments_A_m2"]
         assert moments.shape == data["positions_m"].shape == (32, 3)
         assert np.max(np.linalg.norm(moments, axis=1)) <= 1e5 * (1 + 1e-12)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and perturbation is keyword-only."""
+    import inspect
+    import jax.numpy as jnp
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    assert inspect.signature(Tracing.__init__).parameters["perturbation"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params[:-2]]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].perturbation is None
+    with pytest.raises(TypeError):
+        Tracing(*args, None)
+
+
+@pytest.mark.parametrize("signgs", [-1, 1])
+def test_cli_boozer_preserves_scaled_bmns_and_flux_sign(tmp_path, monkeypatch, signgs):
+    """CLI model='boozer' preserves scaled bmns_b for asymmetric equilibria and matches BoozerField flux sign."""
+    import sys
+    import types
+    from netCDF4 import Dataset
+    from essos.__main__ import settings, trace_in_boozer_coordinates
+
+    wout = tmp_path / "wout_asym.nc"
+    phi_edge = -2.4
+    with Dataset(wout, "w") as nc:
+        nc.createDimension("radius", 3)
+        phi = nc.createVariable("phi", "f8", ("radius",))
+        phi[:] = [0.0, 0.5 * phi_edge, phi_edge]
+        sg = nc.createVariable("signgs", "i4", ())
+        sg[...] = signgs
+
+    s = np.linspace(0.05, 0.95, 8)
+    xm = np.array([0, 1])
+    xn = np.array([0, 0])
+    bmnc = np.vstack([np.full_like(s, 5.0), np.zeros_like(s)])
+    bmns = np.vstack([np.zeros_like(s), 0.25 * np.sqrt(s)])
+
+    class FakeBooz:
+        def __init__(self, **kwargs):
+            self.asym = True
+            self.nfp = 1
+            self.s_b = s
+            self.xm_b = xm
+            self.xn_b = xn
+            self.bmnc_b = bmnc
+            self.bmns_b = bmns
+            self.iota = np.full_like(s, 0.4)
+            self.Boozer_G = np.full_like(s, 10.0)
+            self.Boozer_I = np.zeros_like(s)
+
+        def read_wout(self, path, flux=False):
+            pass
+
+        def run(self):
+            pass
+
+    captured = {}
+
+    class StopEarly(RuntimeError):
+        pass
+
+    def fake_trace_boozer(field, *args, **kwargs):
+        captured["field"] = field
+        raise StopEarly()
+
+    monkeypatch.setitem(sys.modules, "booz_xform_jax", types.SimpleNamespace(Booz_xform=FakeBooz))
+    monkeypatch.setattr("essos.boozer.trace_boozer", fake_trace_boozer)
+
+    b_scale, r_scale = 1.5, 2.0
+    out = types.SimpleNamespace(summary={"aries_cs_scaling": {"b_scale": b_scale, "r_scale": r_scale}})
+    opts = settings("trace", {"model": "boozer", "particles": 2, "s": 0.25, "time_s": 1e-6})
+    with pytest.raises(StopEarly):
+        trace_in_boozer_coordinates(opts, None, out, None, str(wout))
+
+    field = captured["field"]
+    assert field.sine_coef is not None
+    expected_dpsi_ds = (phi_edge / (2 * np.pi)) * r_scale * r_scale * b_scale
+    assert float(field.psi0) == pytest.approx(signgs * expected_dpsi_ds, rel=1e-12)
+    # Sine-only (m=1, n=0) mode: B(s, pi/2, 0) - B(s, -pi/2, 0) = 2 * b_scale * 0.25 * sqrt(s).
+    b_plus = float(field.modB(0.25, np.pi / 2, 0.0))
+    b_minus = float(field.modB(0.25, -np.pi / 2, 0.0))
+    assert b_plus - b_minus == pytest.approx(2.0 * b_scale * 0.25 * np.sqrt(0.25), rel=1e-6)

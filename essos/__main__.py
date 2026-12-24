@@ -849,9 +849,14 @@ def trace_in_boozer_coordinates(o, vmec, out, wave, wout):
     b, a = scale.get("b_scale", 1.0), scale.get("r_scale", 1.0)
     with Dataset(wout) as nc:
         dpsi_ds = float(nc.variables["phi"][-1]) / (2 * np.pi) * a * a * b
+        signgs = int(nc.variables["signgs"][:]) if "signgs" in nc.variables else -1
+    sine = getattr(booz, "bmns_b", None)
+    if bool(getattr(booz, "asym", False)) and sine is None:
+        raise ValueError("Asymmetric Boozer transform requires bmns_b")
+    bmns = None if sine is None else np.asarray(sine) * b
     field = BoozerField.from_booz(booz.s_b, np.asarray(booz.bmnc_b) * b, booz.xm_b, booz.xn_b, booz.iota,
                                   np.asarray(booz.Boozer_G) * a * b, np.asarray(booz.Boozer_I) * a * b,
-                                  dpsi_ds=dpsi_ds, nfp=int(booz.nfp), angle_grid=None)
+                                  dpsi_ds=dpsi_ds, nfp=int(booz.nfp), bmns=bmns, angle_grid=None, signgs=signgs)
     print(f"Preparing {n} particle starts.")
     s = np.resize(o["s"], n)
     angles = np.zeros((2, n))

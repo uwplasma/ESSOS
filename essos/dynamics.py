@@ -1580,7 +1580,7 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None, perturbation=None, gpu_kernel=False):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, perturbation=None):
 
         if perturbation is not None:
             from essos.perturbations import GuidingCenterPerturbation
