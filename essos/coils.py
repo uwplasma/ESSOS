@@ -1,4 +1,5 @@
 import jax
+import solvax  # noqa: F401  Install CPU hang guards before JAX traces these kernels.
 import numpy as np
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
