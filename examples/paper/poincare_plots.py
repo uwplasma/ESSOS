@@ -47,7 +47,7 @@ phi0_particles = jnp.zeros(nparticles)
 initial_xyz_fieldlines=jnp.array([R0_fieldlines*jnp.cos(phi0_fieldlines), R0_fieldlines*jnp.sin(phi0_fieldlines), Z0_fieldlines]).T
 initial_xyz_particles=jnp.array([R0_particles*jnp.cos(phi0_particles), R0_particles*jnp.sin(phi0_particles), Z0_particles]).T
 
-particles = Particles(initial_xyz=initial_xyz_particles, mass=mass, energy=energy, field=field, min_vparallel_over_v=0.8)
+particles = Particles(initial_xyz=initial_xyz_particles, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, field=field, min_vparallel_over_v=0.8)
 
 # Trace in ESSOS
 # time0 = time()

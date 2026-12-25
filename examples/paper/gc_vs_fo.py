@@ -30,8 +30,8 @@ print("cyclotron period:", cyclotron_period)
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
 
-particles_passing = Particles(initial_xyz=initial_xyz, mass=mass, energy=energy, initial_vparallel_over_v=[0.1], phase_angle_full_orbit=0)
-particles_traped = Particles(initial_xyz=initial_xyz, mass=mass, energy=energy, initial_vparallel_over_v=[0.9], phase_angle_full_orbit=0)
+particles_passing = Particles(initial_xyz=initial_xyz, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, initial_vparallel_over_v=[0.1], phase_angle_full_orbit=0)
+particles_traped = Particles(initial_xyz=initial_xyz, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, initial_vparallel_over_v=[0.9], phase_angle_full_orbit=0)
 particles = particles_passing.join(particles_traped, field=field)
 
 # Tracing parameters

@@ -6,7 +6,7 @@ from jax import block_until_ready, random
 from simsopt import load
 from simsopt.field import (particles_to_vtk, trace_particles, plot_poincare_data)
 from essos.coils import Coils
-from essos.constants import PROTON_MASS, ONE_EV
+from essos.constants import PROTON_MASS, ELEMENTARY_CHARGE, ONE_EV
 from essos.dynamics import Tracing, Particles
 from essos.fields import BiotSavart as BiotSavart_essos
 import matplotlib.pyplot as plt
@@ -38,7 +38,7 @@ initial_vparallel_over_v = random.uniform(random.PRNGKey(42), (nparticles,), min
 
 phis_poincare = [(i/4)*(2*jnp.pi/nfp) for i in range(4)]
 
-particles = Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=initial_vparallel_over_v, mass=mass, energy=energy)
+particles = Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=initial_vparallel_over_v, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy)
 
 # Trace in SIMSOPT
 runtime_SIMSOPT_array = []
