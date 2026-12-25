@@ -139,7 +139,8 @@ run writes the summary, and the other files that its tables ask for:
     Only with ``[trace]``: compressed NumPy arrays, listed below.
 ``case_qfm_surface.json``
     Only with ``[qfm]``: the quadratic-flux-minimizing surface, ``nfp``, ``mpol``, ``ntor``, the mode numbers ``xm``
-    and ``xn`` and the coefficients ``rc`` and ``zs`` in m, as in a wout, and ``volume_m3``.
+    and ``xn`` and the coefficients ``rc`` and ``zs`` in m, as in a wout, ``rs`` and ``zc`` for a surface without
+    stellarator symmetry, and ``volume_m3``.
 ``case_qfm_input.vmec``
     Only with ``[qfm]``: the same surface as the boundary of a vacuum VMEC input (``SurfaceRZFourier.to_vmec``).
 
@@ -167,8 +168,12 @@ code 1 and a message that names the failed particles.
     ``min_coil_coil_distance_m`` and ``min_coil_boundary_distance_m``, and ``linking_number``.
 ``qfm``
     Only with ``[qfm]``: ``s``, ``volume_m3``, ``quadratic_flux_initial`` and ``quadratic_flux_final`` (half the area
-    mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
-    ``max_abs_B_dot_n_over_B`` on the QFM surface.
+    mean of ``(B.n/|B|)^2``) on the search grid, ``quadratic_flux_fine_grid``, ``mean_abs_B_dot_n_over_B`` and
+    ``max_abs_B_dot_n_over_B`` of the QFM surface on the finer ``fine_grid`` (poloidal and toroidal points),
+    ``volume_error``, ``steps``, ``message`` and ``success``, which describe the search only. The finer grid has 96
+    poloidal and ``48 nfp`` toroidal points, or twice the search grid in each direction where that is more; the maximum
+    is over its points, and a value that is not finite is written as ``null``. A warning is printed when the flux on the
+    finer grid is more than 10 times the larger of the search flux and ``tolerance``: the search then needs more points.
 ``trace``
     Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched``,
     ``unresolved`` (the step budget ran out) and ``failed`` (a non-finite state or criterion); for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
@@ -406,8 +411,8 @@ key             default                    unit  meaning
 ==============  =========================  ====  =================================================================================================
 s               1                                flux surface of the wout where the search starts, 0 < s <= 1; it also sets the Fourier resolution
 volume_m3       that of the start surface  m^3   volume enclosed by the QFM surface
-ntheta          32                               poloidal grid points of the quadratic flux
-nphi            16 nfp                           toroidal grid points over the torus
+ntheta          40                               poloidal grid points of the quadratic flux
+nphi            20 nfp                           toroidal grid points over the torus
 max_iterations  50                               Levenberg-Marquardt steps
 tolerance       1e-20                            quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops
 ==============  =========================  ====  =================================================================================================
