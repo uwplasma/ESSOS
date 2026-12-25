@@ -24,8 +24,8 @@ field = BiotSavart(coils)
 nparticles = 1
 mass=PROTON_MASS
 energy=5000*ONE_EV
-cyclotron_frequency = ELEMENTARY_CHARGE*0.3/mass
-print("cyclotron period:", 1/cyclotron_frequency, flush=True)
+cyclotron_period = 2*jnp.pi*mass/(ELEMENTARY_CHARGE*0.3)  # s, in 0.3 T
+print("cyclotron period:", cyclotron_period, flush=True)
 
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
@@ -64,15 +64,15 @@ for method_name, solver_class in adaptive_solvers:
 energies = []
 tracing_times = []
 for n_points_in_gyration in [10, 20, 50, 75, 100, 150, 200]:
-    dt = 1/(n_points_in_gyration*cyclotron_frequency)
-    print(f"Starting Boris trace with {n_points_in_gyration} steps per gyroperiod.", flush=True)
+    dt = cyclotron_period/n_points_in_gyration
+    print(f"Starting Boris trace with {n_points_in_gyration} target steps per proton gyroperiod at 0.3 T.", flush=True)
     time0 = time()
     tracing = Tracing(field=field, model='FullOrbit_Boris', particles=particles,
                       maxtime=tmax, timestep=dt)
     block_until_ready(tracing.trajectories)
     tracing_times += [time() - time0]
 
-    print(f"Tracing with Boris and step {dt:.2e} took {tracing_times[-1]:.2f} seconds", flush=True)
+    print(f"Tracing with Boris and requested maximum step {dt:.2e} s took {tracing_times[-1]:.2f} seconds", flush=True)
 
     energies += [jnp.mean(jnp.abs(tracing.energy()-particles.energy)/particles.energy)]
 ax.plot(tracing_times, energies, label='Boris', marker='o', markersize=4, linestyle='-')
