@@ -202,8 +202,8 @@ SCHEMA = {
         "s": Key("positive", 1.0, "", "flux surface of the wout where the search starts, 0 < s <= 1; it also sets "
                  "the Fourier resolution"),
         "volume_m3": Key("positive", Derived("that of the start surface"), "m^3", "volume enclosed by the QFM surface"),
-        "ntheta": Key("count", 32, "", "poloidal grid points of the quadratic flux"),
-        "nphi": Key("count", Derived("16 nfp"), "", "toroidal grid points over the torus"),
+        "ntheta": Key("count", 40, "", "poloidal grid points of the quadratic flux"),
+        "nphi": Key("count", Derived("20 nfp"), "", "toroidal grid points over the torus"),
         "max_iterations": Key("count", Library("qfm_surface", "maxiter"), "", "Levenberg-Marquardt steps"),
         "tolerance": Key("positive", Library("qfm_surface", "tol"), "",
                          "quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops"),
@@ -538,7 +538,35 @@ def _rz(surface, phi):
     import numpy as np
     theta = np.linspace(0, 2 * np.pi, 129)[:, None]
     angle = np.asarray(surface.xm) * theta - np.asarray(surface.xn) * phi
-    return np.cos(angle) @ np.asarray(surface.rc), np.sin(angle) @ np.asarray(surface.zs)
+    R, Z = np.cos(angle) @ np.asarray(surface.rc), np.sin(angle) @ np.asarray(surface.zs)
+    if surface.rs is not None:
+        R = R + np.sin(angle) @ np.asarray(surface.rs)
+    if surface.zc is not None:
+        Z = Z + np.cos(angle) @ np.asarray(surface.zc)
+    return R, Z
+
+
+def _on_a_finer_grid(surface, field):
+    """``surface`` with at least 96 x 48 nfp points and twice its own, its quadratic flux there and ``|B.n|/|B|``."""
+    import copy
+
+    import numpy as np
+
+    from essos.surfaces import BdotN_over_B, SquaredFlux
+    fine = copy.copy(surface)  # keeps every coefficient family and the order of the modes
+    fine.ntheta, fine.nphi = max(96, 2 * surface.ntheta), max(48 * surface.nfp, 2 * surface.nphi)
+    fine.reset_cache()  # the setters keep the positions and normals of the old grid
+    return fine, float(SquaredFlux(fine, field, "local") / fine.area), np.abs(np.asarray(BdotN_over_B(fine, field)))
+
+
+def _fine_flux_warning(flux, fine_flux, largest, tolerance):
+    """What to tell the user when the finer grid does not confirm the search, else None."""
+    if not (math.isfinite(fine_flux) and math.isfinite(largest)):
+        return "Warning: the quadratic flux or |B.n|/|B| on the finer grid is not finite."
+    if fine_flux > 10 * max(flux, tolerance):
+        return (f"Warning: the quadratic flux is {fine_flux:.3g} on the finer grid and {flux:.3g} on the search grid. The "
+                "surface fits the field at the searched points, not between them: raise [qfm] ntheta and nphi.")
+    return None
 
 
 def qfm(o, vmec, coils, out):
@@ -549,10 +577,10 @@ def qfm(o, vmec, coils, out):
     import numpy as np
 
     from essos.fields import BiotSavart
-    from essos.surfaces import BdotN_over_B, SquaredFlux, SurfaceRZFourier, qfm_surface
+    from essos.surfaces import SquaredFlux, SurfaceRZFourier, qfm_surface
     from essos.tasks import Heartbeat
     field = BiotSavart(coils)
-    start = SurfaceRZFourier.from_vmec(vmec, s=o["s"], ntheta=o["ntheta"], nphi=o.get("nphi", 16 * vmec.nfp),
+    start = SurfaceRZFourier.from_vmec(vmec, s=o["s"], ntheta=o["ntheta"], nphi=o.get("nphi", 20 * vmec.nfp),
                                        close=False)
     volume = o.get("volume_m3", float(start.volume))
     initial = float(SquaredFlux(start, field, "local") / start.area)
@@ -568,19 +596,26 @@ def qfm(o, vmec, coils, out):
     with Heartbeat("qfm"):
         surface, result = qfm_surface(field, start, volume, maxiter=o["max_iterations"], tol=o["tolerance"],
                                       callback=progress)
-    bn = np.abs(np.asarray(BdotN_over_B(surface, field)))
+    fine, fine_flux, bn = _on_a_finer_grid(surface, field)
+    finite = lambda value: float(value) if np.isfinite(value) else None  # JSON has no NaN
     summary = {"s": o["s"], "volume_m3": volume, "quadratic_flux_initial": initial,
-               "quadratic_flux_final": result.quadratic_flux, "volume_error": result.volume_error,
+               "quadratic_flux_final": result.quadratic_flux, "quadratic_flux_fine_grid": finite(fine_flux),
+               "fine_grid": [fine.ntheta, fine.nphi], "volume_error": result.volume_error,
                "steps": result.iterations, "message": result.message, "success": result.success,
-               "mean_abs_B_dot_n_over_B": float(bn.mean()), "max_abs_B_dot_n_over_B": float(bn.max())}
+               "mean_abs_B_dot_n_over_B": finite(bn.mean()), "max_abs_B_dot_n_over_B": finite(bn.max())}
     out.summary["qfm"] = summary
     print(f"QFM search stopped ({result.message}) after {result.iterations} steps: quadratic flux {initial:.4g} -> "
-          f"{result.quadratic_flux:.4g}, |B.n|/|B| mean {bn.mean():.3g} and max {bn.max():.3g}, volume error "
-          f"{result.volume_error:.2g}")
+          f"{result.quadratic_flux:.4g}, volume error {result.volume_error:.2g}")
+    print(f"On a finer grid of {fine.ntheta} x {fine.nphi} points: quadratic flux {fine_flux:.4g}, |B.n|/|B| mean "
+          f"{bn.mean():.3g} and max {bn.max():.3g}")
+    warning = _fine_flux_warning(result.quadratic_flux, fine_flux, float(bn.max()), o["tolerance"])
+    if warning:
+        print(warning)
     with open(out.path("qfm_surface.json"), "w") as f:
         json.dump({"nfp": surface.nfp, "mpol": surface.mpol, "ntor": surface.ntor,
                    "xm": np.asarray(surface.xm).tolist(), "xn": np.asarray(surface.xn).tolist(),
-                   "rc": np.asarray(surface.rc).tolist(), "zs": np.asarray(surface.zs).tolist(),
+                   **{name: np.asarray(getattr(surface, name)).tolist() for name in ("rc", "zs", "rs", "zc")
+                      if getattr(surface, name) is not None},
                    "volume_m3": volume}, f, indent=1)
     surface.to_vmec(out.path("qfm_input.vmec"))
     if out.settings["vtk"]:

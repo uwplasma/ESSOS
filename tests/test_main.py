@@ -592,7 +592,7 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
 
     from essos.coils import Coils
     from essos.fields import BiotSavart, Vmec
-    from essos.surfaces import SurfaceRZFourier, qfm_surface
+    from essos.surfaces import SquaredFlux, SurfaceRZFourier, qfm_surface
     case = _case("qfm_surface_coils.toml")
     case["qfm"].update(ntheta=12, nphi=24, max_iterations=2)
     case["field"] = {k: str(INPUTS / v) if isinstance(v, str) else v for k, v in case["field"].items()}
@@ -609,8 +609,63 @@ def test_qfm_case_writes_its_files_and_matches_the_library(tmp_path, monkeypatch
     np.testing.assert_allclose(written["rc"], np.asarray(surface.rc), rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(written["zs"], np.asarray(surface.zs), rtol=1e-12, atol=1e-14)
     assert summary["quadratic_flux_final"] == pytest.approx(result.quadratic_flux, rel=1e-10)
+    fine = SurfaceRZFourier(surface.rc, surface.zs, surface.nfp, surface.mpol, surface.ntor, ntheta=96,
+                            nphi=48 * surface.nfp, close=False)
+    flux = float(SquaredFlux(fine, BiotSavart(Coils.from_json(case["field"]["coils"])), "local") / fine.area)
+    assert summary["fine_grid"] == [96, 48 * surface.nfp] and flux > 10 * result.quadratic_flux
+    assert summary["quadratic_flux_fine_grid"] == pytest.approx(flux, rel=1e-10) and "Warning: the quadratic flux" in printed
     assert "&INDATA" in (tmp_path / "case_qfm_input.vmec").read_text()
 
+
+def test_the_finer_qfm_score_keeps_every_coefficient_and_the_mode_order():
+    """The score of a surface without stellarator symmetry, its modes in no standard order and its coarse grid already
+    evaluated, is that of points and normals computed here from the Fourier series."""
+    import equinox as eqx
+    import jax.numpy as jnp
+
+    from essos.__main__ import _on_a_finer_grid, _rz
+    from essos.surfaces import SurfaceRZFourier
+
+    class Tilted(eqx.Module):
+        def B(self, xyz):
+            return jnp.array([-xyz[1] + 0.1 * xyz[2], xyz[0], 0.2 + 0.1 * xyz[0]])
+
+    m, n = np.array([1, 0, 1, 0, 1]), 2 * np.array([1, 0, -1, 1, 0])
+    rc, zs = np.array([0.02, 1.5, 0.01, 0.03, 0.3]), np.array([-0.01, 0.0, 0.02, 0.04, 0.35])
+    rs, zc = np.array([0.01, 0.0, -0.02, 0.01, 0.03]), np.array([0.02, 0.05, 0.01, -0.01, 0.04])
+    surface = SurfaceRZFourier(*map(jnp.asarray, (rc, zs)), nfp=2, mpol=1, ntor=1, ntheta=8, nphi=8, close=False,
+                               rs=jnp.asarray(rs), zc=jnp.asarray(zc))
+    surface._mode_numbers = (tuple(m.tolist()), tuple(n.tolist()))
+    coarse = np.asarray(surface.gamma), np.asarray(surface.unitnormal)
+    fine, flux, bn = _on_a_finer_grid(surface, Tilted())
+    assert (fine.ntheta, fine.nphi) == (96, 96) and coarse[0].shape == surface.gamma.shape == (8, 8, 3)
+
+    phi, theta = np.meshgrid(*2 * [2 * np.pi * np.arange(96) / 96], indexing="ij")
+    a = theta[..., None] * m - phi[..., None] * n
+    c, s = np.cos(a), np.sin(a)
+    R, Z = c @ rc + s @ rs, s @ zs + c @ zc
+    x = np.stack([R * np.cos(phi), R * np.sin(phi), Z], -1)
+    along = lambda dR, dZ, turn: np.stack([dR * np.cos(phi) - turn * R * np.sin(phi),
+                                           dR * np.sin(phi) + turn * R * np.cos(phi), dZ], -1)
+    normal = np.cross(along(c @ (m * rs) - s @ (m * rc), c @ (m * zs) - s @ (m * zc), 0),
+                      along(s @ (n * rc) - c @ (n * rs), s @ (n * zc) - c @ (n * zs), 1))
+    area = np.linalg.norm(normal, axis=-1)
+    B = np.stack([-x[..., 1] + 0.1 * x[..., 2], x[..., 0], 0.2 + 0.1 * x[..., 0]], -1)
+    expected = np.abs((B * normal).sum(-1)) / area / np.linalg.norm(B, axis=-1)
+    np.testing.assert_allclose(bn, expected, atol=1e-12)
+    assert flux == pytest.approx(0.5 * (expected ** 2 * area).sum() / area.sum(), rel=1e-10)
+    section = _rz(surface, 0.0)
+    np.testing.assert_allclose(np.stack(section, -1)[:-1:4], np.stack([R[0], Z[0]], -1)[::3], atol=1e-12)
+
+
+@pytest.mark.parametrize("flux, fine, largest, warns", [
+    (0.0, 1e-9, 1e-4, "on the finer grid and 0 on"), (0.0, 0.0, 0.0, None), (1e-10, 1e-9, 1e-4, None),
+    (1e-10, 1.01e-9, 1e-4, "raise [qfm]"), (1e-25, 1e-20, 1e-9, None), (1e-10, np.nan, 1e-4, "not finite"),
+    (1e-10, 1e-10, np.inf, "not finite")])
+def test_the_finer_qfm_flux_warns_above_ten_times_the_search_or_the_tolerance(flux, fine, largest, warns):
+    from essos.__main__ import _fine_flux_warning
+    warning = _fine_flux_warning(flux, fine, largest, 1e-20)
+    assert warning is None if warns is None else warns in warning
 
 # Decks that no other test runs end to end, reduced to a few orbits or evaluations; the coil-optimization ladder is
 # slow (each deck compiles its objective) and runs in the full suite.

@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.fields import BiotSavart
 from essos.coils import Coils
-from essos.constants import PROTON_MASS, ONE_EV
+from essos.constants import PROTON_MASS, ELEMENTARY_CHARGE, ONE_EV
 from essos.dynamics import Tracing, Particles
 
 # Input parameters
@@ -29,7 +29,7 @@ field = BiotSavart(coils)
 Z0 = jnp.zeros(nparticles)
 phi0 = jnp.zeros(nparticles)
 initial_xyz=jnp.array([R0*jnp.cos(phi0), R0*jnp.sin(phi0), Z0]).T
-particles = Particles(initial_xyz=initial_xyz, mass=mass, energy=energy, field=field)
+particles = Particles(initial_xyz=initial_xyz, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, field=field)
 
 # Trace in ESSOS
 time0 = time()
