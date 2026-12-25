@@ -25,8 +25,8 @@ field = BiotSavart(coils)
 nparticles = 1
 mass=PROTON_MASS
 energy=5000*ONE_EV
-cyclotron_frequency = ELEMENTARY_CHARGE*0.3/mass
-print("cyclotron period:", 1/cyclotron_frequency)
+cyclotron_period = 2*jnp.pi*mass/(ELEMENTARY_CHARGE*0.3)  # s, in 0.3 T
+print("cyclotron period:", cyclotron_period)
 
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
