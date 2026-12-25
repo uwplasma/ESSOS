@@ -29,7 +29,7 @@ print("cyclotron period:", 1/cyclotron_frequency, flush=True)
 
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
-particles = Particles(initial_xyz=initial_xyz, mass=mass, energy=energy, initial_vparallel_over_v=[0.8], field=field)
+particles = Particles(initial_xyz=initial_xyz, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, initial_vparallel_over_v=[0.8], field=field)
 
 # Tracing parameters
 tmax = 1e-4
