@@ -9,7 +9,7 @@ including any field-period factor. Boozer flux signs follow essos.boozer.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import equinox as eqx
 import jax
@@ -115,6 +115,105 @@ class AnalyticalAlfvenMode(BoozerPerturbation):
         (iota, G, I), _ = field.profiles(s)
         alpha = (self.n - self.m*iota) * phi / (self.omega*(G+iota*I))
         return jnp.stack([alpha, phi])
+
+
+def _axis_power(m):
+    """Power of sqrt(s) taken out of harmonic m >= 0: m up to 3, then 2 or 3 with the parity of m."""
+    return m - (m > 3) * (m - 2 - m % 2)
+
+
+def _mode_numbers(values):
+    """Finite integers as a nonempty signed one-dimensional array."""
+    values = np.asarray(values)
+    if (values.ndim != 1 or not values.size or values.dtype.kind not in "iuf"
+            or not np.all((values > -2**31) & (values < 2**31) & (values == np.rint(values)))):
+        raise ValueError("m and n must be nonempty one-dimensional arrays of finite integers")
+    return values.astype(np.int64)
+
+
+# The ``convention`` entry of the ALFVEX records that ComputedAlfvenMode reads.
+MODE_RECORD_CONVENTION = ("phi = Re sum_j x_j(s) exp(i(m_j theta - n_j zeta - omega t)), "
+                          "Boozer angles, n over the full torus, omega > 0")
+
+
+class ComputedAlfvenMode(BoozerPerturbation):
+    """Phi = amplitude * Re sum_j x_j(s) exp(i(m_j theta - n_j zeta + omega t + phase)), a tabulated eigenmode.
+
+    ``x`` is the complex table ``(len(s), harmonics)`` on surfaces 0 < s < 1; m may be
+    negative. Each harmonic divided by sqrt(s)**p, with p = |m| up to 3 and then
+    2 or 3 with the parity of m, is a cubic spline in s, and Phi = 0 at s = 1.
+    Between surfaces a harmonic can therefore exceed its largest tabulated value.
+    The potentials are continuously differentiable on the axis.
+    alpha follows from E_parallel = 0 per harmonic, as in AnalyticalAlfvenMode,
+    with the iota, G and I of the traced field: it must be the equilibrium of the mode.
+    """
+
+    m: jax.Array
+    n: jax.Array
+    omega: jax.Array
+    amplitude: jax.Array
+    phase: jax.Array
+    s_knots: jax.Array
+    coef: jax.Array  # (4, intervals, harmonics, 2): real and imaginary parts
+
+    def __init__(self, s, m, n, x, omega, amplitude, *, phase=0.):
+        from essos.boozer import _spline
+
+        s, m, n, x = np.asarray(s, float), _mode_numbers(m), _mode_numbers(n), np.asarray(x, complex)
+        if s.ndim != 1 or s.size < 3 or not (s[0] > 0 and s[-1] < 1 and np.all(np.diff(s) > 0)):
+            raise ValueError("s must have at least 3 increasing surfaces strictly between 0 and 1")
+        if m.shape != n.shape or x.shape != (s.size, m.size) or not np.isfinite(x).all():
+            raise ValueError("x must be finite with shape (len(s), harmonics), and m and n of equal length")
+        if not isinstance(omega, jax.core.Tracer) and not (np.isfinite(omega) and omega != 0):
+            raise ValueError("omega must be finite and nonzero for the ideal Alfven relation")
+        self.m, self.n = jnp.asarray(m, int), jnp.asarray(n, int)
+        self.omega, self.amplitude, self.phase = map(jnp.asarray, (omega, amplitude, phase))
+        table = np.vstack([x / np.sqrt(s)[:, None]**_axis_power(np.abs(m)), np.zeros(m.size)])
+        self.s_knots, self.coef = _spline(np.append(s, 1.), np.stack([table.real, table.imag], -1))
+
+    @classmethod
+    def from_mode_record(cls, record, amplitude, *, index=0, phase=0.):
+        """Mode ``index`` of an ALFVEX ``mode_record``, given as its ``.npz`` file or as the dictionary.
+
+        The record has max|x| = 1, so ``amplitude`` is the peak of the largest harmonic on
+        the tabulated surfaces, in volts.
+        Its phase is m theta - n zeta - omega t; harmonic (-m, -n) with conj(x) is the
+        same wave in the +omega t convention of this module.
+        """
+        if not isinstance(record, Mapping):
+            with np.load(record, allow_pickle=False) as file:
+                record = dict(file)
+        if str(record["convention"]) != MODE_RECORD_CONVENTION or str(record["kind"]) != "travelling":
+            raise ValueError(f"the record must hold travelling modes with {MODE_RECORD_CONVENTION}")
+        converged, omega, x = (np.asarray(record[key]) for key in ("converged", "omega", "x"))
+        if converged.dtype != bool or converged.shape != () or not converged:  # one flag for the whole solve
+            raise ValueError("the record must have converged = True")
+        if omega.ndim != 1 or omega.dtype.kind != "f" or not np.all(np.isfinite(omega) & (omega > 0)):
+            raise ValueError("omega must be a one-dimensional array of positive finite frequencies")
+        if isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer)) or not 0 <= index < omega.size:
+            raise ValueError(f"index must be an integer between 0 and {omega.size - 1}")
+        m, n = _mode_numbers(record["m"]), _mode_numbers(record["n"])
+        if x.shape != (omega.size, np.size(record["s"]), m.size):
+            raise ValueError("x must have shape (len(omega), len(s), len(m))")
+        if not abs(np.abs(x[index]).max() - 1) < 1e-9:
+            raise ValueError(f"mode {index} must be normalized to max|x| = 1")
+        return cls(record["s"], -m, -n, np.conj(x[index]), omega[index], amplitude, phase=phase)
+
+    def potentials(self, field, xyz, t):
+        u, w, zeta = xyz
+        s = u*u + w*w
+        # r^p exp(i|m| theta) = z^p (z/r)^(|m|-p) needs no angle and has a finite derivative on the axis.
+        z, order = u + 1j*w, jnp.abs(self.m)
+        unit = jnp.where(s > 0, z, 1.) / jnp.sqrt(jnp.where(s > 0, s, 1.))
+        power = _axis_power(order)
+        angular = jnp.stack([jnp.ones_like(z), z, z*z, z*z*z])[power] * unit**(order - power)
+        angular = jnp.where(self.m < 0, jnp.conj(angular), angular)
+        table = piecewise_cubic_evaluate(self.s_knots, self.coef, s)
+        x = (table[..., 0] + 1j*table[..., 1]) * angular
+        phi = self.amplitude * jnp.real(x * jnp.exp(1j*(self.omega*t - self.n*zeta + self.phase)))
+        (iota, G, I), _ = field.profiles(s)
+        alpha = (self.n - self.m*iota) * phi / (self.omega*(G+iota*I))
+        return jnp.stack([jnp.sum(alpha), jnp.sum(phi)])
 
 
 class AlfvenSpectrum(BoozerPerturbation):

@@ -8,8 +8,8 @@ import pytest
 
 from essos.boozer import BoozerField, _axis_intersection, _rk_step, guiding_center_rhs, trace_boozer
 from essos.constants import ALPHA_PARTICLE_MASS as MASS, ALPHA_PARTICLE_CHARGE as CHARGE, ONE_EV
-from essos.perturbations import (AlfvenSpectrum, AnalyticalAlfvenMode, BoozerPerturbation,
-                                 poloidal_flux, wave_frame_invariant)
+from essos.perturbations import (MODE_RECORD_CONVENTION, AlfvenSpectrum, AnalyticalAlfvenMode, BoozerPerturbation,
+                                 ComputedAlfvenMode, poloidal_flux, wave_frame_invariant)
 
 SPEED = np.sqrt(2*3.5e6*ONE_EV/MASS)
 MU = .5*SPEED**2/(2*5.)
@@ -404,3 +404,101 @@ def test_invalid_speed_before_default_timestep(speed):
     with pytest.raises(ValueError, match="speed"):
         trace_boozer(equilibrium(), [.3]*2, [.2]*2, [0.]*2, [.4]*2, tmax=1e-8,
                      n_save=3, method="rk4", perturbation=mode(), **dict(KW, speed=speed))
+
+
+# --- computed modes: the record that ALFVEX writes ----------------------------------------------
+
+def mode_record(m=(-3, -4, 5), n=(-N, -N, -N), surfaces=60, **changes):
+    """Two modes in the layout of ``alfvex.mode_record``, regular on the axis, zero at s = 1, max|x| = 1."""
+    s, m, n = (np.arange(surfaces)+.5)/surfaces, np.asarray(m), np.asarray(n)
+    weights = np.exp(1j*np.arange(m.size))/(1+np.arange(m.size))
+    x = s[:, None]**(np.abs(m)/2)*(1-s[:, None])*weights
+    x = np.stack([x, x*(1+s[:, None])])
+    x /= np.abs(x).max((1, 2), keepdims=True)
+    return {**dict(convention=np.array(MODE_RECORD_CONVENTION), kind=np.array("travelling"), s=s, m=m, n=n, x=x,
+                   omega=np.array([OMEGA, 1.3*OMEGA]), energy=np.ones(2), converged=np.array(True)), **changes}
+
+
+def test_mode_record_file_gives_the_potential_of_its_own_convention(tmp_path):
+    record, field = mode_record(), equilibrium()
+    np.savez(tmp_path/"modes.npz", **record)
+    rng = np.random.default_rng(1)
+    k, (theta, zeta), t = rng.integers(0, 60, 40), rng.uniform(0, 2*np.pi, (2, 40)), rng.uniform(0, 1e-5, 40)
+    r = np.sqrt(record["s"][k])
+    points = jnp.stack([r*np.cos(theta), r*np.sin(theta), zeta], -1)
+    for index in (0, 1):
+        wave = ComputedAlfvenMode.from_mode_record(tmp_path/"modes.npz", 2e4, index=index, phase=.3)
+        phase = np.outer(theta, record["m"])-np.outer(zeta, record["n"])-(record["omega"][index]*t+.3)[:, None]
+        expected = 2e4*np.real(np.sum(record["x"][index][k]*np.exp(1j*phase), 1))
+        phi = jax.vmap(lambda p, t: wave.potentials(field, p, t)[1])(points, t)
+        np.testing.assert_allclose(phi, expected, rtol=0, atol=2e4*1e-12)
+        edge = wave.potentials(field, jnp.array([np.cos(.4), np.sin(.4), .2]), 1e-6)
+        assert np.abs(edge[1]) < 2e4*1e-12
+
+
+@pytest.mark.parametrize("m", [1, 3, 6])
+def test_one_tabulated_harmonic_is_the_analytical_mode(m):
+    """x = -i s^(m/2) g(s), so that Re x exp(i ...) is the sine of the analytical mode, with a Gaussian that vanishes at s = 1."""
+    field, exact = equilibrium(), mode(m=m, radial_center=.3, radial_width=.1)
+    s = (np.arange(200)+.5)/200
+    x = -1j*(s**(m/2)*np.asarray(exact.envelope(s)))[:, None]
+    wave = ComputedAlfvenMode(s, [m], [N], x, OMEGA, 2e4, phase=.3)
+    points = jnp.array([[.45, .27, -.3], [-.3, .4, 1.], [.1, -.6, 2.]])
+    pairs = zip(*(jax.vmap(lambda p: w.derivatives(field, p, 2.3e-6))(points) for w in (wave, exact)), strict=True)
+    for (actual, expected), tolerance in zip(pairs, (1e-6, 1e-4), strict=True):  # values, then the Jacobian
+        scale = np.abs(expected).max(axis=0)
+        assert np.max(np.abs(actual-expected)/np.where(scale > 0, scale, 1.)) < tolerance
+
+
+def test_computed_mode_has_no_parallel_electric_field():
+    field, wave, t = equilibrium(4), ComputedAlfvenMode.from_mode_record(mode_record(n=(-1, 2, 5)), 2e4), 2.3e-6
+    (_, phi), derivative = wave.derivatives(field, POINT[:3], t)
+    (iota, G, I), _ = field.profiles(jnp.sum(POINT[:2]**2))
+    phi_theta = -POINT[1]*derivative[1, 0]+POINT[0]*derivative[1, 1]
+    bend = (iota*phi_theta+derivative[1, 2])/(G+iota*I)
+    assert abs(float(bend)) > 1.
+    assert abs(float(derivative[0, 3]+bend)) < 1e-12*abs(float(bend))
+
+
+def test_computed_mode_preserves_energy_momentum_and_phase_space():
+    """All harmonics share n and omega, so H-(omega/n)P is invariant in an axisymmetric field."""
+    field, wave = equilibrium(), ComputedAlfvenMode.from_mode_record(mode_record(), 2e4)
+    points = jnp.array([[.45, .27, -.3, .7*SPEED], [.3, -.4, .7, -.65*SPEED], [-.5, .2, 1.2, .5*SPEED]])
+    r = np.asarray(jax.jit(jax.vmap(lambda y, t: conservation_residuals(field, wave, y, t)))(points, jnp.array([0., 1.3e-6, 9e-6])))
+    assert np.max(abs(r[:, :2])) < 1e-12
+    assert np.max(abs(r[:, 2])) > 1e-6 and np.max(abs(r[:, 3])) > 1e-10
+
+
+def test_computed_mode_is_differentiable_on_the_axis():
+    m = np.array([0, 1, -1, 2, -2, 3, -3, 4, 15, -15])
+    wave = ComputedAlfvenMode.from_mode_record(mode_record(m=m, n=0*m+N), 2e4)
+    derivative = lambda x: np.concatenate([np.ravel(d) for d in wave.derivatives(equilibrium(), jnp.array([x, 0., .2]), 1e-6)])
+    axis = derivative(0.)
+    assert np.isfinite(axis).all() and np.abs(axis).max() > 1.
+    np.testing.assert_allclose(derivative(1e-9), axis, rtol=1e-6, atol=1e-6*np.abs(axis).max())
+
+
+def test_unsigned_mode_numbers_keep_their_sign_after_the_map():
+    m, n = np.array([3, 4, 6]), np.array([2, 2, 2])
+    signed, unsigned = (ComputedAlfvenMode.from_mode_record(mode_record(m=m.astype(k), n=n.astype(k)), 1.) for k in (int, np.uint8))
+    np.testing.assert_array_equal(unsigned.m, [-3, -4, -6])
+    np.testing.assert_array_equal(unsigned.potentials(equilibrium(), POINT[:3], 1e-6), signed.potentials(equilibrium(), POINT[:3], 1e-6))
+
+
+X = mode_record()["x"]
+
+
+@pytest.mark.parametrize("changes, index, match", [
+    (dict(convention=np.array("phi = Re sum x exp(i(m theta + n zeta))")), 0, "travelling"),
+    (dict(kind=np.array("standing")), 0, "travelling"),
+    *((dict(converged=np.array(c)), 0, "converged") for c in (False, [], np.nan, "False", [True, True], 1)),
+    *((dict(omega=np.array(w)), 0, "positive finite") for w in ([0., OMEGA], [OMEGA, -1.], [np.nan, 1.], [np.inf, 1.], OMEGA, [1j, 1.])),
+    (dict(s=np.linspace(0., 1., 60)), 0, "strictly between"),
+    *((dict(m=np.array(m)), 0, "finite integers") for m in ([1.5, 2., 3.], [np.nan, 2., 3.], [np.inf, 2., 3.], [2**64-1, 2, 3], [-2**63, 2, 3], [], [True, True, True], [[1, 2, 3]])),
+    (dict(n=np.array([1, 2])), 0, "equal length"),
+    *((dict(x=x), 0, "shape") for x in (X[0], X[:1], X[:, :-1], X[..., :2], X.swapaxes(1, 2))),
+    *((dict(x=x), 0, "normalized") for x in (0*X, 2*X, np.nan*X)),
+    *(({}, index, "index") for index in (2, -1, True, 0., "0"))])
+def test_unusable_mode_records_are_rejected(changes, index, match):
+    with pytest.raises(ValueError, match=match):
+        ComputedAlfvenMode.from_mode_record(mode_record() | changes, 1., index=index)
