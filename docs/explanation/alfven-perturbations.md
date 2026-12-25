@@ -44,7 +44,24 @@ which gives $\mathbf B_0\cdot\delta\mathbf E=0$; $n$ includes the field-period f
 the axis, or a Gaussian in $s$ with `radial_center` and `radial_width`. `AlfvenSpectrum` adds modes.
 `essos.perturbations.AnalyticalVmecAlfvenMode` is the same harmonic in VMEC angles, and
 `MappedBoozerPerturbation` with `VmecBoozerMap` (built from `booz_xform_jax`, stellarator symmetry) evaluates a Boozer
-wave in a VMEC trace with the chain rule of the map. A computed mode only implements `potentials(field, point, t)`.
+wave in a VMEC trace with the chain rule of the map. Any other mode only implements `potentials(field, point, t)`.
+
+`essos.perturbations.ComputedAlfvenMode` is a sum of harmonics with tabulated complex radial profiles, all with one
+frequency, and $\alpha$ follows from the same relation for each harmonic. It reads a travelling eigenmode that
+[ALFVEX](https://github.com/uwplasma/ALFVEX) wrote with `mode_record`:
+
+```python
+from essos.perturbations import ComputedAlfvenMode
+
+wave = ComputedAlfvenMode.from_mode_record("modes.npz", amplitude=1e3, index=0)
+```
+
+For a nonaxisymmetric, stellarator-symmetric equilibrium with two field periods, both toroidal mode families are
+self-conjugate. ALFVEX solves them as standing waves, which `mode_record` currently cannot export.
+
+The amplitude is the peak of the largest harmonic of $\Phi$ on the tabulated surfaces, in volts. ALFVEX writes the phase $m\theta_B-n\zeta_B-\omega t$; the
+reader takes harmonic $(-m,-n)$ with the conjugate profile, which is the same wave. Each profile divided by
+its axis power of $\sqrt s$ is a cubic spline in $s$, zero at $s=1$; between surfaces it can exceed the tabulated peak. The file holds no equilibrium, so the traced field must be the one of the mode.
 
 The radially uniform harmonic of the paper (`regularize_axis=False`) is singular on the axis for $m>0$. A trace stops
 there at `axis_stop_s` (default $10^{-8}$) and reports the stop apart from LCFS exits and failures:
