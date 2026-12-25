@@ -645,7 +645,8 @@ def test_adaptive_mu_model_relaxes_pitch_like_the_fixed_step_model_near_the_pole
         assert abs(a.mean() - f.mean()) < 4 * np.sqrt(a.var() / a.size + f.var() / f.size)
 
 
-def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
+@pytest.mark.parametrize("backend", ["diffrax", "native"])
+def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering(backend):
     """Electrons on cold heavy ions (a Lorentz gas): the speed is constant and <P_l(xi)> = P_l(xi0) exp(-l(l+1) nu_D t/2)
     (Helander and Sigmar 2002, ch. 3). Traced by Tracing at the default rtol for nu_D t = 0.5 from xi0 = 0.6, the
     moments <P_1> and <P_2> are within four standard errors of it, 4000 markers. The speed changes only by energy
@@ -663,7 +664,7 @@ def test_adaptive_mu_model_relaxes_electron_pitch_as_lorentz_scattering():
                           energy=1e3 * JOULE_PER_EV)
     nu_D = float(_collision_rates(float(particles.total_speed), X0, Electron, species)[1])
     y = np.asarray(Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles,
-                           species=species, maxtime=0.5 / nu_D, times_to_trace=5, progress=False).trajectories)[:, -1]
+                           species=species, maxtime=0.5 / nu_D, times_to_trace=5, collision_solver=backend, progress=False).trajectories)[:, -1]
     vpar, mu = y[:, 3] * SPEED_OF_LIGHT, y[:, 4] * SPEED_OF_LIGHT**2 * ELECTRON_MASS
     v = np.sqrt(vpar**2 + 2 * mu * B0 / ELECTRON_MASS)
     xi = vpar / v
@@ -978,6 +979,230 @@ def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
 
 
+@pytest.mark.parametrize("pitch", [-0.8, 0., 1.])
+def test_spatial_kick_covariance(pitch):
+    """Gyro-average the velocity diffusion tensor after the shift b cross dv / Omega."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+    species = _species(1000.)
+    args = FIELD, PARTICLE, EFIELD, species, 1.
+    v, h = 2.e6, 1.e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    a = np.sqrt(1-pitch**2)
+    unit = jnp.array([[a, 0., pitch], [-a, 0., pitch], [0., a, pitch], [0., -a, pitch]])
+    cov = h*v**2*(nu_D*jnp.eye(3) + (nu_par-nu_D)*unit.T@unit/4)
+    shift = M/(Q*B0)*jnp.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 0.]])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        y = jnp.concatenate([X0, jnp.asarray(state)])
+        term = _CollisionKick(kick, None, spatial=True)
+        increments = jax.vmap(lambda dw: term.vf_prod(0., y, args, (h, dw)))(jnp.sqrt(h)*jnp.eye(8))
+        np.testing.assert_allclose(increments[:, :3].T@increments[:, :3], shift@cov@shift.T, rtol=1e-11, atol=1e-30)
+        np.testing.assert_array_equal(increments[:5, :3], 0.)
+
+
+def test_spatial_diffusion_runs_in_the_split_model():
+    from essos.dynamics import Particles, Tracing
+    particles = Particles(X0[None], jnp.array([0.4]), charge=Q, mass=M, energy=1e4*JOULE_PER_EV)
+    options = dict(field=FIELD, particles=particles, species=_species(1000.), maxtime=2e-10,
+                   timestep=1e-10, times_to_trace=2, progress=False, spatial_diffusion=True)
+    with pytest.raises(ValueError, match="spatial_diffusion"):
+        Tracing(model="GuidingCenter", **options)
+    gas = BackgroundSpecies(1, jnp.array([40.]), jnp.array([0.]), jnp.array([1e18]), jnp.array([1.]),
+                            cross_sections=[1e-19])
+    with pytest.raises(ValueError, match="fully ionized"):
+        Tracing(model="GuidingCenterCollisionsMuAdaptative", **dict(options, species=gas))
+    trace = Tracing(model="GuidingCenterCollisionsMuAdaptative", **options)
+    delta = np.asarray(trace.trajectories[0, -1, :2] - X0[:2])
+    assert np.all(np.isfinite(delta)) and np.linalg.norm(delta) > 0
+
+
+def test_spatial_displacement_preserves_kick_energy_in_a_field_gradient():
+    from essos.dynamics import _CollisionKick, _kick_mu
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    field = Varying()
+    args = field, PARTICLE, EFIELD, _species(1000.), 1.
+    y = jnp.array([1., 0., 0., 0.002, 1e-5])
+    h = 1e-9
+    dw = jnp.sqrt(h)*jnp.ones(8)
+    original = y + _CollisionKick(_kick_mu, None).vf_prod(0., y, args, (h, dw[:5]))
+    displaced = y + _CollisionKick(_kick_mu, None, spatial=True).vf_prod(0., y, args, (h, dw))
+    assert displaced[0] > original[0] and displaced[3] == original[3]
+    np.testing.assert_allclose(displaced[4]*field.AbsB(displaced[:3]), original[4]*B0, rtol=1e-13, atol=0.)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_spatial_kick_divergence_at_fixed_speed_and_pitch(rotate):
+    """Check div(D) for a strength gradient and a rotating unit vector, both divergence-free B."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0 if rotate else B0*x[0]
+
+        def B_contravariant(self, x):
+            if rotate:
+                return B0*jnp.array([jnp.cos(x[2]), jnp.sin(x[2]), 1.])/jnp.sqrt(2.)
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    v, pitch, h = 2.e6, 0.4, 1e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    species = _species(1000.)
+    args = Varying(), PARTICLE, EFIELD, species, 1.
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    D = (M*v/(2*Q*B0))**2*((1-pitch**2)*nu_par + (1+pitch**2)*nu_D)
+    expected = D*np.array([0., -0.5, 0.] if rotate else [-2., 0., 0.])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        term = _CollisionKick(kick, None, spatial=True)
+        y = jnp.array([1., 0., 0., *state])
+        step = term.vf_prod(0., y, args, (h, jnp.zeros(8)))
+        np.testing.assert_allclose(step[:3]/h, expected, rtol=1e-11, atol=1e-20)
+
+
+def test_spatial_kick_preserves_uniform_density_to_first_order():
+    """The spatial generator applied to cos(x) must average to zero over a period."""
+    from essos.dynamics import _CollisionKick, _kick_speed_pitch
+
+    class Periodic(_UniformField):
+        def AbsB(self, x):
+            return B0*(1. + 0.2*jnp.cos(x[0]))
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    args = Periodic(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = _CollisionKick(_kick_speed_pitch, None, spatial=True)
+    h = 1.e-10
+
+    def generator(x):
+        y = jnp.array([x, 0., 0., 2.e6, 0.4])
+        dw = jnp.zeros(8).at[5].set(jnp.sqrt(h))
+        plus, minus = (term.vf_prod(0., y, args, (h, sign*dw))[0] for sign in (1., -1.))
+        drift = (plus + minus)/(2*h)
+        diffusion = (plus - minus)**2/(8*h)
+        return -drift*jnp.sin(x) - diffusion*jnp.cos(x)
+
+    values = jax.jit(jax.vmap(generator))(2*jnp.pi*jnp.arange(32)/32)
+    assert jnp.max(jnp.abs(values)) > 1.e-4
+    assert jnp.abs(jnp.mean(values)) < 1.e-12
+
+
+@pytest.mark.parametrize("speed", [0., 2.e6])
+def test_zero_spatial_diffusion_has_zero_displacement_and_gradient(speed, monkeypatch):
+    import essos.dynamics as dyn
+
+    class Gradient(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    if speed:
+        # Moving particle with vanishing spatial collision rates.
+        monkeypatch.setattr(dyn, "_collision_rates", lambda *args: (0., 0., 0., 0.))
+    args = Gradient(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = dyn._CollisionKick(dyn._kick_speed_pitch, None, spatial=True)
+
+    def displacement(x):
+        y = jnp.array([x, 0., 0., speed, 0.4])
+        step = term.vf_prod(0., y, args, (1.e-10, 1.e-5*jnp.ones(8)))
+        return jnp.sum(step[:3]), step[:3]
+
+    slope, shift = jax.jit(jax.grad(displacement, has_aux=True))(1.)
+    np.testing.assert_array_equal(shift, 0.)
+    assert slope == 0.
+
+
+def test_native_kicks_follow_marker_keys_and_report_exhaustion():
+    species, markers = _electron_on_heavy_ions(4)
+    options = dict(collision_solver="native", spatial_diffusion=True)
+    y, trace = _adaptive_mu_trace(species, markers, 1e-7, **options)
+    assert not trace.failed.any() and np.all(np.isfinite(y))
+    assert np.linalg.norm(y[:, :2] - X0[:2]) > 0
+    _, one = _electron_on_heavy_ions(1)
+    one.random_keys = markers.random_keys[2:3]
+    alone, _ = _adaptive_mu_trace(species, one, 1e-7, **options)
+    np.testing.assert_allclose(alone[0], y[2], rtol=1e-11, atol=1e-13)
+    _, failed = _adaptive_mu_trace(species, one, 1e-7, max_steps=1, **options)
+    assert failed.failed.all() and not failed.stopped.any()
+    with pytest.raises(ValueError, match="collision_solver"):
+        _adaptive_mu_trace(species, one, 1e-7, collision_solver="typo")
+
+
+def test_native_collision_request_respects_diffrax_events():
+    species, markers = _electron_on_heavy_ions(1)
+
+    def stop(t, y, args, **kwargs):
+        return t > 1e-9
+
+    options = dict(condition=stop)
+    expected, _ = _adaptive_mu_trace(species, markers, 1e-7, **options)
+    actual, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native", **options)
+    assert trace.stopped.all() and not trace.failed.any()
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_kick_rejects_invalid_draws_but_allows_rest():
+    from essos import boozer
+
+    species = _species(1000.)
+
+    def kick(v, z):
+        return jnp.stack(boozer.collision_kick(species, M, Q, v, 0.4, X0, 1.e-8, z))
+
+    noise = jnp.zeros((16, 5)).at[jnp.arange(15), jnp.arange(15) % 5].set(
+        jnp.repeat(jnp.array([jnp.nan, jnp.inf, -jnp.inf]), 5))
+    speed_pitch = jax.jit(jax.vmap(kick))(jnp.zeros(16), noise)
+    assert jnp.isnan(speed_pitch[:15]).all()
+    assert jnp.isfinite(speed_pitch[-1]).all() and speed_pitch[-1, 0] == 0.
+    for diff in (jax.jacfwd, jax.jacrev):
+        assert jnp.isfinite(diff(kick)(0., noise[-1])).all()
+
+
+def test_kick_rejects_nonfinite_coefficients(monkeypatch):
+    from essos import boozer
+
+    species = _species(1000.)
+    rates = jnp.array(boozer._kick_coefficients(species, M, Q, 1.e6, X0))
+
+    def injected(*args):
+        return tuple(jnp.where(jnp.arange(4) == args[-1][0], jnp.nan, rates))
+
+    monkeypatch.setattr(boozer, "_kick_coefficients", injected)
+
+    def kick(i):
+        return jnp.stack(boozer.collision_kick(species, M, Q, 1.e6, .4, X0.at[0].set(i), 1.e-8, jnp.ones(5)))
+
+    result = jax.jit(jax.vmap(kick))(jnp.arange(5))
+    assert jnp.isnan(result[:4]).all() and jnp.isfinite(result[4]).all()
+
+
+@pytest.mark.parametrize("case", ["float32", "near-axis"])
+def test_native_collision_fallback_matches_diffrax(case, monkeypatch):
+    from essos.dynamics import Particles
+
+    species, markers = _electron_on_heavy_ions(1)
+    if case == "float32":
+        markers = Particles(X0[None].astype(jnp.float32), jnp.full(1, 0.6, dtype=jnp.float32),
+                            mass=markers.mass, charge=markers.charge, energy=markers.energy)
+    else:
+        monkeypatch.setattr(FIELD, "coordinates", "near-axis", raising=False)
+    expected, _ = _adaptive_mu_trace(species, markers, 1e-7)
+    actual, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native")
+    assert trace._trace_backend(False)[0] == "Diffrax"
+    assert not trace.failed.any()
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_split_step_increment_includes_the_kick_only_at_the_end():
     from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
 
@@ -1087,3 +1312,157 @@ def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad()
     np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
                                1.0 / width_unit, rtol=1e-12, atol=0.0)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and new options are keyword-only."""
+    import inspect
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    for name in ("spatial_diffusion", "collision_solver"):
+        assert inspect.signature(Tracing.__init__).parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD][:-1]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].spatial_diffusion is False
+    assert captured["tracing"].collision_solver == "diffrax"
+    with pytest.raises(TypeError):
+        Tracing(*args, True)
+
+
+def test_native_collisions_nonfinite_kick_preserves_last_finite_state(monkeypatch):
+    """An injected NaN kick on step 2 keeps _end_times at the good save, sets failure_times to the failed trial,
+    and keeps the good save resolved in loss_fraction (including across particle batching)."""
+    import essos.dynamics as dyn
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=jnp.repeat(X0[None, :], 2, axis=0),
+                          initial_vparallel_over_v=jnp.array([0.4, 0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+    orig_kick = dyn._kick_mu
+
+    def nan_kick_after_first(t, y, args, h, dW):
+        out = orig_kick(t, y, args, h, dW)
+        return jnp.where(t > 1.5 * dt, jnp.full_like(out, jnp.nan), out)
+
+    monkeypatch.setattr(dyn, "_kick_mu", nan_kick_after_first)
+    tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                 particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=5,
+                 particle_batch_size=1, progress=False, collision_solver="native")
+    assert np.all(np.asarray(tr.failed))
+    assert np.all(np.asarray(tr.nonfinite))
+    assert np.all(np.isfinite(np.asarray(tr._end_states)))
+    np.testing.assert_allclose(np.asarray(tr._end_times), dt, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(np.asarray(tr.failure_times), 2 * dt, rtol=1e-12, atol=0.0)
+    assert np.all(np.isfinite(np.asarray(tr.trajectories[:, 1, :])))
+    assert np.all(np.isnan(np.asarray(tr.trajectories[:, 2:, :])))
+
+    # failure_times == 2*dt > dt, so the good save at t=dt stays resolved in loss_fraction.
+    loss_frac, n_lost, *_ = tr.loss_fraction(r_max=100.0)
+    assert int(n_lost) == 0
+    np.testing.assert_allclose(np.asarray(loss_frac[:2]), 0.0, rtol=0.0, atol=0.0)
+    assert np.all(np.isnan(np.asarray(loss_frac[2:])))
+
+
+def test_native_collisions_nonfinite_error_distinct_from_max_steps(monkeypatch):
+    """Rejected nonfinite error with finite proposed endpoint, initial failure, and max_steps budget exhaustion."""
+    from solvax import ode
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+
+    # 1. Exhausted budget (max_steps): failed=True, nonfinite=False, failure_times == _end_times.
+    tr_budget = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                        particles=particles, species=species, maxtime=10 * dt, timestep=dt, times_to_trace=3,
+                        max_steps=1, progress=False, collision_solver="native")
+    assert bool(tr_budget.failed[0]) is True
+    assert bool(tr_budget.nonfinite[0]) is False
+    assert np.all(np.isfinite(np.asarray(tr_budget._end_states[0])))
+    assert float(tr_budget.failure_times[0]) == float(tr_budget._end_times[0])
+
+    # 2. Initial failure (nonfinite initial state before first save): failure_times == _end_times == 0.0.
+    bad_particles = Particles(initial_xyz=jnp.array([[jnp.nan, 0.0, 0.0]]),
+                              initial_vparallel_over_v=jnp.array([0.4]),
+                              energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    tr_init = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                      particles=bad_particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=3,
+                      progress=False, collision_solver="native")
+    assert bool(tr_init.failed[0]) is True
+    assert bool(tr_init.nonfinite[0]) is True
+    assert float(tr_init._end_times[0]) == 0.0
+    assert float(tr_init.failure_times[0]) == 0.0
+    loss_init, *_ = tr_init.loss_fraction(r_max=100.0)
+    assert np.all(np.isnan(np.asarray(loss_init)))
+
+    # 3. Rejected nonfinite error with finite proposed endpoint (take=False, h > dtmin, end > t):
+    #    interval 1 reaches the good save at t=10*dt with proposed > dtmin; on the first trial of interval 2
+    #    (h > dtmin), error_norm returns NaN -> take=False, _end_times==10*dt, failure_times > 10*dt.
+    orig_err = ode.error_norm
+    save1 = 10 * dt
+
+    def nan_error_on_second_interval(err, y, orbit, rtol, atol):
+        # Trigger once y has moved past the first save (at least 10*dt of guiding-center motion).
+        step_size = jnp.linalg.norm(orbit[:3] - y[:3])
+        # On the first step h=dt, step_size is ~v*dt; after reaching save1 with grown h > dtmin, step_size > 1.5*v*dt.
+        return jnp.where(step_size > 1.5e-1, jnp.asarray(jnp.nan, dtype=y.dtype), orig_err(err, y, orbit, rtol, atol))
+
+    monkeypatch.setattr(ode, "error_norm", nan_error_on_second_interval)
+    tr_nan = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                     particles=particles, species=species, maxtime=2 * save1, timestep=dt, times_to_trace=3,
+                     progress=False, collision_solver="native")
+    assert bool(tr_nan.failed[0]) is True
+    assert bool(tr_nan.nonfinite[0]) is True
+    assert np.all(np.isfinite(np.asarray(tr_nan._end_states[0])))
+    assert float(tr_nan.failure_times[0]) > float(tr_nan._end_times[0])
+    assert float(tr_nan.failure_times[0]) <= 2 * save1
+    assert np.isfinite(float(tr_nan.failure_times[0]))
+
+
+def test_tracing_six_field_backend_compatibility(monkeypatch):
+    """A 6-field _trace backend (without separate fail_time) still sets failure_times=end_time and nonfinite."""
+    from essos.dynamics import Particles, Tracing
+
+    electron, species = _electron_in_electron_bath()
+    particles = Particles(initial_xyz=X0[None, :], initial_vparallel_over_v=jnp.array([0.4]),
+                          energy=1000.0 * JOULE_PER_EV, mass=electron.mass, charge=electron.charge)
+    dt = 1e-8
+
+    def fake_trace(self):
+        n_t = len(self.times)
+        traj = jnp.zeros((1, n_t, 5))
+        events = jnp.array([False])
+        end_time = jnp.array([dt])
+        end_state = jnp.zeros((1, 5))
+        failed = jnp.array([True])
+        nonfinite = jnp.array([True])
+        return traj, events, end_time, end_state, failed, nonfinite
+
+    monkeypatch.setattr(Tracing, "_trace", fake_trace)
+    tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative",
+                 particles=particles, species=species, maxtime=4 * dt, timestep=dt, times_to_trace=5,
+                 progress=False, collision_solver="native")
+    assert bool(tr.failed[0]) is True
+    assert bool(tr.nonfinite[0]) is True
+    np.testing.assert_allclose(float(tr._end_times[0]), dt, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(float(tr.failure_times[0]), dt, rtol=1e-12, atol=0.0)

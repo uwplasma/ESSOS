@@ -506,7 +506,8 @@ def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
     """:func:`collision_kick`, also returning ``1 - pitch^2`` of the new direction without cancellation."""
     D, dD, nu_s, v2_nu_D = _kick_coefficients(species, mass, charge, v, point)
     w = v + (-nu_s * v + dD) * dt + _root(2 * D * dt) * noise[0]
-    v_new = _root(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
+    speed2 = w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2)
+    v_new = _root(speed2)
     scattering = v2_nu_D * dt > 0  # without deflection the direction is kept
     moving = jnp.asarray(v) > 0  # at rest nu_D dt is infinite and the new direction uniform
     s = jnp.where(moving & scattering, v2_nu_D * dt / jnp.where(moving, v, 1.0) ** 2, 1.0)
@@ -522,7 +523,12 @@ def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
     n = jnp.array([sin * cos_theta - pitch * turn * jnp.cos(phi), turn * jnp.sin(phi),
                    pitch * cos_theta + sin * turn * jnp.cos(phi)])
     norm2 = jnp.sum(n**2)
-    return v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
+    # _root maps a NaN to zero and an invalid deflection rate can skip scattering.
+    # Keep genuine rest finite, but let the trace flag an invalid kick as failed.
+    valid = (jnp.isfinite(jnp.asarray(noise)).all() & jnp.isfinite(jnp.array(
+        [v, pitch, dt, D, dD, nu_s, v2_nu_D, speed2, norm2])).all() & (norm2 > 0))
+    result = v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
+    return tuple(jnp.where(valid, value, jnp.nan) for value in result)
 
 
 @jax.tree_util.register_dataclass

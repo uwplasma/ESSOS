@@ -296,6 +296,21 @@ def _collision_rates(v, points, particles, species):
             for f in rates]
 
 
+def _spatial_noise_matrix(v, xi, points, field, particles, species, t):
+    """Matrix S, in the coordinates of ``points``, of the cross-field guiding-centre step ``dX = S dW`` from collisions.
+
+    ``D_X = (D_par (1 - xi^2) + D_perp (1 + xi^2)) / (2 Omega^2)`` with ``D = v^2 nu / 2`` and ``Omega = q |B| / m``
+    is the diffusion of the gyrocentre across the field; the step is ``sqrt(2 D_X)`` times the projection of
+    a Wiener vector on the plane normal to B."""
+    moving = v > 0
+    v_safe = jnp.where(moving, v, 1.)
+    nu_D, nu_par = _collision_rates(v_safe, points, particles, species)[1:3]
+    omega = particles.charge*_AbsB(field, points, t)/particles.mass
+    D_X = jnp.where(moving, v_safe**2*((1. - xi**2)*nu_par + (1. + xi**2)*nu_D)/(4.*omega**2), 0.)
+    b = _B_contravariant(field, points, t)/_AbsB(field, points, t)
+    return _safe_sqrt(2.*D_X)*(jnp.identity(3) - jnp.outer(b, b))
+
+
 def _mu_noise_induced_drift(vpar, mu, points, field, particles, species, t=0.0):
     """Noise-induced drift (1/2) sum_k sigma_jk d_j sigma_ik of _mu_collision_noise, in closed form.
 
@@ -1212,12 +1227,13 @@ class _CollisionKick(diffrax.AbstractTerm):
     """Term of a collision kick: the control is (dt, dW) and the increment changes the velocity entries 3 and 4.
 
     ``kick(t, y, args, dt, dW)`` takes the state in the model's own coordinates and all five Brownian
-    increments; the position has no noise of its own. With ``axis_regular`` the state is in the chart of
+    increments. Optional spatial diffusion uses three further independent increments. With ``axis_regular`` the state is in the chart of
     ``_axis_regular`` and with ``flag`` it ends with a failure flag."""
     kick: object = eqx.field(static=True)
     path: diffrax.AbstractBrownianPath
     axis_regular: bool = eqx.field(static=True, default=False)
     flag: bool = eqx.field(static=True, default=False)
+    spatial: bool = eqx.field(static=True, default=False)
 
     def vf(self, t, y, args):
         return y
@@ -1233,7 +1249,32 @@ class _CollisionKick(diffrax.AbstractTerm):
         state = y[:-1] if self.flag else y
         native = _from_axis_regular(state) if self.axis_regular else state
         velocity = self.kick(t, native, args, dt, dW)
-        return jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
+        step = jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
+        if self.spatial:  # dW 5, 6, 7 drive the position
+            field, particles, _, species, _ = args
+            v, xi = _speed_pitch_mu(native, args, t) if self.kick is _kick_mu else native[3:5]
+
+            # Differentiate at fixed speed and pitch, including for the mu state.
+            def diffusion(x):
+                noise = _spatial_noise_matrix(v, xi, x, field, particles, species, t)
+                return 0.5*(noise @ noise.T), noise
+
+            derivative, noise = jax.jacfwd(diffusion, has_aux=True)(native[:3])
+            dx = dt*jnp.einsum("ijj->i", derivative) + noise @ dW[5:8]
+            if self.kick is _kick_mu:
+                # The displacement alone must preserve perpendicular energy, mu |B|.
+                ratio = _AbsB(field, native[:3], t)/_AbsB(field, native[:3] + dx, t)
+                step = step.at[4].set(velocity[1]*ratio - y[4])
+            return step.at[:3].set(dx)
+        return step
+
+
+def _speed_pitch_mu(state, args, t):
+    """Speed and pitch of the state (x, y, z, v_par, mu) scaled by the speed of light."""
+    field = args[0]
+    vpar = SPEED_OF_LIGHT*state[3]
+    v = _safe_sqrt(vpar**2 + 2.*SPEED_OF_LIGHT**2*state[4]*_AbsB(field, state[:3], t))
+    return v, vpar/jnp.where(v > 0, v, 1.)
 
 
 class _DriftBeforeKick(diffrax.LocalLinearInterpolation):
@@ -1522,7 +1563,7 @@ def _unwrap(tree):
                               is_leaf=lambda x: isinstance(x, _ParticlesNode))
 
 
-def _batch_solver(tracing, place, pooled=False):
+def _batch_solver(tracing, place, backend):
     """``solve(y0, keys)`` of ``tracing``, compiled once for all Tracings that differ only in array values.
 
     Arrays (fields' coefficients, particles, tolerances held as arrays) are arguments of the compiled function;
@@ -1530,7 +1571,9 @@ def _batch_solver(tracing, place, pooled=False):
     pytrees (``Vmec``) count as the same only if they are the same objects, so a new lambda each time compiles anew,
     and a ``Vmec`` mutated in place keeps the compilation made with its earlier values: build a new one instead.
     """
-    arrays, static = eqx.partition(_wrap(dict(vars(tracing))), lambda x: isinstance(x, (jax.Array, np.ndarray)))
+    pooled = backend == "slot pool"
+    settings = dict(vars(tracing), collision_solver="native" if backend == "native collisions" else "diffrax")
+    arrays, static = eqx.partition(_wrap(settings), lambda x: isinstance(x, (jax.Array, np.ndarray)))
     solver = _compiled_solver(_Static(static), place, pooled)
     if isinstance(place, NamedSharding):  # replicated over the devices that share the particles
         arrays = tree_util.tree_map(lambda x: _place_on_devices(x, NamedSharding(place.mesh, PartitionSpec())), arrays)
@@ -1552,6 +1595,11 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+    Set ``spatial_diffusion=True`` for classical cross-field diffusion with the Cartesian guiding-centre
+    collision split. Three independent Wiener increments drive perpendicular noise. The Itô drift
+    is the divergence of the spatial diffusion tensor at fixed speed and pitch. Position diffusion
+    is off by default.
+
     ``GuidingCenterCollisionsMuAdaptative`` sets its step from the error of the collisionless part, holds it to
     nu h <= 0.02 for the largest collision rate nu (as ``trace_boozer`` does), and never steps below ``timestep``;
     ``solver=diffrax.SPaRK()`` selects instead a tolerance-only SPaRK solve of the Stratonovich equations.
@@ -1580,7 +1628,7 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, perturbation=None):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, spatial_diffusion=False, collision_solver="diffrax", perturbation=None):
 
         if perturbation is not None:
             from essos.perturbations import GuidingCenterPerturbation
@@ -1649,6 +1697,16 @@ class Tracing():
         # VMEC guiding centers are traced in a chart that is regular on the
         # magnetic axis; see _axis_regular.
         self._axis_regular = isinstance(field, Vmec) and model in _VMEC_GUIDING_CENTER_MODELS
+        if spatial_diffusion and getattr(species, "has_neutrals", False):
+            raise ValueError("spatial_diffusion requires a fully ionized background")
+        if spatial_diffusion and (getattr(field, "coordinates", "cartesian") != "cartesian" or
+                                  solver is not None or model not in (
+                'GuidingCenterCollisions', 'GuidingCenterCollisionsMuFixed', 'GuidingCenterCollisionsMuAdaptative')):
+            raise ValueError("spatial_diffusion needs a Cartesian guiding-centre collision model with the built-in split solver")
+        if collision_solver not in ("native", "diffrax"):
+            raise ValueError("collision_solver must be 'native' or 'diffrax'")
+        self.collision_solver = collision_solver
+        self.spatial_diffusion = spatial_diffusion
         # Without a user condition, VMEC guiding centers stop at the exact LCFS
         # crossing, report non-finite steps, and continue outside in
         # exterior_field up to the wall when one is given; see _vmec_orbit.
@@ -1800,13 +1858,14 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed, *nonfinite = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *extra = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
-        self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
-        self.nonfinite = nonfinite[0] if nonfinite else self.failed & ~jnp.isfinite(end_state).all(-1)
+        fail_time = extra[1] if len(extra) > 1 else end_time
+        self.failure_times = jnp.where(self.failed, fail_time, jnp.inf)
+        self.nonfinite = extra[0] if extra else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1845,7 +1904,61 @@ class Tracing():
             self.nonfinite = self.nonfinite & self.failed
             self.total_particles_unresolved = jnp.sum(self.failed)
 
+    def _native_collisions(self, initial, key):
+        """Adapt to the orbit before drawing a kick. Rejected trials consume no random increment."""
+        from solvax import ode
+        kick = _CollisionKick(_kick_mu, None, spatial=self.spatial_diffusion)
+        dtmin = self.timestep
+        controller = _CollisionalSteps(rtol=self.rtol, atol=self.atol, dtmin=dtmin)
+
+        def rhs(t, y):
+            return _gc_rates_mu(t, y, self.args)
+
+        def interval(start, stop):
+            def running(state):
+                t, _, _, attempts, _, _, failed, _ = state
+                return (t < stop) & (attempts < self.max_steps) & ~failed
+
+            def trial(state):
+                t, y, proposed, attempts, accepted, nonfinite, _, fail_time = state
+                h = jnp.minimum(jnp.minimum(proposed, controller._limit(y, self.args)), stop - t)
+                end = jnp.where(h == stop - t, stop, t + h)
+                orbit, err, _ = ode.erk_step(rhs, t, y, h, ode.DOPRI5_4, unroll=False)
+                error = ode.error_norm(err, y, orbit, self.rtol, self.atol)
+                take = (error <= 1) | (h <= dtmin)
+                next_h = jnp.maximum(dtmin, h * ode.step_factor(ode.PIController(k_i=1., k_p=0.), error, 1., 4))
+
+                def collide():
+                    noise = jax.random.normal(jax.random.fold_in(key, accepted),
+                                              (8 if self.spatial_diffusion else 5,), dtype=y.dtype)
+                    return orbit + kick.vf_prod(end, orbit, self.args, (h, jnp.sqrt(h)*noise))
+
+                new = lax.cond(take, collide, lambda: y)
+                bad_nonfinite = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all()
+                bad = bad_nonfinite | ~(end > t)
+                advance = take & ~bad
+                next_t = jnp.where(advance, end, t)
+                next_y = jnp.where(advance, new, y)
+                trial_fail_time = jnp.where(jnp.isfinite(end) & (end > t), end, t)
+                next_fail_time = jnp.where(bad, trial_fail_time, fail_time)
+                return (next_t, next_y, next_h, attempts + 1, accepted + advance,
+                        nonfinite | bad_nonfinite, bad, next_fail_time)
+
+            state = lax.while_loop(running, trial, start)
+            return state, jnp.where((state[0] == stop) & ~state[6], state[1], jnp.nan)
+
+        init_nonfinite = ~jnp.isfinite(initial).all()
+        init_fail_time = jnp.where(init_nonfinite, self.times[0], jnp.asarray(jnp.inf, dtype=self.times.dtype))
+        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
+                 init_nonfinite, init_nonfinite, init_fail_time)
+        (t, y, _, _, _, nonfinite, failed, fail_time), saves = lax.scan(interval, start, self.times[1:])
+        out_fail_time = jnp.where(
+            failed, fail_time, jnp.where(t < self.maxtime, t, jnp.asarray(jnp.inf, dtype=self.times.dtype)))
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite, out_fail_time
+
     def _trajectory_function(self):
+        if self.collision_solver == "native":
+            return self._native_collisions
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
             if self._vmec_default:
                 return self._vmec_orbit(initial_condition, particle_key)
@@ -1992,6 +2105,11 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _default_trace_precision(self):
+        dtype = jnp.asarray(0.0).dtype
+        return (self.initial_conditions.dtype == dtype and self.times.dtype == dtype
+                and jnp.asarray(self.timestep).dtype == dtype)
+
     def _kernel_reason(self, traced):
         """Why ``gpu_kernel=True`` cannot trace this, or None."""
         if self.model not in _KERNEL_MODELS:
@@ -2011,6 +2129,16 @@ class Tracing():
         return coil_kernel.unusable(self.devices)
 
     def _trace_backend(self, traced):
+        if self.collision_solver == "native":
+            if self.model != "GuidingCenterCollisionsMuAdaptative":
+                raise ValueError("collision_solver='native' requires GuidingCenterCollisionsMuAdaptative")
+            if (traced or self.condition is not _never or self.solver is not None
+                    or getattr(self.field, "coordinates", "cartesian") != "cartesian"
+                    or getattr(self.species, "has_neutrals", False) or isinstance(self.field, TimeDependentField)):
+                return "Diffrax", "native collisions need untraced Cartesian Coulomb orbits without events or a solver"
+            if not self._default_trace_precision():
+                return "Diffrax", "nondefault state or time dtype"
+            return "native collisions", None
         if self.gpu_kernel:
             reason = self._kernel_reason(traced)
             if reason is None:
@@ -2028,9 +2156,7 @@ class Tracing():
             return "Diffrax", "custom criterion"
         if self.exterior_field is not None or self.wall is not None:
             return "Diffrax", "VMEC exterior field or wall"
-        dtype = jnp.asarray(0.0).dtype
-        if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
-                or jnp.asarray(self.timestep).dtype != dtype):
+        if not self._default_trace_precision():
             return "Diffrax", "nondefault state or time dtype"
         return "slot pool", None
 
@@ -2062,7 +2188,7 @@ class Tracing():
             print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
                   file=sys.stderr, flush=True)
-        solve = self._kernel_solve() if kernel else _batch_solver(self, place, pooled)
+        solve = self._kernel_solve() if kernel else _batch_solver(self, place, backend)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)
 
@@ -2218,10 +2344,14 @@ class Tracing():
                 solver = _SPaRKReflectingMu if type(self.solver) is diffrax.SPaRK else (lambda: self.solver)
             # A vmapped VMEC segment (the only caller with events) of an orbit that starts at maxtime
             # evaluates the path one step past it.
-            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
+            spatial = self.spatial_diffusion
+            split = not tolerance_sde and issubclass(solver, _CollisionSplitStep)
+            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5,
+                                             shape=(dim + 3*(spatial and split),), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
-            if not tolerance_sde and issubclass(solver, _CollisionSplitStep):
-                noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag)
+            if split:
+                noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag,
+                                       spatial=spatial)
             else:
                 noise = ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm)
             terms = MultiTerm(ODETerm(flagged(self._vector_field(drift))), noise)

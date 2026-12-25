@@ -96,6 +96,7 @@ KINDS = {
     "angles": ("a list of angles in degrees", lambda v: isinstance(v, list) and v and all(map(_number, v))),
     "layers": ("a list of resonance tables", lambda v: isinstance(v, list) and v and all(isinstance(r, dict) for r in v)),
     "birth": ('"surface" or "volume"', lambda v: v in ("surface", "volume")),
+    "collision_solver": ('"native" or "diffrax"', lambda v: v in ("native", "diffrax")),
     "model": ('"guiding_center", "boozer", "full_orbit" or "field_line"',
               lambda v: v in ("guiding_center", "boozer", "full_orbit", "field_line")),
 }
@@ -176,6 +177,10 @@ SCHEMA = {
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),
+        "collision_solver": Key("collision_solver", Library("Tracing", "collision_solver"), "",
+                                "native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise"),
+        "spatial_diffusion": Key("flag", Library("Tracing", "spatial_diffusion"), "",
+                                 "collisions: the cross-field step of the guiding centre (requires coils and species)"),
     },
     "perturbation": {
         "m": Key("integer", REQUIRED, "", "poloidal mode number of the wave"),
@@ -236,7 +241,8 @@ LINE_ONLY = {"toroidal_turns"}
 BOOZER_ONLY = {"boozer_modes"}
 PARTICLE_ONLY = {"s", "birth", "birth_density_exponent", "birth_temperature_keV", "time_s", "energy_eV", "mass_amu",
                  "charge_e", "pitch", "timestep_s"}
-TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps"}
+TRACING = {"tolerance": "rtol", "timestep_s": "timestep", "saved_times": "times_to_trace", "max_steps": "max_steps",
+           "spatial_diffusion": "spatial_diffusion", "collision_solver": "collision_solver"}
 PARTICLES = {"energy_eV": ("energy", "ONE_EV"), "mass_amu": ("mass", "ATOMIC_MASS_UNIT"),
              "charge_e": ("charge", "ELEMENTARY_CHARGE")}
 
@@ -345,6 +351,11 @@ def check(parameters, folder="."):
             raise ValueError("[perturbation] needs a [trace] table")
         return
     model = trace.get("model", "guiding_center")
+    if trace.get("collision_solver") == "native" and (not species or model != "guiding_center"):
+        raise ValueError("[trace] collision_solver = 'native' requires guiding_center with [[species]]")
+    if trace.get("spatial_diffusion") and (not species or model != "guiding_center" or
+                                            not ("coils" in field or "optimize" in parameters)):
+        raise ValueError("[trace] spatial_diffusion requires guiding_center with coils and [[species]]")
     wrong = set(trace) & (PARTICLE_ONLY if model == "field_line" else LINE_ONLY)
     wrong |= set(trace) & (BOOZER_ONLY if model != "boozer" else set())
     if wrong:
