@@ -41,6 +41,16 @@ currents give its on-axis field; an ``electric_field`` file keeps its units, ``E
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
 like the reactor-scale files of the examples, has factors of 1.
 
+For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
+to include the local cross-field displacement from Coulomb collisions. The default updates velocity
+only. The spatial step uses divergence-form diffusion at fixed speed and pitch.
+For position noise matrix S, its Itô drift is the divergence of :math:`D = SS^T/2`.
+This requires differentiable field and background profiles and preserves the
+perpendicular energy during the displacement. The background plasma is taken to
+be at rest, so the collisional cross-field step does not include an E×B drift.
+Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+because the displacement changes the number of random increments per step.
+
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
 3.5e-9 in the relative energy, without and with collisions.
@@ -328,6 +338,7 @@ tolerance               1e-08                                       relative err
 timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
+spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
 
 ``[cyclotron]``

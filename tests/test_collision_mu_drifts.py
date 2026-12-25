@@ -978,6 +978,149 @@ def test_adaptive_collision_steps_keep_the_isotropic_maxwellian():
     np.testing.assert_allclose(np.mean(v < 0.25 * vt), stats.maxwell(scale=vt / np.sqrt(2)).cdf(0.25 * vt), rtol=0.15)
 
 
+@pytest.mark.parametrize("pitch", [-0.8, 0., 1.])
+def test_spatial_kick_covariance(pitch):
+    """Gyro-average the velocity diffusion tensor after the shift b cross dv / Omega."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+    species = _species(1000.)
+    args = FIELD, PARTICLE, EFIELD, species, 1.
+    v, h = 2.e6, 1.e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    a = np.sqrt(1-pitch**2)
+    unit = jnp.array([[a, 0., pitch], [-a, 0., pitch], [0., a, pitch], [0., -a, pitch]])
+    cov = h*v**2*(nu_D*jnp.eye(3) + (nu_par-nu_D)*unit.T@unit/4)
+    shift = M/(Q*B0)*jnp.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 0.]])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        y = jnp.concatenate([X0, jnp.asarray(state)])
+        term = _CollisionKick(kick, None, spatial=True)
+        increments = jax.vmap(lambda dw: term.vf_prod(0., y, args, (h, dw)))(jnp.sqrt(h)*jnp.eye(8))
+        np.testing.assert_allclose(increments[:, :3].T@increments[:, :3], shift@cov@shift.T, rtol=1e-11, atol=1e-30)
+        np.testing.assert_array_equal(increments[:5, :3], 0.)
+
+
+def test_spatial_diffusion_runs_in_the_split_model():
+    from essos.dynamics import Particles, Tracing
+    particles = Particles(X0[None], jnp.array([0.4]), charge=Q, mass=M, energy=1e4*JOULE_PER_EV)
+    options = dict(field=FIELD, particles=particles, species=_species(1000.), maxtime=2e-10,
+                   timestep=1e-10, times_to_trace=2, progress=False, spatial_diffusion=True)
+    with pytest.raises(ValueError, match="spatial_diffusion"):
+        Tracing(model="GuidingCenter", **options)
+    gas = BackgroundSpecies(1, jnp.array([40.]), jnp.array([0.]), jnp.array([1e18]), jnp.array([1.]),
+                            cross_sections=[1e-19])
+    with pytest.raises(ValueError, match="fully ionized"):
+        Tracing(model="GuidingCenterCollisionsMuAdaptative", **dict(options, species=gas))
+    trace = Tracing(model="GuidingCenterCollisionsMuAdaptative", **options)
+    delta = np.asarray(trace.trajectories[0, -1, :2] - X0[:2])
+    assert np.all(np.isfinite(delta)) and np.linalg.norm(delta) > 0
+
+
+def test_spatial_displacement_preserves_kick_energy_in_a_field_gradient():
+    from essos.dynamics import _CollisionKick, _kick_mu
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    field = Varying()
+    args = field, PARTICLE, EFIELD, _species(1000.), 1.
+    y = jnp.array([1., 0., 0., 0.002, 1e-5])
+    h = 1e-9
+    dw = jnp.sqrt(h)*jnp.ones(8)
+    original = y + _CollisionKick(_kick_mu, None).vf_prod(0., y, args, (h, dw[:5]))
+    displaced = y + _CollisionKick(_kick_mu, None, spatial=True).vf_prod(0., y, args, (h, dw))
+    assert displaced[0] > original[0] and displaced[3] == original[3]
+    np.testing.assert_allclose(displaced[4]*field.AbsB(displaced[:3]), original[4]*B0, rtol=1e-13, atol=0.)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_spatial_kick_divergence_at_fixed_speed_and_pitch(rotate):
+    """Check div(D) for a strength gradient and a rotating unit vector, both divergence-free B."""
+    from essos.dynamics import _CollisionKick, _kick_mu, _kick_speed_pitch
+
+    class Varying(_UniformField):
+        def AbsB(self, x):
+            return B0 if rotate else B0*x[0]
+
+        def B_contravariant(self, x):
+            if rotate:
+                return B0*jnp.array([jnp.cos(x[2]), jnp.sin(x[2]), 1.])/jnp.sqrt(2.)
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    v, pitch, h = 2.e6, 0.4, 1e-10
+    mu = M*v**2*(1-pitch**2)/(2*B0)
+    species = _species(1000.)
+    args = Varying(), PARTICLE, EFIELD, species, 1.
+    _, nu_D, nu_par = _rates((v*pitch, mu), species)
+    D = (M*v/(2*Q*B0))**2*((1-pitch**2)*nu_par + (1+pitch**2)*nu_D)
+    expected = D*np.array([0., -0.5, 0.] if rotate else [-2., 0., 0.])
+    for kick, state in ((_kick_mu, [v*pitch/SPEED_OF_LIGHT, mu/(M*SPEED_OF_LIGHT**2)]),
+                        (_kick_speed_pitch, [v, pitch])):
+        term = _CollisionKick(kick, None, spatial=True)
+        y = jnp.array([1., 0., 0., *state])
+        step = term.vf_prod(0., y, args, (h, jnp.zeros(8)))
+        np.testing.assert_allclose(step[:3]/h, expected, rtol=1e-11, atol=1e-20)
+
+
+def test_spatial_kick_preserves_uniform_density_to_first_order():
+    """The spatial generator applied to cos(x) must average to zero over a period."""
+    from essos.dynamics import _CollisionKick, _kick_speed_pitch
+
+    class Periodic(_UniformField):
+        def AbsB(self, x):
+            return B0*(1. + 0.2*jnp.cos(x[0]))
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    args = Periodic(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = _CollisionKick(_kick_speed_pitch, None, spatial=True)
+    h = 1.e-10
+
+    def generator(x):
+        y = jnp.array([x, 0., 0., 2.e6, 0.4])
+        dw = jnp.zeros(8).at[5].set(jnp.sqrt(h))
+        plus, minus = (term.vf_prod(0., y, args, (h, sign*dw))[0] for sign in (1., -1.))
+        drift = (plus + minus)/(2*h)
+        diffusion = (plus - minus)**2/(8*h)
+        return -drift*jnp.sin(x) - diffusion*jnp.cos(x)
+
+    values = jax.jit(jax.vmap(generator))(2*jnp.pi*jnp.arange(32)/32)
+    assert jnp.max(jnp.abs(values)) > 1.e-4
+    assert jnp.abs(jnp.mean(values)) < 1.e-12
+
+
+@pytest.mark.parametrize("speed", [0., 2.e6])
+def test_zero_spatial_diffusion_has_zero_displacement_and_gradient(speed, monkeypatch):
+    import essos.dynamics as dyn
+
+    class Gradient(_UniformField):
+        def AbsB(self, x):
+            return B0*x[0]
+
+        def B_contravariant(self, x):
+            return jnp.array([0., 0., self.AbsB(x)])
+
+    if speed:
+        # Moving particle with vanishing spatial collision rates.
+        monkeypatch.setattr(dyn, "_collision_rates", lambda *args: (0., 0., 0., 0.))
+    args = Gradient(), PARTICLE, EFIELD, _species(1000.), 1.
+    term = dyn._CollisionKick(dyn._kick_speed_pitch, None, spatial=True)
+
+    def displacement(x):
+        y = jnp.array([x, 0., 0., speed, 0.4])
+        step = term.vf_prod(0., y, args, (1.e-10, 1.e-5*jnp.ones(8)))
+        return jnp.sum(step[:3]), step[:3]
+
+    slope, shift = jax.jit(jax.grad(displacement, has_aux=True))(1.)
+    np.testing.assert_array_equal(shift, 0.)
+    assert slope == 0.
+
+
 def test_split_step_increment_includes_the_kick_only_at_the_end():
     from essos.dynamics import _DriftBeforeKick, _split_step_interpolation
 
@@ -1087,3 +1230,33 @@ def test_drift_before_kick_cumulative_step_saves_and_short_steps_with_jit_grad()
     np.testing.assert_allclose(float(jax.grad(f_unit)(jnp.float64(1.0))), 1.0 / width_unit, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(float(jax.jvp(f_unit, (jnp.float64(1.0),), (jnp.float64(1.0),))[1]),
                                1.0 / width_unit, rtol=1e-12, atol=0.0)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and spatial_diffusion is keyword-only."""
+    import inspect
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    assert inspect.signature(Tracing.__init__).parameters["spatial_diffusion"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params[:-2]]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].spatial_diffusion is False
+    with pytest.raises(TypeError):
+        Tracing(*args, True)
