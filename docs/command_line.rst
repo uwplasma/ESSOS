@@ -55,6 +55,12 @@ Results do not depend on how the particles are batched or split over devices: bi
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
 3.5e-9 in the relative energy, without and with collisions.
 
+For adaptive guiding centres in a static Cartesian field with Coulomb collisions and no
+stopping event, set ``collision_solver = "native"`` in ``[trace]`` to use SOLVAX for the orbit step.
+Tracing falls back to the default ``"diffrax"`` for non-Cartesian fields, stopping events,
+differentiated traces, or state and time arrays outside the default JAX precision. The two
+solvers use different random paths for a given seed. Compare statistics over many particles.
+
 Cyclotron resonance layers
 --------------------------
 
@@ -338,6 +344,7 @@ tolerance               1e-08                                       relative err
 timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
+collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
 spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
 

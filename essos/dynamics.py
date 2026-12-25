@@ -1539,7 +1539,7 @@ def _unwrap(tree):
                               is_leaf=lambda x: isinstance(x, _ParticlesNode))
 
 
-def _batch_solver(tracing, place, pooled=False):
+def _batch_solver(tracing, place, backend):
     """``solve(y0, keys)`` of ``tracing``, compiled once for all Tracings that differ only in array values.
 
     Arrays (fields' coefficients, particles, tolerances held as arrays) are arguments of the compiled function;
@@ -1547,7 +1547,9 @@ def _batch_solver(tracing, place, pooled=False):
     pytrees (``Vmec``) count as the same only if they are the same objects, so a new lambda each time compiles anew,
     and a ``Vmec`` mutated in place keeps the compilation made with its earlier values: build a new one instead.
     """
-    arrays, static = eqx.partition(_wrap(dict(vars(tracing))), lambda x: isinstance(x, (jax.Array, np.ndarray)))
+    pooled = backend == "slot pool"
+    settings = dict(vars(tracing), collision_solver="native" if backend == "native collisions" else "diffrax")
+    arrays, static = eqx.partition(_wrap(settings), lambda x: isinstance(x, (jax.Array, np.ndarray)))
     solver = _compiled_solver(_Static(static), place, pooled)
     if isinstance(place, NamedSharding):  # replicated over the devices that share the particles
         arrays = tree_util.tree_map(lambda x: _place_on_devices(x, NamedSharding(place.mesh, PartitionSpec())), arrays)
@@ -1602,7 +1604,7 @@ class Tracing():
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, spatial_diffusion=False):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, spatial_diffusion=False, collision_solver="diffrax"):
 
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
@@ -1668,6 +1670,9 @@ class Tracing():
                                   solver is not None or model not in (
                 'GuidingCenterCollisions', 'GuidingCenterCollisionsMuFixed', 'GuidingCenterCollisionsMuAdaptative')):
             raise ValueError("spatial_diffusion needs a Cartesian guiding-centre collision model with the built-in split solver")
+        if collision_solver not in ("native", "diffrax"):
+            raise ValueError("collision_solver must be 'native' or 'diffrax'")
+        self.collision_solver = collision_solver
         self.spatial_diffusion = spatial_diffusion
         # Without a user condition, VMEC guiding centers stop at the exact LCFS
         # crossing, report non-finite steps, and continue outside in
@@ -1820,13 +1825,14 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed, *nonfinite = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *extra = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
-        self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
-        self.nonfinite = nonfinite[0] if nonfinite else self.failed & ~jnp.isfinite(end_state).all(-1)
+        fail_time = extra[1] if len(extra) > 1 else end_time
+        self.failure_times = jnp.where(self.failed, fail_time, jnp.inf)
+        self.nonfinite = extra[0] if extra else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1865,7 +1871,61 @@ class Tracing():
             self.nonfinite = self.nonfinite & self.failed
             self.total_particles_unresolved = jnp.sum(self.failed)
 
+    def _native_collisions(self, initial, key):
+        """Adapt to the orbit before drawing a kick. Rejected trials consume no random increment."""
+        from solvax import ode
+        kick = _CollisionKick(_kick_mu, None, spatial=self.spatial_diffusion)
+        dtmin = self.timestep
+        controller = _CollisionalSteps(rtol=self.rtol, atol=self.atol, dtmin=dtmin)
+
+        def rhs(t, y):
+            return _gc_rates_mu(t, y, self.args)
+
+        def interval(start, stop):
+            def running(state):
+                t, _, _, attempts, _, _, failed, _ = state
+                return (t < stop) & (attempts < self.max_steps) & ~failed
+
+            def trial(state):
+                t, y, proposed, attempts, accepted, nonfinite, _, fail_time = state
+                h = jnp.minimum(jnp.minimum(proposed, controller._limit(y, self.args)), stop - t)
+                end = jnp.where(h == stop - t, stop, t + h)
+                orbit, err, _ = ode.erk_step(rhs, t, y, h, ode.DOPRI5_4, unroll=False)
+                error = ode.error_norm(err, y, orbit, self.rtol, self.atol)
+                take = (error <= 1) | (h <= dtmin)
+                next_h = jnp.maximum(dtmin, h * ode.step_factor(ode.PIController(k_i=1., k_p=0.), error, 1., 4))
+
+                def collide():
+                    noise = jax.random.normal(jax.random.fold_in(key, accepted),
+                                              (8 if self.spatial_diffusion else 5,), dtype=y.dtype)
+                    return orbit + kick.vf_prod(end, orbit, self.args, (h, jnp.sqrt(h)*noise))
+
+                new = lax.cond(take, collide, lambda: y)
+                bad_nonfinite = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all()
+                bad = bad_nonfinite | ~(end > t)
+                advance = take & ~bad
+                next_t = jnp.where(advance, end, t)
+                next_y = jnp.where(advance, new, y)
+                trial_fail_time = jnp.where(jnp.isfinite(end) & (end > t), end, t)
+                next_fail_time = jnp.where(bad, trial_fail_time, fail_time)
+                return (next_t, next_y, next_h, attempts + 1, accepted + advance,
+                        nonfinite | bad_nonfinite, bad, next_fail_time)
+
+            state = lax.while_loop(running, trial, start)
+            return state, jnp.where((state[0] == stop) & ~state[6], state[1], jnp.nan)
+
+        init_nonfinite = ~jnp.isfinite(initial).all()
+        init_fail_time = jnp.where(init_nonfinite, self.times[0], jnp.asarray(jnp.inf, dtype=self.times.dtype))
+        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
+                 init_nonfinite, init_nonfinite, init_fail_time)
+        (t, y, _, _, _, nonfinite, failed, fail_time), saves = lax.scan(interval, start, self.times[1:])
+        out_fail_time = jnp.where(
+            failed, fail_time, jnp.where(t < self.maxtime, t, jnp.asarray(jnp.inf, dtype=self.times.dtype)))
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite, out_fail_time
+
     def _trajectory_function(self):
+        if self.collision_solver == "native":
+            return self._native_collisions
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
             if self._vmec_default:
                 return self._vmec_orbit(initial_condition, particle_key)
@@ -2012,6 +2072,11 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _default_trace_precision(self):
+        dtype = jnp.asarray(0.0).dtype
+        return (self.initial_conditions.dtype == dtype and self.times.dtype == dtype
+                and jnp.asarray(self.timestep).dtype == dtype)
+
     def _kernel_reason(self, traced):
         """Why ``gpu_kernel=True`` cannot trace this, or None."""
         if self.model not in _KERNEL_MODELS:
@@ -2031,6 +2096,16 @@ class Tracing():
         return coil_kernel.unusable(self.devices)
 
     def _trace_backend(self, traced):
+        if self.collision_solver == "native":
+            if self.model != "GuidingCenterCollisionsMuAdaptative":
+                raise ValueError("collision_solver='native' requires GuidingCenterCollisionsMuAdaptative")
+            if (traced or self.condition is not _never or self.solver is not None
+                    or getattr(self.field, "coordinates", "cartesian") != "cartesian"
+                    or getattr(self.species, "has_neutrals", False) or isinstance(self.field, TimeDependentField)):
+                return "Diffrax", "native collisions need untraced Cartesian Coulomb orbits without events or a solver"
+            if not self._default_trace_precision():
+                return "Diffrax", "nondefault state or time dtype"
+            return "native collisions", None
         if self.gpu_kernel:
             reason = self._kernel_reason(traced)
             if reason is None:
@@ -2048,9 +2123,7 @@ class Tracing():
             return "Diffrax", "custom criterion"
         if self.exterior_field is not None or self.wall is not None:
             return "Diffrax", "VMEC exterior field or wall"
-        dtype = jnp.asarray(0.0).dtype
-        if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
-                or jnp.asarray(self.timestep).dtype != dtype):
+        if not self._default_trace_precision():
             return "Diffrax", "nondefault state or time dtype"
         return "slot pool", None
 
@@ -2082,7 +2155,7 @@ class Tracing():
             print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
                   file=sys.stderr, flush=True)
-        solve = self._kernel_solve() if kernel else _batch_solver(self, place, pooled)
+        solve = self._kernel_solve() if kernel else _batch_solver(self, place, backend)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)
 
