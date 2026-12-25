@@ -113,7 +113,12 @@ Before anything runs, the case file is checked, and a violation names the table 
 - ``birth = "volume"`` takes no ``s``;
 - ``positions`` sets the starts, so ``particles``, ``s`` and ``birth`` are left out; without ``positions`` the field
   needs a ``wout`` to give birth surfaces;
-- a list ``pitch`` has one value per particle (or per position).
+- a list ``pitch`` has one value per particle (or per position);
+- ``model = "boozer"`` needs ``wout`` and no coils, ``[optimize]`` or ``[dipoles]``, takes the surface births of ``s`` and no
+  ``positions``, ``[[species]]`` or ``electric_field``, and needs ``booz_xform_jax``; ``boozer_modes`` is rejected for
+  the other models;
+- ``[perturbation]`` needs a ``[trace]`` with ``model = "guiding_center"`` or ``"boozer"``, ``wout`` without coils,
+  ``[optimize]`` or ``[dipoles]``, and no ``[[species]]``; ``m``, ``n``, ``omega_rad_s`` and ``amplitude_V`` are required.
 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
@@ -256,6 +261,14 @@ The case files are in ``examples/input_files``.
 ``qfm_surface_coils.toml``
     The quadratic-flux-minimizing surface of the QH coils, started on the ``s = 0.9`` surface of their equilibrium.
 
+The two decks of a prescribed shear-Alfven wave are in ``examples/particle_tracing``, next to the scripts; they read the
+reactor-scale QA wout of ``examples/input_files``.
+
+``alfven_perturbation_vmec.toml``
+    Alphas in the VMEC field with the wave of ``[perturbation]`` in the VMEC angles, traced by the slot pool.
+``alfven_perturbation_boozer.toml``
+    The same alphas and wave with ``model = "boozer"``: guiding centers in the Boozer field of the wout.
+
 Defaults
 --------
 
@@ -273,6 +286,18 @@ optimization the currents are scaled so that the mean ``|B|`` on the magnetic ax
 Each penalty is dimensionless and zero when its limit is met: the mean of ``(L / max_length_m - 1)^2`` over the coils
 above the limit, and the curvature and distance shortfalls divided by their limits, squared and averaged along the
 coils. The objective adds them, with their weights, to the mean ``|B.n|/|B|`` on the boundary.
+
+``[perturbation]`` adds a shear-Alfven wave, ``Phi = amplitude_V s^(m/2) f(s) sin(m theta - n phi + omega t +
+phase)`` with the vector potential of ``E_parallel = 0``, to the guiding centers (see :doc:`explanation/alfven-perturbations`).
+``n`` includes the factor ``nfp``. ``f`` is a Gaussian ``exp(-((s - radial_center) / radial_width)^2)`` when
+``radial_width`` is given, else 1. With the wave the magnetic moment is carried in the state, the energy of
+``trace.npz`` and the energy figure are the kinetic energy, and ``max_relative_energy_change`` is the work of the wave.
+``model = "boozer"`` builds the Boozer field of the wout with ``booz_xform_jax`` (``boozer_modes`` harmonics in each
+angle), scaled like the wout, and traces with ``essos.boozer.trace_boozer`` with the adaptive Dormand-Prince 8(7) pair at
+``tolerance``. Its births are on ``s`` at random Boozer angles weighted by ``1 / |B|^2``, the Boozer volume element, and
+its states are ``(s, theta, zeta, v_parallel, v)`` in Boozer angles; ``trajectories`` has these five columns, and the
+figures show ``s`` (``orbits``), the lost percentage (``losses``) and the kinetic energy (``energy``) against time. The positions in x, y and z, and
+the VTK files, are not written for this model.
 
 Births are weighted by the volume element ``sqrt(g)`` of the surface, as a uniform source is, sampled on a 128 x 128
 grid of cells of one field period, and the pitch ``v_parallel / v`` is uniform in [-1, 1). Field lines start at ``theta = phi = 0`` on equally spaced surfaces; in a coil field the turns are converted
@@ -330,7 +355,8 @@ s                       0.25                                        start surfac
 birth                   "surface"                                   surface: on s, with density sqrt(g); volume: the D-T alpha source n^2 <sigma v>(T) sqrt(g) over 0 < s < 1, n = 1 - s^birth_density_exponent, T = birth_temperature_keV (1 - s)
 birth_density_exponent  5                                           volume births: D and T densities ~ 1 - s^k
 birth_temperature_keV   11.5                                  keV   volume births: on-axis ion temperature
-model                   "guiding_center"                            guiding_center, full_orbit (needs coils) or field_line
+model                   "guiding_center"                            guiding_center, boozer (guiding centers in Boozer coordinates, from the wout), full_orbit (needs coils) or field_line
+boozer_modes            16                                          model boozer: poloidal and toroidal harmonics of the Boozer transform
 particles               500                                         particles (field lines) launched
 time_s                  0.01                                  s     time traced
 toroidal_turns          50                                          field lines: toroidal turns traced
@@ -347,6 +373,20 @@ max_steps               1000000                                     steps after 
 collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
 spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
+
+``[perturbation]``
+
+=============  ========  =====  =====================================================================================================================================
+key            default   unit   meaning
+=============  ========  =====  =====================================================================================================================================
+m              required         poloidal mode number of the wave
+n              required         toroidal mode number, including the field-period factor: the phase is m theta - n phi + omega t
+omega_rad_s    required  rad/s  angular frequency
+amplitude_V    required  V      coefficient of the electrostatic potential Phi = amplitude s^(m/2) sin(phase); the vector potential alpha follows from E_parallel = 0
+phase_rad      0         rad    phase at t = 0
+radial_center  0.5              center in s of the Gaussian envelope
+radial_width   none             width in s of the Gaussian envelope; without it the wave has none
+=============  ========  =====  =====================================================================================================================================
 
 ``[cyclotron]``
 

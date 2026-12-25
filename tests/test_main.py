@@ -1,6 +1,7 @@
 """The command line ``essos case.toml``: every example is valid, the reference in the docs is the one the code
 validates against, bad input names the table and key, and reduced cases run end to end."""
 import io
+import re
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from essos.tasks import Heartbeat, clock
 INPUTS = Path(__file__).parent.parent / "examples" / "input_files"
 EXAMPLES = sorted(INPUTS.glob("*.toml"))
 WINDING_CASE = INPUTS.parent / "fieldline_tracing" / "signed_poincare_winding.toml"
+WAVE_CASES = sorted((INPUTS.parent / "particle_tracing").glob("alfven_perturbation_*.toml"))
 WOUT = INPUTS / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
 COILS = INPUTS / "ESSOS_biot_savart_LandremanPaulQA.json"
 FIELD = f'[field]\nwout = "{WOUT}"\n'
@@ -23,7 +25,7 @@ def _case(name):
     return tomllib.loads((INPUTS / name).read_text())
 
 
-@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE], ids=lambda p: p.stem)
+@pytest.mark.parametrize("example", [*EXAMPLES, WINDING_CASE, *WAVE_CASES], ids=lambda p: p.stem)
 def test_every_example_is_valid(example):
     check(tomllib.loads(example.read_text()), example.parent)
 
@@ -73,7 +75,7 @@ def test_docs_list_every_key_with_the_defaults_the_code_uses(capsys):
     (TRACE + "positions = [[0.5, 0, 0]]\nparticles = 1\n", "leave out particles and s"),
     (TRACE + 'birth = "line"\n', '[trace] birth: expected "surface" or "volume"'),
     (TRACE + 'birth = "volume"\ns = 0.3\n', '[trace] s: not used by birth = "volume"'),
-    (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "full_orbit" or "field_line"'),
+    (TRACE + 'model = "gc"\n', '[trace] model: expected "guiding_center", "boozer", "full_orbit" or "field_line"'),
     (TRACE + 'model = "field_line"\ntime_s = 1.0\n', "[trace] time_s: not used by model field_line"),
     (TRACE + "toroidal_turns = 3\n", "[trace] toroidal_turns: not used by model guiding_center"),
     (TRACE + 'model = "full_orbit"\n', 'model "full_orbit" needs coils'),
@@ -619,14 +621,16 @@ FILES = {"field_line": {"trace.npz", "poincare.png"}, "particle": {"trace.npz", 
          "optimize": {"coils.json", "coils.png", "optimization.png"}, "dipoles": {"dipoles.npz", "dipoles_bn.png"}}
 UNTESTED = ["poincare_coils", "trace_alphas_aries_cs", "trace_alphas_vmec", "trace_alphas_volume_births",
             "trace_alphas_coils_vmec_boundary", "trace_alphas_electric_field", "trace_alphas_gvec", "optimize_dipoles",
-            WINDING_CASE.stem] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
+            WINDING_CASE.stem, *(case.stem for case in WAVE_CASES)] + [pytest.param(f"optimize_coils_{k}", marks=pytest.mark.slow) for k in
                                   ("1_normal_field", "2_distances", "3_forces", "4_net_loads")]
 
 
 @pytest.mark.parametrize("name", UNTESTED)
 def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path):
     """Each deck, with its own settings except the sizes above, writes its files and figures and a summary."""
-    deck = WINDING_CASE if name == WINDING_CASE.stem else INPUTS / f"{name}.toml"
+    deck = next((c for c in [WINDING_CASE, *WAVE_CASES] if c.stem == name), INPUTS / f"{name}.toml")
+    if name.endswith("boozer"):
+        pytest.importorskip("booz_xform_jax")
     case = tomllib.loads(deck.read_text())
     if "electric_field" in case["field"]:
         pytest.importorskip("h5py")  # Er files are HDF5: the efield extra
@@ -644,6 +648,42 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
     assert expected <= set(summary["files"]), sorted(summary["files"])
     assert all((tmp_path / f"case_{file}").stat().st_size > 0 for file in summary["files"])
     assert (tmp_path / "case_summary.json").is_file()
+    if "perturbation" in case:  # the wave does work on the particles: the kinetic energy changes
+        assert summary["trace"]["max_relative_energy_change"] > 1e-6
+
+
+@pytest.mark.parametrize("extra, message", [
+    ("[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\n", "[perturbation] needs amplitude_V"),
+    ("[perturbation]\nm = 1.5\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n", "[perturbation] m: expected a non-negative integer"),
+    ("[perturbation]\nm = 1\nn = 1\nomega_rad_s = 0\namplitude_V = 1\n", "[perturbation] omega_rad_s: expected a non-zero number"),
+    ("[perturbation]\nm = 1\nn = -1\nomega_rad_s = 1e5\namplitude_V = 1\nradial_width = 0\n", "radial_width: expected a positive number"),
+    ('[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n\n[[species]]\ncharge_e = 1\nmass_amu = 2\n'
+     'density_m3 = 1e19\ntemperature_eV = 1e3\n', "[perturbation] needs a [trace] with model"),
+    ('[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n', None),
+])
+def test_perturbation_table_rules(extra, message):
+    case = tomllib.loads(TRACE + extra)
+    if message is None:
+        check(case, INPUTS)
+        check({**case, "trace": {**case["trace"], "model": "boozer"}}, INPUTS)
+        return
+    with pytest.raises(ValueError, match=re.escape(message)):
+        check(case, INPUTS)
+
+
+def test_perturbation_and_boozer_model_need_a_wout_without_coils_and_a_plain_particle_trace():
+    wave = "\n[perturbation]\nm = 1\nn = 1\nomega_rad_s = 1e5\namplitude_V = 1\n"
+    with_coils = f'{FIELD}coils = "{COILS}"\n[trace]\npositions = [[1.2, 0, 0]]\n'
+    for text, message in [(with_coils + wave, "[perturbation] needs a [trace]"),
+                          (FIELD + '[trace]\nmodel = "field_line"\n' + wave, "[perturbation] needs a [trace]"),
+                          (TRACE + wave + "[dipoles]\nmax_moment_A_m2 = 1e5\n", "[perturbation] needs a [trace]"),
+                          (TRACE + 'model = "boozer"\n[dipoles]\nmax_moment_A_m2 = 1e5\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + 'model = "boozer"\nbirth = "volume"\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + 'model = "boozer"\npositions = [[0.3, 0, 0]]\n', 'model "boozer" needs [field] wout'),
+                          (TRACE + "boozer_modes = 8\n", "boozer_modes: not used by model guiding_center")]:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            check(tomllib.loads(text), INPUTS)
+    check(tomllib.loads(TRACE + 'model = "boozer"\nboozer_modes = 8\n'), INPUTS)
 
 
 def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
@@ -658,3 +698,104 @@ def test_dipoles_fit_a_coil_background_without_tracing(tmp_path):
         moments = data["moments_A_m2"]
         assert moments.shape == data["positions_m"].shape == (32, 3)
         assert np.max(np.linalg.norm(moments, axis=1)) <= 1e5 * (1 + 1e-12)
+
+
+def test_tracing_positional_gpu_kernel_order(monkeypatch):
+    """Passing the previous final positional True still sets gpu_kernel, and perturbation is keyword-only."""
+    import inspect
+    import jax.numpy as jnp
+    from essos.dynamics import Tracing
+
+    params = list(inspect.signature(Tracing.__init__).parameters.values())[1:]
+    positional = [p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    assert positional[-1] == "gpu_kernel"
+    assert inspect.signature(Tracing.__init__).parameters["perturbation"].kind is inspect.Parameter.KEYWORD_ONLY
+
+    captured = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    def _fake_trace(self):
+        captured["tracing"] = self
+        raise _Stop()
+
+    monkeypatch.setattr(Tracing, "_trace", _fake_trace)
+    defaults = [p.default for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD][:-1]
+    args = [jnp.zeros((1, 2, 5)), *defaults[1:], True]
+    with pytest.raises(_Stop):
+        Tracing(*args)
+    assert captured["tracing"].gpu_kernel is True
+    assert captured["tracing"].perturbation is None
+    with pytest.raises(TypeError):
+        Tracing(*args, None)
+
+
+@pytest.mark.parametrize("signgs", [-1, 1])
+def test_cli_boozer_preserves_scaled_bmns_and_flux_sign(tmp_path, monkeypatch, signgs):
+    """CLI model='boozer' preserves scaled bmns_b for asymmetric equilibria and matches BoozerField flux sign."""
+    import sys
+    import types
+    from netCDF4 import Dataset
+    from essos.__main__ import settings, trace_in_boozer_coordinates
+
+    wout = tmp_path / "wout_asym.nc"
+    phi_edge = -2.4
+    with Dataset(wout, "w") as nc:
+        nc.createDimension("radius", 3)
+        phi = nc.createVariable("phi", "f8", ("radius",))
+        phi[:] = [0.0, 0.5 * phi_edge, phi_edge]
+        sg = nc.createVariable("signgs", "i4", ())
+        sg[...] = signgs
+
+    s = np.linspace(0.05, 0.95, 8)
+    xm = np.array([0, 1])
+    xn = np.array([0, 0])
+    bmnc = np.vstack([np.full_like(s, 5.0), np.zeros_like(s)])
+    bmns = np.vstack([np.zeros_like(s), 0.25 * np.sqrt(s)])
+
+    class FakeBooz:
+        def __init__(self, **kwargs):
+            self.asym = True
+            self.nfp = 1
+            self.s_b = s
+            self.xm_b = xm
+            self.xn_b = xn
+            self.bmnc_b = bmnc
+            self.bmns_b = bmns
+            self.iota = np.full_like(s, 0.4)
+            self.Boozer_G = np.full_like(s, 10.0)
+            self.Boozer_I = np.zeros_like(s)
+
+        def read_wout(self, path, flux=False):
+            pass
+
+        def run(self):
+            pass
+
+    captured = {}
+
+    class StopEarly(RuntimeError):
+        pass
+
+    def fake_trace_boozer(field, *args, **kwargs):
+        captured["field"] = field
+        raise StopEarly()
+
+    monkeypatch.setitem(sys.modules, "booz_xform_jax", types.SimpleNamespace(Booz_xform=FakeBooz))
+    monkeypatch.setattr("essos.boozer.trace_boozer", fake_trace_boozer)
+
+    b_scale, r_scale = 1.5, 2.0
+    out = types.SimpleNamespace(summary={"aries_cs_scaling": {"b_scale": b_scale, "r_scale": r_scale}})
+    opts = settings("trace", {"model": "boozer", "particles": 2, "s": 0.25, "time_s": 1e-6})
+    with pytest.raises(StopEarly):
+        trace_in_boozer_coordinates(opts, None, out, None, str(wout))
+
+    field = captured["field"]
+    assert field.sine_coef is not None
+    expected_dpsi_ds = (phi_edge / (2 * np.pi)) * r_scale * r_scale * b_scale
+    assert float(field.psi0) == pytest.approx(signgs * expected_dpsi_ds, rel=1e-12)
+    # Sine-only (m=1, n=0) mode: B(s, pi/2, 0) - B(s, -pi/2, 0) = 2 * b_scale * 0.25 * sqrt(s).
+    b_plus = float(field.modB(0.25, np.pi / 2, 0.0))
+    b_minus = float(field.modB(0.25, -np.pi / 2, 0.0))
+    assert b_plus - b_minus == pytest.approx(2.0 * b_scale * 0.25 * np.sqrt(0.25), rel=1e-6)
