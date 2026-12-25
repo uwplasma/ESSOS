@@ -37,8 +37,8 @@ input_dir = os.path.join(os.path.dirname(__file__), "..", "input_files")
 coils = Coils.from_json(os.path.join(input_dir, "ESSOS_biot_savart_LandremanPaulQA.json"))
 coil_grid = vmex.MgridField.from_coils(coils, rmin=0.45, rmax=1.55, zmin=-0.6, zmax=0.6, ir=96, jz=96, kp=32)
 inp = vmex.VmecInput.from_file(os.path.join(input_dir, "input.LandremanPaul2021_QA_reactorScale_lowres"))
-inp = dataclasses.replace(inp, rbc=inp.rbc/10.127, zbs=inp.zbs/10.127, ns_array=[16], niter_array=[4000],
-                          ftol_array=[1e-10], lfreeb=True, mgrid_file="essos_coils(direct)", nzeta=16, nvacskip=6,
+inp = dataclasses.replace(inp, rbc=inp.rbc/10.127, zbs=inp.zbs/10.127, ns_array=[16, 51], niter_array=[4000, 4000],
+                          ftol_array=[1e-10, 1e-10], lfreeb=True, mgrid_file="essos_coils(direct)", nzeta=16, nvacskip=6,
                           phiedge=-0.025)
 time0 = time()
 result = vmex.solve_free_boundary_multigrid(inp, external_field=coil_grid, raise_on_max_iterations=False)
