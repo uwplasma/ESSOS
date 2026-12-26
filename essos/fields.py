@@ -1000,9 +1000,9 @@ tree_util.register_pytree_node(BiotSavart_from_gamma,
 class near_axis:
     def __init__(self, *args, **kwargs):
         raise ImportError(
-            "The 'near_axis' class has been migrated to the standalone 'pyQSC_JAX' repository. "
-            "Please run 'pip install git+https://github.com/uwplasma/pyQSC_JAX.git' "
-            "and import it via 'from pyqsc_jax.near_axis import near_axis'."
+            "The 'near_axis' class is in the NEARAX package. "
+            "Please run 'pip install git+https://github.com/uwplasma/NEARAX.git' "
+            "and import it via 'from nearax.near_axis import near_axis'."
         )
 
 
