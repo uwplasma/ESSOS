@@ -6,7 +6,7 @@ from time import perf_counter
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 from scipy.optimize import minimize
 
 from essos.coils import Coils, CreateEquallySpacedCurves
