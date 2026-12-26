@@ -52,7 +52,11 @@ def _default_xla_cache():
 _XLA_CACHE = _default_xla_cache()
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
-    jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
+    # No minimum compile time: a run is mostly programs under JAX's 1 s. This holds for the whole process. A limit of the
+    # user stays, except 1.0 set in Python, which looks like JAX's default: that one needs the environment variable
+    if (jax.config.jax_persistent_cache_min_compile_time_secs == 1.0
+            and "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" not in os.environ):
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
