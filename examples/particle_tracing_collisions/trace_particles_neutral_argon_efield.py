@@ -69,8 +69,6 @@ tracing = Tracing(
     maxtime=case["maxtime_s"],
     timestep=case["timestep_s"],
     times_to_trace=case["times_to_trace"],
-    rtol=case["rtol"],
-    atol=case["atol"],
     progress=False,
 )
 mean_vz = float(jnp.mean(tracing.trajectories[:, -1, 5]))
