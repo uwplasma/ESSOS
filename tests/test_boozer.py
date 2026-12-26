@@ -734,8 +734,8 @@ def test_collisional_marker_does_not_depend_on_its_batch(method):
     n, births, kwargs = _batch_case(method)
     small = trace_boozer(tokamak(), *(b[:n] for b in births), **kwargs)
     large = trace_boozer(tokamak(), *births, **kwargs)
-    # Batches of another size round in the last bit (as in the compaction tests).
-    np.testing.assert_allclose(large.states[:n], small.states, rtol=1e-13, atol=0)
+    # Batches of another size round differently: 1.1e-13 seen. Another marker's noise gives differences above 1e-3.
+    np.testing.assert_allclose(large.states[:n], small.states, rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("method", ["dopri8", "adaptive8"])
