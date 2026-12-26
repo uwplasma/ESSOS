@@ -297,6 +297,13 @@ $\nu_\parallel$, preserving energy to round-off in collisionless gyration and
 holding a Maxwellian at $T_b$ stationary. Neutral species (`charge_array == 0`)
 enter the same three rates through elastic momentum-transfer cross sections
 $\sigma_{\rm mt}(E_{\rm cm})$ interpolated by `solvax.cubic_spline`; the tabulated gas is argon.
+Electrons in a gas given by `read_lxcat` or `electron_collisions` instead undergo single elastic,
+excitation and ionisation collisions by the null-collision method (Vahedi and Surendra 1995). Candidates
+follow each other after exponential times of mean $1/\nu_{\max}$ inside each half step, and channel $k$ is
+chosen with probability $n\sigma_k g/\nu_{\max}$ at the relative speed $g$ to an atom drawn from the gas
+Maxwellian. With one such gas and no other species the collision half steps have no step error of their own, and
+the splitting from the push is the only one, of second order. Further species act after the gas in both half steps,
+which is a splitting of first order.
 The case-file command line needs diffrax 0.7.1 or later for collisions, so Python
 3.11 or later.
 
@@ -430,3 +437,4 @@ Coulomb logarithm is not part of this comparison.
 - E. Hirvijoki, A. J. Brizard, A. Snicker and T. Kurki-Suonio, Phys. Plasmas 20, 092505 (2013).
 - A. S. Richardson, NRL Plasma Formulary (Naval Research Laboratory, 2019).
 - T. H. Stix, Plasma Phys. 14, 367 (1972).
+- V. Vahedi and M. Surendra, Comput. Phys. Commun. 87, 179 (1995).

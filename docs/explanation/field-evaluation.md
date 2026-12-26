@@ -50,7 +50,10 @@ analytic $s$, $\theta$, $\phi$ gradients and Hessians of the sums, with one set 
 cosines and sines for all tables, give $\nabla|B|$, $\nabla\times\mathbf b$ and
 $\boldsymbol\kappa$ without automatic differentiation. `mode_tolerance`
 (default 0) drops a mode whose largest amplitude is below that fraction of its
-table's largest; a mode is kept if it passes in any table of its group.
+table's largest; a mode is kept if it passes in any table of its group. Use
+`mode_tolerance = 0` for particle losses: in nearly symmetric fields they come
+mostly from the small symmetry-breaking modes, which a cut relative to the
+largest mode changes.
 
 **Radial interpolation near the axis.** A regular scalar has modes
 $\propto s^{m/2}$ on the axis. Each mode is divided by $s^p$, with
@@ -108,7 +111,8 @@ and reproduce the analytic leading power $r^m$ for $m \le 3$; for $m \ge 4$ they
 do not, and regularity on the axis holds only to interpolation accuracy.
 
 **Mode selection.** `from_booz` drops modes whose amplitude never exceeds
-`mode_tolerance` (default $10^{-6}$) times the largest.
+`mode_tolerance` (default $10^{-6}$) times the largest. Use 0 for particle
+losses, as for `Vmec`.
 
 **Angle table.** With `angle_grid` (default 6 points per shortest wavelength,
 or an `(ntheta, nzeta)` pair), the sum over modes is evaluated once on a

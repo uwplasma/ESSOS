@@ -1,0 +1,5 @@
+# Run with free_surface_dofs.py
+major_radius_m = 1.5
+minor_radius_m = 0.3
+target_volume_m3 = 3.197751825952952
+free_dofs = ["rc(0,0)"]

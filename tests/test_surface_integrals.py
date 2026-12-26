@@ -304,3 +304,54 @@ def test_module_field_with_array_leaves_on_several_devices():
     out = subprocess.run([sys.executable, "-c", MODULE_FIELD_ON_DEVICES], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     assert out.returncode == 0 and out.stdout.split()[-1] == "ok", out.stderr[-2000:]
+
+
+def test_surface_free_dofs_hold_frozen_modes_and_match_the_torus_volume_gradient():
+    R0, a = 1.5, 0.3
+    surface = SurfaceRZFourier(rc=jnp.array([R0, a]), zs=jnp.array([0., a]), nfp=1, mpol=1, ntor=0)
+    assert surface.dof_names == ("rc(0,0)", "rc(1,0)", "zs(0,0)", "zs(1,0)")
+    start, rebuild = surface.free_dofs("rc(0,0)", "rc(1,0)")
+    np.testing.assert_array_equal(start, [R0, a])
+    moved = rebuild(start + jnp.array([0.1, 0.2]))
+    np.testing.assert_allclose(moved.rc, [R0 + 0.1, a + 0.2])
+    np.testing.assert_array_equal(moved.zs, [0., a])
+    np.testing.assert_array_equal(surface.rc, [R0, a])
+    # A torus with an elliptical section of half axes rc(1,0) and zs(1,0) has the volume 2 pi^2 R0 rc(1,0) zs(1,0).
+    grad = jax.grad(lambda values: rebuild(values).volume)(start)
+    np.testing.assert_allclose(grad, [2 * np.pi**2 * a**2, 2 * np.pi**2 * R0 * a], rtol=1e-10)
+    with pytest.raises(ValueError, match="unknown surface DOF"):
+        surface.free_dofs("rc(2,0)")
+    with pytest.raises(ValueError, match="must be unique"):
+        surface.free_dofs("rc(0,0)", "rc(0,0)")
+
+
+def test_every_surface_dof_name_moves_the_mode_it_names():
+    nfp, factor, step = 3, 0.3, 0.1
+    modes = 5  # (0,0), (0,1), (1,-1), (1,0), (1,1)
+    rc, zs, rs, zc = 0.01 * np.random.default_rng(0).normal(size=(4, modes)) + np.eye(4, modes) * [[2.], [0.], [0.], [0.]]
+    surface = SurfaceRZFourier(rc=jnp.array(rc), zs=jnp.array(zs), rs=jnp.array(rs), zc=jnp.array(zc), nfp=nfp, mpol=1, ntor=1,
+                               ntheta=7, nphi=8, scaling_factor=factor)
+    theta, phi = np.meshgrid(np.linspace(0, 2 * np.pi, 7), np.linspace(0, 2 * np.pi, 8))
+    radius_height = lambda s: np.stack([np.hypot(s.gamma[..., 0], s.gamma[..., 1]), s.gamma[..., 2]])
+    before = radius_height(surface)
+    assert len(set(surface.dof_names)) == 4 * modes
+    for name in surface.dof_names:
+        start, rebuild = surface.free_dofs(name)
+        m, n = map(int, name[3:-1].split(","))
+        wave = (np.cos if name[1] == "c" else np.sin)(m * theta - nfp * n * phi)
+        expected = np.zeros_like(before)
+        expected["rz".index(name[0])] = step * np.exp(-factor * np.hypot(m, nfp * n)) * wave
+        np.testing.assert_allclose(radius_height(rebuild(start + step)) - before, expected, atol=1e-13, err_msg=name)
+
+
+def test_free_surface_dofs_example(tmp_path):
+    import runpy
+    from pathlib import Path
+    example = Path(__file__).resolve().parents[1] / "examples" / "simple_examples" / "free_surface_dofs.py"
+    script = tmp_path / example.name
+    for suffix in (".py", ".toml"):
+        script.with_suffix(suffix).write_bytes(example.with_suffix(suffix).read_bytes())
+    case = runpy.run_path(str(script))
+    np.testing.assert_allclose(case["fitted"].rc, [1.8, 0.3], rtol=1e-6)
+    np.testing.assert_allclose(case["fitted"].zs, [0., 0.3])
+    assert case["OUTPUT"].is_file()

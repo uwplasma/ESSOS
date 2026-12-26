@@ -16,12 +16,7 @@ from scipy.optimize import minimize
 # Optimization parameters
 maximum_function_evaluations=100
 
-input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
-vmec_input = os.path.join(input_filepath, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc')
-surface = SurfaceRZFourier.from_wout_file(vmec_input, s=1, ntheta=32, nphi=32, range_torus='half period')
-
-
-""" Creating starting coils and surface """
+# Starting coils
 N_COILS = 4
 FOURIER_ORDER = 3
 LARGE_R = 10.
@@ -30,7 +25,6 @@ NFP = 2
 N_SEGMENTS = 30
 STELLSYM = True  # Curve parameters
 COIL_CURRENT = 1.  # Amperes (optimization does not depend on current magnitude)
-
 
 """ Setting the losses weights and targets """
 LENGTH_WEIGHT = 1.
@@ -45,6 +39,21 @@ BdotN_Target_tol=1.e-6
 
 EXPORT = False
 
+# Augmented Lagrangian
+beta=2.                                     #penalty update parameter
+mu_max=1.e4                                #Maximum penalty parameter allowed
+alpha=0.99                                  #These are parameters only used if gradient descent and adaaptative mu
+gamma=1.e-2
+epsilon=1.e-8
+omega_tol=1.e-7    #desired grad_tolerance, associated with grad of lagrangian to main parameters
+eta_tol=1.e-7    #desired contraint tolerance, associated with variation of contraints
+
+input_filepath = os.path.join(os.path.dirname(__file__), "..", "input_files")
+vmec_input = os.path.join(input_filepath, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc')
+surface = SurfaceRZFourier.from_wout_file(vmec_input, s=1, ntheta=32, nphi=32, range_torus='half period')
+
+
+""" Creating starting coils and surface """
 init_curves = CreateEquallySpacedCurves(N_COILS, FOURIER_ORDER, LARGE_R, SMALL_R, n_segments=N_SEGMENTS, nfp=NFP, stellsym=STELLSYM)
 init_coils = Coils(curves=init_curves, currents=[COIL_CURRENT]*N_COILS)
 init_field = BiotSavart(init_coils)
@@ -106,15 +115,6 @@ sq_grad=0.0   #Initial square gradient parameter value for Mu adaptative
 model_lagrangian='Standard'  #Use standard augmented lagragian suitable for bounded optimizers
 #Since we are using L-BFGS, model_mu will be updated with tolerances so we do not need to difinte the model
 model_mu='Tolerance'
-
-
-beta=2.                                     #penalty update parameter
-mu_max=1.e4                                #Maximum penalty parameter allowed
-alpha=0.99                                  #These are parameters only used if gradient descent and adaaptative mu
-gamma=1.e-2
-epsilon=1.e-8
-omega_tol=1.e-7    #desired grad_tolerance, associated with grad of lagrangian to main parameters
-eta_tol=1.e-7    #desired contraint tolerance, associated with variation of contraints
 
 curvature_constraint=alm.eq(loss_curvature_contraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
 length_constraint=alm.eq(loss_length_constraint,model_lagrangian=model_lagrangian, multiplier=multiplier,penalty=penalty,omega=omega,sq_grad=sq_grad)
@@ -188,9 +188,11 @@ opt_coils = opt_field.coils
 
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
-print("Initial B dot N:", jnp.max(BdotN_over_B(surface, init_field)))
-print("B dot N after optimization:", jnp.max(BdotN_over_B(surface, opt_field)))
-print("B dot N after optimization alm:", jnp.max(BdotN_over_B(surface, opt_field_alm)))
+# Score all coils on a finer grid than the search uses, where a fit exact only at the search points shows.
+fine = SurfaceRZFourier.from_wout_file(vmec_input, s=1, ntheta=64, nphi=64, range_torus='half period')
+for name, field in (("initial", init_field), ("penalty", opt_field), ("ALM", opt_field_alm)):
+    normal = jnp.abs(BdotN_over_B(fine, field))
+    print(f"|B.n|/|B| on 64 x 64 points, {name}: mean {jnp.mean(normal):.2e}, max {jnp.max(normal):.2e}")
 print("Initial curvature :", jnp.average(init_field.coils.curvature,axis=0))
 print("Curvature after optimization:",jnp.average(opt_field.coils.curvature,axis=0))
 print("Curvature after optimization alm:",jnp.average(opt_field_alm.coils.curvature,axis=0))

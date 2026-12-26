@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.fields import BiotSavart
 from essos.coils import Coils
-from essos.constants import PROTON_MASS, ONE_EV
+from essos.constants import PROTON_MASS, ELEMENTARY_CHARGE, ONE_EV
 from essos.dynamics import Tracing, Particles
 
 # Input parameters
@@ -33,7 +33,7 @@ initial_xyz=jnp.array([R0*jnp.cos(phi0), R0*jnp.sin(phi0), Z0]).T
 ## set the particles to all have the same velocity 
 us = jnp.sqrt(1/((jnp.tan(angle*jnp.pi/180)**2)+1))
 print(f"v_parallel/v_perp = {us}")
-particles = Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=jnp.ones(len(R0))*us,mass=mass, energy=energy,field=field)
+particles = Particles(initial_xyz=initial_xyz, initial_vparallel_over_v=jnp.ones(len(R0))*us,mass=mass, charge=ELEMENTARY_CHARGE, energy=energy,field=field)
 
 # Trace in ESSOS
 time0 = time()

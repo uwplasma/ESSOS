@@ -78,6 +78,11 @@ Helium ash
 
 .. automodule:: essos.ash
 
+Fast-ion power balance
+----------------------
+
+.. automodule:: essos.heating
+
 Collision operators
 -------------------
 

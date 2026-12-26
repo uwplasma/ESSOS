@@ -30,7 +30,7 @@ timesteps_gc = int(tmax_gc/dt_gc)
 timesteps_fo = int(tmax_fo/dt_fo)
 mass = PROTON_MASS
 energy = 4000*ONE_EV
-print("cyclotron period:", 1/(ELEMENTARY_CHARGE*0.3/mass))
+print("cyclotron period:", 2*jnp.pi*mass/(ELEMENTARY_CHARGE*0.3))
 
 # Load coils and field
 json_file = os.path.join(os.path.dirname(__file__), '../input_files', 'ESSOS_biot_savart_LandremanPaulQA.json')
@@ -47,7 +47,7 @@ phi0_particles = jnp.zeros(nparticles)
 initial_xyz_fieldlines=jnp.array([R0_fieldlines*jnp.cos(phi0_fieldlines), R0_fieldlines*jnp.sin(phi0_fieldlines), Z0_fieldlines]).T
 initial_xyz_particles=jnp.array([R0_particles*jnp.cos(phi0_particles), R0_particles*jnp.sin(phi0_particles), Z0_particles]).T
 
-particles = Particles(initial_xyz=initial_xyz_particles, mass=mass, energy=energy, field=field, min_vparallel_over_v=0.8)
+particles = Particles(initial_xyz=initial_xyz_particles, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, field=field, min_vparallel_over_v=0.8)
 
 # Trace in ESSOS
 # time0 = time()

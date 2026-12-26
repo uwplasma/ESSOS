@@ -88,7 +88,8 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     B = min(block, -(-N // 16) * 16)  # a multiple of 16, so that the narrow block of a sweep, B/16, divides it
     S = -(-min(slots, N) // B) * B
     start = dict(t=jnp.zeros(N), y=y0, h=jnp.full(N, dt0), k=jax.vmap(lambda y: rhs(0.0, y))(y0), ep=jnp.ones(N),
-                 g=jax.vmap(lambda y: values(0.0, y))(y0), trials=jnp.zeros(N, jnp.int32), ns=jnp.ones(N, jnp.int32))
+                 g=jax.vmap(lambda y: values(0.0, y))(y0), trials=jnp.zeros(N, jnp.int32), ns=jnp.ones(N, jnp.int32),
+                 bad=jnp.zeros(N, bool))
 
     def stages(t, y, h, k):
         """The step of one slot: the new state, its error norm and the stages."""
@@ -97,8 +98,9 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
 
     def settle(s, h, y1, e, ks):
         """Accept or reject the step of slot ``s``: its new state and a code (0 on, 1 end, 2 crossing, 3 failed before acceptance, 4 failed after acceptance)."""
-        ok = jnp.isfinite(y1).all() & jnp.isfinite(e)
         g0, g1 = s["g"], values(s["t"] + h, y1)
+        valid_start = jnp.isfinite(g0).all()
+        ok = valid_start & jnp.isfinite(y1).all() & jnp.isfinite(e) & jnp.isfinite(g1).all()
         m = jnp.minimum(jnp.abs(g0), jnp.abs(g1))  # a shallow crossing inside the step, see the docstring
         coarse = jnp.any((g0 * g1 > 0) & (m > 1e-10) & (jnp.abs(g1 - g0) > 0.5 * m))
         accept = ok & (e <= 1) & ~coarse
@@ -108,11 +110,12 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
         last = h >= tmax - s["t"]
         crossed = accept & jnp.any(g0 * g1 <= 0)
         stalled = ~(h1 > 8 * eps * jnp.abs(s["t"]))  # as dynamics._EventSteps: a step that cannot advance time
-        stalled |= s["trials"] + 1 >= max_steps
+        # A smaller trial cannot repair the level at the unchanged starting point.
+        stalled |= ~valid_start | (s["trials"] + 1 >= max_steps)
         code = jnp.where(crossed, 2, jnp.where(accept & last, 1, jnp.where(stalled, jnp.where(accept, 4, 3), 0)))
         new = dict(s, t=jnp.where(accept, jnp.where(last, tmax, s["t"] + h), s["t"]), y=jnp.where(accept, y1, s["y"]),
                    h=h1, k=jnp.where(accept, ks[-1], s["k"]), ep=jnp.where(accept, e, s["ep"]),
-                   g=jnp.where(accept, g1, g0), trials=s["trials"] + 1)
+                   g=jnp.where(accept, g1, g0), trials=s["trials"] + 1, bad=~ok)
         return new, code.astype(jnp.int32)
 
     def sweep(slots, n_active):
@@ -152,8 +155,8 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
         # The last step of an orbit is dealt with after the sweeps; the saves of the steps before it are made here.
         ys, new["ns"] = save_steps_inside(ys, slots, new, ks, pid, active & (code == 0))
         done = active & (code > 0)
-        row = jnp.concatenate([slots["t"][:, None], new["t"][:, None], code[:, None].astype(y0.dtype), slots["g"],
-                               new["g"], slots["y"], new["y"], ks.reshape(S, -1)], 1)
+        row = jnp.concatenate([slots["t"][:, None], new["t"][:, None], code[:, None].astype(y0.dtype), new["bad"][:, None].astype(y0.dtype),
+                               slots["g"], new["g"], slots["y"], new["y"], ks.reshape(S, -1)], 1)
         fin = fin.at[jnp.where(done, pid, N)].set(row, mode="drop")
         # A finished slot takes the next waiting orbit.
         take = nxt + jnp.cumsum(done) - 1
@@ -171,14 +174,14 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     slots = dict(jax.tree.map(lambda a: a[jnp.maximum(pid, 0)], start), pid=pid)
     ys = jnp.full((N, T, n), jnp.inf, y0.dtype)
     ys = ys.at[:, 0].set(jnp.where(jnp.any(start["g"] == 0, 1)[:, None], jnp.inf, y0))  # an orbit that begins stopped
-    fin = jnp.zeros((N, 3 + 2 * start["g"].shape[1] + 2 * n + 14 * n), y0.dtype)
+    fin = jnp.zeros((N, 4 + 2 * start["g"].shape[1] + 2 * n + 14 * n), y0.dtype)
     slots, _, ys, fin = lax.while_loop(lambda c: jnp.any(c[0]["pid"] >= 0), body,
                                        (slots, jnp.sum(pid >= 0, dtype=jnp.int32), ys, fin))
 
     # The last step of every orbit: where in it the orbit ended and its saves.
     K = start["g"].shape[1]
-    t0, t1, code, g0, g1, y_0, y_1, ks = jnp.split(fin, np.cumsum([1, 1, 1, K, K, n, n]), axis=1)
-    t0, t1, code, ks = t0[:, 0], t1[:, 0], code[:, 0], ks.reshape(N, 14, n)
+    t0, t1, code, bad, g0, g1, y_0, y_1, ks = jnp.split(fin, np.cumsum([1, 1, 1, 1, K, K, n, n]), axis=1)
+    t0, t1, code, bad, ks = t0[:, 0], t1[:, 0], code[:, 0], bad[:, 0] > 0, ks.reshape(N, 14, n)
     h = t1 - t0
     dense = lambda t: jax.vmap(_dense)(y_0, h, ks, (t - t0) / h)
 
@@ -194,18 +197,20 @@ def _pool(rhs, y0, times, tmax, dt0, rtol, atol, values, max_steps, slots, block
     ye = jnp.where(accepted_end[:, None], y_1, jnp.where((code == 2)[:, None], dense(te), y_0))
     saved = jax.vmap(lambda t, y, h, ks: jax.vmap(lambda tn: _dense(y, h, ks, (tn - t) / h))(times))(t0, y_0, h, ks)
     ys = jnp.where(((times > t0[:, None]) & (times <= te[:, None]))[..., None], saved, ys)
-    # Not evaluated again at the end: a criterion there is zero to rounding, which can leave it on its old side.
-    return ys, te, ye, hit & (code == 2)[:, None], code >= 3
+    failed = code >= 3
+    # The criteria are not evaluated again at the end: one there is zero to rounding, which can leave it on its old side.
+    return ys, te, ye, hit & (code == 2)[:, None], failed, failed & bad
 
 
 def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=None, slots=16384, block=4096, *, tmax,
           args=(), serial=False):
-    """Trajectories at ``times``, end times and states, criterion hits and failures of every row of ``y0``.
+    """Trajectories at ``times``, end times and states, criterion hits, failures and non-finite failures of every row of ``y0``.
 
     ``rhs(t, y, *args)`` is the vector field of one orbit, ``values(t, y, *args)`` the real criteria whose sign change ends
     an orbit. An orbit starts at ``times[0] = 0`` with step ``dt0`` and ends at ``tmax``, at the first
     time a criterion changes sign (``hit``), or when its step can no longer advance time or it takes ``max_steps``
-    trials (``failed``). Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
+    trials (``failed``). A failed orbit ends at its last accepted state; the last output marks those whose last trial had
+    a non-finite state, error or criterion. Samples after the end are infinite. With a ``mesh`` each device runs its own pool, over
     orbits dealt round-robin so that all get the same mix; ``args`` reach every device whole. ``serial`` steps the
     orbits of a pool one at a time instead of in vmapped blocks: on CPU devices it is faster, and results differ only by
     the rounding of the vector lanes.
@@ -219,6 +224,6 @@ def trace(rhs, y0, times, dt0, rtol, atol, values, max_steps=1_000_000, mesh=Non
     deal = np.arange(-(-N // mesh.size) * mesh.size).reshape(-1, mesh.size).T.reshape(-1)  # device d: d, d + size, ...
     spec = P(mesh.axis_names[0])
     # times and args are arguments: inside shard_map a gather from a closed-over array fails on its outer mesh
-    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P(), P()), out_specs=(spec,) * 5, check_vma=False)(
+    out = jax.shard_map(run, mesh=mesh, in_specs=(spec, P(), P()), out_specs=(spec,) * 6, check_vma=False)(
         y0[np.minimum(deal, N - 1)], times, args)
     return jax.tree.map(lambda a: a[np.argsort(deal)[:N]], out)

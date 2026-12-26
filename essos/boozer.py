@@ -31,6 +31,7 @@ from solvax.ode import DOPRI5_4, DOPRI8_7, RK4_2, erk_step
 
 from essos.background_species import nu_D_ab, nu_par_ab, d_nu_par_ab, nu_s_ab, JOULE_PER_EV, gamma_ab, dlog_coulomb_dv
 from essos.collisions import _shapes as _maxwellian_shapes
+from essos.perturbations import BoozerPerturbation
 
 jax.config.update("jax_enable_x64", True)
 
@@ -348,8 +349,13 @@ def _chart(y):
     return s, r, jnp.arctan2(jnp.where(off, w, 0.0), jnp.where(off, u, 1.0)), cos_t, sin_t, safe
 
 
-def guiding_center_rhs(field, y, mu, mass, charge):
-    """Time derivative of ``(u, w, zeta, v_par)``; ``mu = v_perp^2 / (2 |B|)``."""
+def guiding_center_rhs(field, y, mu, mass, charge, *, t=0., perturbation=None):
+    """Time derivative of ``(u, w, zeta, v_par)``; ``mu = v_perp^2 / (2 |B|)``.
+
+    A prescribed ``perturbation`` adds q alpha B0 to the guiding-centre one-form and q Phi to the Hamiltonian
+    (Paul et al., 2023, Eq. 8), at time ``t``. ``|B0|`` and ``mu`` keep their reduced shear-Alfven meaning and the
+    kinetic energy changes. The equations assume ``K = 0``.
+    """
     s, r, theta, cos_t, sin_t, safe = _chart(y)
     zeta, vpar = y[2], y[3]
     B, dB_dr, dB_dtheta_r, dB_dzeta = field.modB_derivatives(r, theta, zeta)
@@ -360,6 +366,13 @@ def guiding_center_rhs(field, y, mu, mass, charge):
     C = -charge * iota + mass * vpar * dG_ds / (psi0 * B)
     F = charge + mass * vpar * dI_ds / (psi0 * B)
     k_field = getattr(field, "K", None)  # duck-typed fields have no K
+    if perturbation is not None:
+        if k_field is not None:
+            raise ValueError("a perturbation needs a Boozer field with K = 0")
+        (alpha, _), (da, dp) = perturbation.derivatives(field, y[:3], t)
+        # alpha B0 adds q alpha to the coefficient m v_par / B of the covariant field.
+        C += charge * alpha * dG_ds / psi0
+        F += charge * alpha * dI_ds / psi0
     if k_field is not None:  # K, dK/dtheta, dK/dzeta; dK/dpsi cancels (White & Zakharov 2003, SIMSOPT)
         K, _, dK_dtheta_r, dK_dzeta = k_field.modB_derivatives(r, theta, zeta)
         C, F = C - mass * vpar * dK_dzeta / B, F - mass * vpar * r * dK_dtheta_r / B
@@ -373,6 +386,22 @@ def guiding_center_rhs(field, y, mu, mass, charge):
     r_thetadot = theta_num / D_iota
     zetadot = zeta_num / D_iota
     vpardot = (C * r * dB_dtheta_r - F * dB_dzeta) * mu * B / D_iota
+    if perturbation is not None:
+        # Gradients as (d/dr, (d/dtheta) / r, d/dzeta), regular on the axis.
+        rotate = lambda d: jnp.array([cos_t * d[0] + sin_t * d[1], -sin_t * d[0] + cos_t * d[1], d[2]])
+        grad_alpha, grad_phi = rotate(da), rotate(dp)
+        force = charge * (grad_phi - vpar * B * grad_alpha)
+        sdot_2r += (I_r * force[2] - G * force[1]) / (2 * D_iota * psi0)
+        r_thetadot += G * force[0] / (2 * D_iota * psi0)
+        zetadot -= I_r * force[0] / (2 * D_iota * psi0)
+        # What remains of the parallel force, with k = m v_par / B + q alpha and h = m mu B + q Phi;
+        # -q D_iota dalpha/dt is the inductive electric force.
+        gradB = jnp.array([dB_dr, dB_dtheta_r, dB_dzeta])
+        dk = -mass * vpar / B**2 * gradB + charge * grad_alpha
+        dh = mass * mu * gradB + charge * grad_phi
+        cross = 0.5 * (dk[0] * (G * dh[1] - I_r * dh[2]) - (G * dk[1] - I_r * dk[2]) * dh[0])
+        vpardot += B / (mass * D_iota) * (charge * (C * r * grad_phi[1] - F * grad_phi[2] - D_iota * da[3])
+                                          + cross / psi0)
     return jnp.array([cos_t * sdot_2r - sin_t * r_thetadot,
                       sin_t * sdot_2r + cos_t * r_thetadot, zetadot, vpardot])
 
@@ -477,7 +506,8 @@ def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
     """:func:`collision_kick`, also returning ``1 - pitch^2`` of the new direction without cancellation."""
     D, dD, nu_s, v2_nu_D = _kick_coefficients(species, mass, charge, v, point)
     w = v + (-nu_s * v + dD) * dt + _root(2 * D * dt) * noise[0]
-    v_new = _root(w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2))
+    speed2 = w * w + 2 * D * dt * (noise[2] ** 2 + noise[3] ** 2)
+    v_new = _root(speed2)
     scattering = v2_nu_D * dt > 0  # without deflection the direction is kept
     moving = jnp.asarray(v) > 0  # at rest nu_D dt is infinite and the new direction uniform
     s = jnp.where(moving & scattering, v2_nu_D * dt / jnp.where(moving, v, 1.0) ** 2, 1.0)
@@ -493,7 +523,12 @@ def _velocity_kick(species, mass, charge, v, pitch, point, dt, noise):
     n = jnp.array([sin * cos_theta - pitch * turn * jnp.cos(phi), turn * jnp.sin(phi),
                    pitch * cos_theta + sin * turn * jnp.cos(phi)])
     norm2 = jnp.sum(n**2)
-    return v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
+    # _root maps a NaN to zero and an invalid deflection rate can skip scattering.
+    # Keep genuine rest finite, but let the trace flag an invalid kick as failed.
+    valid = (jnp.isfinite(jnp.asarray(noise)).all() & jnp.isfinite(jnp.array(
+        [v, pitch, dt, D, dD, nu_s, v2_nu_D, speed2, norm2])).all() & (norm2 > 0))
+    result = v_new, n[2] / jnp.sqrt(norm2), (n[0]**2 + n[1]**2) / norm2
+    return tuple(jnp.where(valid, value, jnp.nan) for value in result)
 
 
 @jax.tree_util.register_dataclass
@@ -508,6 +543,10 @@ class BoozerTrace:
     the crossing step, and ``-1`` for particles that were not lost;
     ``thermalized_times`` and ``failed_times`` likewise. A failed orbit
     is frozen at its last finite state and is neither lost nor confined.
+    With a prescribed wave the kinetic energy changes: ``energy_error`` is then None and
+    ``kinetic_energy_change`` holds the largest ``|E_kin / E_kin0 - 1|`` of each particle. A singular mode
+    stops particles at its inner boundary: ``axis_stop_times`` is the stop time, ``-1`` for the others, and
+    these stops are neither losses nor failures.
 
     ``energy_error`` covers interior steps only. The step that crosses the
     LCFS ends outside the field tables, where ``|B|`` is an extrapolation, so
@@ -520,10 +559,12 @@ class BoozerTrace:
     states: np.ndarray
     loss_times: np.ndarray
     thermalized_times: np.ndarray
-    energy_error: np.ndarray  # max |E/E0 - 1| per particle (collisionless drift only)
+    energy_error: np.ndarray | None  # max |E/E0 - 1| per particle (collisionless drift only)
     failed_times: np.ndarray | None = None
     terminal_states: np.ndarray | None = None
     terminal_energy_error: np.ndarray | None = None
+    kinetic_energy_change: np.ndarray | None = None
+    axis_stop_times: np.ndarray | None = None
 
     @property
     def lost(self):
@@ -534,6 +575,11 @@ class BoozerTrace:
         return (np.zeros_like(self.loss_times, dtype=bool) if self.failed_times is None
                 else self.failed_times >= 0)
 
+    @property
+    def axis_stopped(self):
+        return (np.zeros_like(self.loss_times, dtype=bool) if self.axis_stop_times is None
+                else self.axis_stop_times >= 0)
+
     def energy_loss_fraction(self):
         """Share of the birth energy carried out by the lost particles, at their last interior state;
         with collisions the rest of the lost particles' energy and that of the others stays in the plasma."""
@@ -542,18 +588,28 @@ class BoozerTrace:
         fraction = xp.mean(xp.where(self.lost, ratio**2, 0.0))
         return float(fraction) if xp is np else jnp.where(jnp.any(self.failed), jnp.nan, fraction)
 
-    def loss_fractions(self):
-        """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined."""
-        if self.failed_times is None and not (np.isfinite(self.energy_error).all() and np.isfinite(self.states).all()):
+    def loss_fractions(self, *, include_axis=False):
+        """Cumulative losses over the orbits resolved at each time: a failed orbit is neither lost nor confined.
+        ``include_axis`` counts the stops at the inner boundary of a singular mode as losses too."""
+        error = self.energy_error if self.kinetic_energy_change is None else self.kinetic_energy_change
+        if self.failed_times is None and not (np.isfinite(error).all() and np.isfinite(self.states).all()):
             raise RuntimeError("Loss fraction is undefined when trajectories fail and failed_times is missing")
         failed = np.sort(self.failed_times[self.failed]) if self.failed_times is not None else np.zeros(0)
-        lost = np.searchsorted(np.sort(self.loss_times[self.lost]), self.times, side="right")
+        times = self.loss_times[self.lost]
+        if include_axis and self.axis_stop_times is not None:
+            times = np.concatenate([times, self.axis_stop_times[self.axis_stopped & ~self.lost]])
+        lost = np.searchsorted(np.sort(times), self.times, side="right")
         with np.errstate(invalid="ignore"):  # NaN once no orbit is resolved
             return lost / (self.loss_times.size - np.searchsorted(failed, self.times, side="right"))
 
 
-def _rk_step(rhs, y, dt, method):
-    return erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method])[0]
+def _stages(rhs, t):
+    """``rhs(t, y)`` of the stages: ``rhs(y)`` if ``t`` is None (an autonomous field)."""
+    return (lambda _, y: rhs(y)) if t is None else rhs
+
+
+def _rk_step(rhs, y, dt, method, t=None):
+    return erk_step(_stages(rhs, t), 0.0 if t is None else t, y, dt, _PAIRS[method])[0]
 
 
 # attempted adaptive steps allowed per saved interval before a particle is failed
@@ -563,30 +619,51 @@ MAX_COLLISIONAL_STEP = 0.02
 _PAIRS = {"rk4": RK4_2, "dopri5": DOPRI5_4, "dopri8": DOPRI8_7, "adaptive": DOPRI5_4, "adaptive8": DOPRI8_7}
 
 
-def _embedded_step(rhs, y, dt, scale, method, k1=None):
+def _embedded_step(rhs, y, dt, scale, method, k1=None, t=None):
     """Dormand-Prince solution, its error norm (<= 1 accepts) against ``scale`` and ``rhs(y1)``, which is the first
     stage of the next step (the pair is FSAL); ``k1`` is ``rhs(y)`` if known."""
-    y1, error, k_last = erk_step(lambda t, y: rhs(y), 0.0, y, dt, _PAIRS[method], k1)
+    y1, error, k_last = erk_step(_stages(rhs, t), 0.0 if t is None else t, y, dt, _PAIRS[method], k1)
     return y1, jnp.sqrt(jnp.mean((error / scale) ** 2)), k_last
 
 
+def _axis_intersection(y0, y1, s_stop):
+    """Whether the chord of a step in (u, w) meets the circle ``s = s_stop``, and the fraction of the step at which it first
+    does. A chord crossing is found even when both ends are outside it."""
+    position, change = y0[:2], y1[:2] - y0[:2]
+    a, b = change @ change, position @ change
+    closest = position + jnp.clip(-b / jnp.where(a > 0, a, 1.0), 0.0, 1.0) * change
+    inside = position @ position <= s_stop
+    hit = (s_stop > 0) & jnp.isfinite(y1).all() & (inside | ((a > 0) & (closest @ closest <= s_stop)))
+    # The entry root in its stable form, for a step that starts outside and moves in.
+    root = b * b - a * (position @ position - s_stop)
+    denominator = -b + jnp.where(root > 0, jnp.sqrt(jnp.where(root > 0, root, 1.0)), 0.0)  # finite derivative at a miss
+    fraction = (position @ position - s_stop) / jnp.where(denominator > 0, denominator, 1.0)
+    return hit, jnp.where(inside, 0.0, jnp.clip(fraction, 0.0, 1.0))
+
+
 @jax.jit
-def _start(field, y0, mu0, valid=None):
+def _start(field, y0, mu0, valid=None, axis_stop_s=None):
     def one(y, mu, alive):
         s, r, theta, *_ = _chart(y)
         e0 = 0.5 * y[3] ** 2 + mu * field.modB_derivatives(r, theta, y[2])[0]
         first = jnp.array([s, theta, y[2], y[3], jnp.sqrt(2 * e0)])
+        axis = jnp.asarray(False) if axis_stop_s is None else (axis_stop_s > 0) & (s <= axis_stop_s)
         nan = jnp.full(5, jnp.nan)
-        return (y, mu, 0.0, alive, -1.0, -1.0, jnp.where(alive, -1.0, 0.0), 0.0, e0, -1.0, 0, nan, jnp.nan), first
+        axis &= alive
+        return (y, mu, 0.0, alive & ~axis, -1.0, -1.0, jnp.where(alive, -1.0, 0.0), 0.0, e0, -1.0, 0, nan, jnp.nan,
+                jnp.where(axis, 0.0, -1.0)), first
 
     return jax.vmap(one)(y0, mu0, jnp.ones_like(mu0, dtype=bool) if valid is None else valid)
 
 def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
-             carry, keys, first_interval, count, method="rk4", tolerance=1e-8):
+             carry, keys, first_interval, count, method="rk4", tolerance=1e-8, perturbation=None, axis_stop_s=None):
     def one(carry, key):
         def finish(carry, y1, h):
             """Accept ``y1`` after a step of ``h``: energy, collisions, loss and failure."""
-            y, mu, t, alive, t_loss, t_therm, t_fail, err, e0, h_next, k, terminal, terminal_err = carry
+            y, mu, t, alive, t_loss, t_therm, t_fail, err, e0, h_next, k, terminal, terminal_err, t_axis = carry
+            axis, fraction = (jnp.asarray(False), 1.0) if axis_stop_s is None else _axis_intersection(y, y1, axis_stop_s)
+            axis &= alive
+            y1 = jnp.where(axis, y + fraction * (y1 - y), y1)  # a particle that reaches the inner boundary stops there
             s0, (s1, r1, th1, *_) = _chart(y)[0], _chart(y1)
             B1 = field.modB_derivatives(r1, th1, y1[2])[0]
             e_orbit = 0.5 * y1[3] ** 2 + mu * B1
@@ -603,14 +680,14 @@ def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                 ticks = jnp.maximum(j1 - j0, 1)
                 noise = jax.lax.fori_loop(j0, j1, lambda j, w: w + jax.random.normal(jax.random.fold_in(key, j), (5,)),
                                           jnp.zeros(5))
-                kick = j1 > j0
+                kick = (j1 > j0) & ~axis
                 v_kick, lam = collision_kick(species, mass, charge, v, y1[3] / v, point, ticks * dt,
                                              noise / jnp.sqrt(ticks))
                 y1 = jnp.where(kick, y1.at[3].set(lam * v_kick), y1)
                 mu1 = jnp.where(kick, v_kick * v_kick * (1 - lam * lam) / (2 * B1), mu)
                 v = jnp.where(kick, v_kick, v)
                 t_bulk = species.get_temperature(0, point) * JOULE_PER_EV
-                thermal = 0.5 * mass * v * v < thermal_cutoff * t_bulk
+                thermal = (0.5 * mass * v * v < thermal_cutoff * t_bulk) & ~axis
                 e0_new = jnp.where(kick, 0.5 * v * v, e0)
             else:
                 mu1, e0_new = mu, e0
@@ -618,7 +695,9 @@ def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                       jnp.isfinite(e_orbit) & jnp.isfinite(e0_new) &
                       jnp.isfinite(B1) & (B1 > 0))
             lost = alive & finite & (s1 >= 1.0)
+            axis &= finite
             failed = alive & ~lost & ~finite
+            t_axis = jnp.where(axis, t + fraction * h, t_axis)
             t_fail = jnp.where(failed, t + h, t_fail)
             err = jnp.where(alive & finite & ~lost, jnp.maximum(err, step_err), err)
             err = jnp.where(alive & ~finite, jnp.inf, err)
@@ -631,18 +710,18 @@ def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
             y = jnp.where(keep & ~lost, y1, y)
             mu = jnp.where(keep & ~lost, mu1, mu)
             e0 = jnp.where(keep & ~lost, e0_new, e0)
-            return (y, mu, t + h, keep & ~lost, t_loss, t_therm, t_fail, err, e0, h_next, k + 1,
-                    terminal, terminal_err)
+            return (y, mu, t + h, keep & ~lost & ~axis, t_loss, t_therm, t_fail, err, e0, h_next, k + 1,
+                    terminal, terminal_err, t_axis)
 
         def rhs_of(carry):
             mu = carry[1]
-            return lambda state: guiding_center_rhs(field, state, mu, mass, charge)
+            return lambda t, state: guiding_center_rhs(field, state, mu, mass, charge, t=t, perturbation=perturbation)
 
         def fixed(carry):
             # collisional fixed steps start on a tick: snap the summed time so its roundoff never shifts the tick index
             if species is not None:
                 carry = carry[:2] + (jnp.round(carry[2] / dt) * dt,) + carry[3:]
-            return finish(carry, _rk_step(rhs_of(carry), carry[0], dt, method), dt)
+            return finish(carry, _rk_step(rhs_of(carry), carry[0], dt, method, carry[2]), dt)
 
         order = 8 if method == "adaptive8" else 5
 
@@ -659,7 +738,7 @@ def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                     tick = jnp.floor((t + h_try) / dt * (1 + 1e-12))
                     h_try = jnp.where(tick > jnp.floor(t / dt * (1 + 1e-12)), tick * dt - t, h_try)
                 scale = tolerance * jnp.array([1.0, 1.0, 1.0, jnp.sqrt(2 * carry[8])])
-                y1, norm, k_last = _embedded_step(rhs_of(carry), y, h_try, scale, method, k1)
+                y1, norm, k_last = _embedded_step(rhs_of(carry), y, h_try, scale, method, k1, t)
                 ok = jnp.isfinite(norm) & (norm <= 1.0)
                 safe = jnp.where(jnp.isfinite(norm) & (norm > 0), norm, jnp.where(ok, 0.0, 1e10))
                 grow = jnp.clip(0.9 * safe ** (-1 / order), 0.1, 5.0)
@@ -681,7 +760,7 @@ def _advance_impl(field, dt, n_sub, mass, charge, species, thermal_cutoff,
                         & (carry[9] > 1e-12 * t_end))
 
             # With collisions the first stage is recomputed by every step, as k1 = None says.
-            k1 = rhs_of(carry)(carry[0]) if species is None else None
+            k1 = rhs_of(carry)(carry[2], carry[0]) if species is None else None
             carry, attempts, _ = jax.lax.while_loop(busy, attempt, (carry, 0, k1))
             # a particle still short of t_end has run out of attempts: report it as failed
             stuck = carry[3] & (carry[2] < t_end * (1 - 1e-12))
@@ -715,7 +794,7 @@ _advance_static = jax.jit(_advance_impl, static_argnames=("count", "species", "m
 def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, timestep=None,
                  n_save=100, species=None, seed=0, thermal_cutoff=1.5, devices=None,
                  progress=True, compact=True, method="dopri8", tolerance=1e-8, marker_ids=None,
-                 differentiable=False):
+                 differentiable=False, perturbation=None):
     """Trace guiding centres from Boozer ``(s, theta, zeta)`` with pitch ``v_par/v``.
 
     The default ``timestep`` is ``R0 / (2 nfp speed)``, with ``R0 = |G| / |B|`` on the
@@ -750,13 +829,22 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     rate at the step start, and never below one tick.
     ``marker_ids`` (default ``0 .. n-1``) are distinct integers in ``[0, 2**32)``.
 
+    ``speed`` is a scalar or one birth speed per marker. ``perturbation`` is a ``BoozerPerturbation``
+    (:mod:`essos.perturbations`): a prescribed wave in the potentials alpha and Phi, evaluated at the time of every
+    Runge-Kutta stage and without feedback of the particles. With a wave the kinetic energy changes: ``energy_error``
+    is None and ``kinetic_energy_change`` is the diagnostic. A singular mode gives an inner boundary: a
+    particle that reaches it stops, fills ``axis_stop_times`` and is not in ``lost``;
+    ``loss_fractions(include_axis=True)`` counts both.
+
     With ``differentiable=True``, trace a fixed batch with fixed steps and JAX arrays.
-    Birth coordinates and pitch can be traced. Keep speed, time grid, seed and IDs
+    Birth coordinates, pitch and the wave of ``perturbation`` can be traced. Keep speed, time grid, seed and IDs
     static, and supply a timestep for field derivatives. Progress and compaction
     are disabled. Derivatives condition on unchanged event decisions and noise.
     Invalid births fail at time zero. Any failure makes the energy fraction NaN.
     Hard loss counts are host diagnostics only.
     """
+    if perturbation is not None and not isinstance(perturbation, BoozerPerturbation):
+        raise TypeError("perturbation must be a BoozerPerturbation")
     if differentiable:
         if method.startswith("adaptive") or devices is not None:
             raise ValueError("differentiable traces require fixed steps and implicit placement")
@@ -772,17 +860,21 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("Boozer births must be nonempty, one-dimensional, equally sized and finite")
     if not differentiable and (np.any((inputs[0] < 0) | (inputs[0] >= 1)) or np.any(np.abs(inputs[3]) > 1)):
         raise ValueError("Boozer births require 0 <= s < 1 and |pitch| <= 1")
-    if timestep is None and np.ndim(speed) == 0 and speed > 0:
+    try:
+        birth_speed = np.broadcast_to(np.asarray(speed, float), (n,))
+    except ValueError as error:
+        raise ValueError("speed must be a scalar or have one value per particle") from error
+    if (not all(np.ndim(x) == 0 and np.isfinite(x) for x in (mass, charge)) or not np.all(np.isfinite(birth_speed))
+            or np.any(birth_speed <= 0) or mass <= 0 or charge == 0):
+        raise ValueError("speed and mass must be positive; charge must be nonzero and finite")
+    if timestep is None:
         with jax.ensure_compile_time_eval():
             G = float(field.profiles(0.0)[0][1])
-            timestep = 0.5 * abs(G / float(field.modB(0.0, 0.0, 0.0))) / (field.nfp * float(speed))
+            timestep = 0.5 * abs(G / float(field.modB(0.0, 0.0, 0.0))) / (field.nfp * float(birth_speed.max()))
     if not (np.isfinite(tmax) and tmax > 0 and np.isfinite(timestep) and timestep > 0
             and np.ndim(n_save) == 0 and np.isfinite(n_save)
             and n_save >= 2 and n_save == int(n_save)):
         raise ValueError("tmax and timestep must be positive and finite; n_save >= 2")
-    if (not all(np.ndim(x) == 0 and np.isfinite(x) for x in (speed, mass, charge))
-            or speed <= 0 or mass <= 0 or charge == 0):
-        raise ValueError("speed and mass must be positive; charge must be nonzero and finite")
     if progress is True and os.environ.get("ESSOS_PROGRESS", "1") != "0":
         from tqdm.auto import tqdm
         bar = tqdm(total=max(int(n_save) - 1, 1), desc="Tracing", unit="interval")
@@ -793,7 +885,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
     n_int = max(int(n_save) - 1, 1)
     n_sub = max(1, int(np.ceil(float(tmax) / n_int / float(timestep) - 1e-9)))
     dt = float(tmax) / (n_int * n_sub)
-    speed = jnp.full(n, float(speed))
+    speed = jnp.asarray(birth_speed)
     r = jnp.sqrt(s)
     B0 = jax.vmap(field.modB)(s, theta, zeta)
     if not differentiable and not np.all(np.isfinite(B0) & (np.asarray(B0) > 0)):
@@ -806,15 +898,17 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         raise ValueError("marker_ids must be n distinct integers in [0, 2**32)")
     keys = jax.vmap(jax.random.fold_in, (None, 0))(jax.random.PRNGKey(int(seed)), jnp.asarray(marker_ids))
 
+    axis_stop_s = None if perturbation is None else perturbation.axis_stop_threshold()
     if differentiable:
         valid = (jnp.isfinite(y0).all(axis=1) & (s >= 0) & (s < 1) & (jnp.abs(pitch) <= 1)
                  & jnp.isfinite(B0) & (B0 > 0))
-        carry, first = _start(field, y0, mu0, valid)
+        carry, first = _start(field, y0, mu0, valid, axis_stop_s)
         carry, part = _advance_static(field, dt, n_sub, mass, charge, species, thermal_cutoff,
-                                      carry, keys, 0, n_int, method, tolerance)
+                                      carry, keys, 0, n_int, method, tolerance, perturbation, axis_stop_s)
         states = jnp.concatenate((first[:, None, :], part), axis=1)
+        error, change, axis = (carry[7], None, None) if perturbation is None else (None, carry[7], carry[13])
         return BoozerTrace(jnp.linspace(0.0, tmax, n_int + 1), states, carry[4], carry[5],
-                           carry[7], carry[6], carry[11], carry[12])
+                           error, carry[6], carry[11], carry[12], change, axis)
 
     devices = jax.local_devices() if devices is None else devices
     ndev = max(1, min(len(devices), n))
@@ -824,18 +918,18 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         sharding = NamedSharding(Mesh(np.asarray(devices[:ndev]), ("p",)), PartitionSpec("p"))
         args = [jax.device_put(a, sharding) for a in args]
     y0, mu0, keys = args
-    carry, first = _start(field, y0, mu0)
+    carry, first = _start(field, y0, mu0, axis_stop_s=axis_stop_s)
     chunk = n_int if progress is None and not compact else -(-n_int // 10)
     states = np.empty((n, n_int + 1, 5), dtype=np.asarray(first).dtype)
     states[:, 0] = np.asarray(first)[:n]
-    # loss, thermalisation and failure times, interior energy error, terminal (exterior) state and its error
+    # loss, thermalisation and failure times, interior energy error, terminal (exterior) state and its error, axis stops
     status = [np.full(n, -1.0), np.full(n, -1.0), np.full(n, -1.0), np.zeros(n),
-              np.full((n, 5), np.nan), np.full(n, np.nan)]
+              np.full((n, 5), np.nan), np.full(n, np.nan), np.full(n, -1.0)]
     selected = np.arange(n)
     for start in range(0, n_int, chunk):
         count = min(chunk, n_int - start)
         carry, part = _advance(field, dt, n_sub, mass, charge, species, thermal_cutoff,
-                               carry, keys, start, count, method, tolerance)
+                               carry, keys, start, count, method, tolerance, perturbation, axis_stop_s)
         states[selected, start + 1:start + count + 1] = np.asarray(part)[:selected.size]
         if progress is not None:
             progress(start + count, n_int)
@@ -847,7 +941,7 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
         last = start + count == n_int
         if last or (compact and size < carry[3].shape[0]):
             done = slice(None) if last else ~alive
-            for result, i in zip(status, (4, 5, 6, 7, 11, 12)):
+            for result, i in zip(status, (4, 5, 6, 7, 11, 12, 13)):
                 result[selected[done]] = np.asarray(carry[i])[:selected.size][done]
         if not last and compact and size < carry[3].shape[0]:
             # drop stopped particles and rebalance the survivors over the devices
@@ -862,6 +956,8 @@ def trace_boozer(field, s, theta, zeta, pitch, *, speed, mass, charge, tmax, tim
             carry, keys = jax.tree.map(lambda x: x[rows], (carry, keys))
             if ndev > 1:
                 carry, keys = jax.device_put((carry, keys), sharding)
-    t_loss, t_therm, t_fail, err, terminal, terminal_err = status
-    return BoozerTrace(np.linspace(0.0, float(tmax), n_int + 1), states, t_loss, t_therm, err, t_fail,
-                       terminal, terminal_err)
+    t_loss, t_therm, t_fail, err, terminal, terminal_err, t_axis = status
+    times = np.linspace(0.0, float(tmax), n_int + 1)
+    if perturbation is None:
+        return BoozerTrace(times, states, t_loss, t_therm, err, t_fail, terminal, terminal_err)
+    return BoozerTrace(times, states, t_loss, t_therm, None, t_fail, terminal, terminal_err, err, t_axis)

@@ -25,12 +25,12 @@ field = BiotSavart(coils)
 nparticles = 1
 mass=PROTON_MASS
 energy=5000*ONE_EV
-cyclotron_frequency = ELEMENTARY_CHARGE*0.3/mass
-print("cyclotron period:", 1/cyclotron_frequency)
+cyclotron_period = 2*jnp.pi*mass/(ELEMENTARY_CHARGE*0.3)  # s, in 0.3 T
+print("cyclotron period:", cyclotron_period)
 
 # Particles initialization
 initial_xyz=jnp.array([[1.23, 0, 0]])
-particles = Particles(initial_xyz=initial_xyz, mass=mass, energy=energy, initial_vparallel_over_v=[0.8], field=field)
+particles = Particles(initial_xyz=initial_xyz, mass=mass, charge=ELEMENTARY_CHARGE, energy=energy, initial_vparallel_over_v=[0.8], field=field)
 
 # Tracing parameters
 tmax = 1e-4

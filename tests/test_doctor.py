@@ -83,9 +83,11 @@ def test_report_says_a_first_gpu_run_compiles(monkeypatch):
 
 @pytest.mark.parametrize("directory, setting, note", [
     ("", "", "compile again (ESSOS_XLA_CACHE is empty)"),
-    ("", None, "compile again (jaxlib < 0.10; ESSOS_XLA_CACHE=<directory> turns it on)"),
+    ("", None, "compile again (no writable user cache directory; ESSOS_XLA_CACHE=<directory> names one)"),
     ("/nonexistent-root/cache", None, "compile again (cache not writable)")])
 def test_rerun_note_follows_the_cache_state(directory, setting, note, tmp_path, monkeypatch):
+    import essos.dynamics
+    monkeypatch.setattr(essos.dynamics, "_jaxlib_reloads_cache", lambda: True)  # as on jaxlib 0.10 and later
     monkeypatch.delenv("ESSOS_XLA_CACHE", raising=False)
     if setting is not None:
         monkeypatch.setenv("ESSOS_XLA_CACHE", setting)
@@ -99,4 +101,8 @@ def test_cache_line_says_why_the_cache_is_off(monkeypatch):
     monkeypatch.setenv("ESSOS_XLA_CACHE", "")
     assert doctor._cache_line(off) == "Compile cache: disabled (ESSOS_XLA_CACHE is empty)"
     monkeypatch.delenv("ESSOS_XLA_CACHE")
+    import essos.dynamics
+    monkeypatch.setattr(essos.dynamics, "_jaxlib_reloads_cache", lambda: True)
+    assert doctor._cache_line(off).startswith("Compile cache: disabled (no writable user cache directory")
+    monkeypatch.setattr(essos.dynamics, "_jaxlib_reloads_cache", lambda: False)
     assert doctor._cache_line(off).startswith("Compile cache: disabled (jaxlib < 0.10")

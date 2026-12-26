@@ -41,6 +41,25 @@ clients when `nvidia-smi` is available. `particle_batch_size` overrides the
 estimate for an eager trace. Batching bounds the solver's working set. The
 complete trajectories still need to fit after the batches are joined.
 
+## One CUDA program per orbit in coil fields
+
+`Tracing(..., gpu_kernel=True)` replaces the slot pool by one Pallas program per particle for
+`GuidingCenterAdaptative` and `FullOrbitAdaptative` in a `BiotSavart` field. Each program sums the coil
+quadrature and takes Dormand–Prince 8(7) steps without leaving the GPU. The default stays the pool.
+
+The kernel runs on one CUDA device, for at most 256 saves, with no event (`boundary`, `condition`,
+`stopping_criteria`), `solver`, electric field or traced input. Its step control bounds the position
+error in metres and the velocity error relative to the speed by `rtol + atol`. For other inputs ESSOS prints the reason and uses its usual backend.
+VMEC guiding centres use the slot pool, while differentiated traces keep Diffrax. Whether Pallas lowers the kernel on the device is probed once per process.
+
+A non-finite state or criterion makes an orbit `failed` on both paths, never lost: it has no loss
+time, and `tracing.nonfinite` marks it. The `essos` command prints lost, unresolved and failed counts.
+
+```python
+tracing = Tracing(field=BiotSavart(coils), model="FullOrbitAdaptative", particles=particles,
+                  maxtime=2e-6, gpu_kernel=True)
+```
+
 ## Several nodes under Slurm
 
 Each Slurm task traces its own share of the particles on the devices it sees;

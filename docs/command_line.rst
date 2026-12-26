@@ -41,9 +41,51 @@ currents give its on-axis field; an ``electric_field`` file keeps its units, ``E
 factors and the sizes before scaling are in ``aries_cs_scaling`` of the summary. A wout that already has ARIES-CS size,
 like the reactor-scale files of the examples, has factors of 1.
 
+For collisional guiding centres in a coil field, add ``spatial_diffusion = true`` in ``[trace]``
+to include the local cross-field displacement from Coulomb collisions. The default updates velocity
+only. The spatial step uses divergence-form diffusion at fixed speed and pitch.
+For position noise matrix S, its Itô drift is the divergence of :math:`D = SS^T/2`.
+This requires differentiable field and background profiles and preserves the
+perpendicular energy during the displacement. The background plasma is taken to
+be at rest, so the collisional cross-field step does not include an E×B drift.
+Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
+because the displacement changes the number of random increments per step.
+
 Results do not depend on how the particles are batched or split over devices: births and pitches are drawn in one
 sequence from ``seed``, and each particle has its own collision noise. A run on 1 and on 3 CPU devices agrees to rounding,
 3.5e-9 in the relative energy, without and with collisions.
+
+For adaptive guiding centres in a static Cartesian field with Coulomb collisions and no
+stopping event, set ``collision_solver = "native"`` in ``[trace]`` to use SOLVAX for the orbit step.
+Tracing falls back to the default ``"diffrax"`` for non-Cartesian fields, stopping events,
+differentiated traces, or state and time arrays outside the default JAX precision. The two
+solvers use different random paths for a given seed. Compare statistics over many particles.
+
+Cyclotron resonance layers
+--------------------------
+
+Run ``essos examples/particle_tracing/cyclotron_layers.toml`` to plot where
+electron and ion cyclotron resonances fall in two sections of a QH equilibrium.
+The companion Python driver reads the same input. For a different device, set
+``wout``, keep ``scale_to_aries_cs = false`` to retain its physical field, and
+change the toroidal angles and the frequencies in Hz.
+
+Each ``[[cyclotron.resonances]]`` entry specifies a species, frequency and
+positive harmonic. In the cold, zero parallel Doppler shift limit the target
+field in tesla is :math:`2 \pi m f / (n |q|)`. The electron example uses
+the second harmonic and the proton example uses the fundamental. Compare
+the sampled field range with the target before interpreting a missing line.
+The ``cyclotron_layers.npz`` archive records the grid, field strength and
+target fields. The PNG shows the resonance contours on the flux surfaces.
+
+These contours locate candidate ECRH and ICRH layers. They cannot establish
+wave accessibility, polarization, absorption or heating. See the
+`HSX electron cyclotron design <https://wippl.wisc.edu/wp-content/uploads/2025/12/Geiger_HSXPlansFor70GHzECRH.pdf>`_
+and `Kazakov et al. on ion cyclotron resonance <https://juser.fz-juelich.de/record/283655/files/Kazakov_HC-1.pdf>`_.
+The example frequencies suit the supplied QH field.
+
+Case file checks
+----------------
 
 Units are in the key names (``time_s``, ``energy_eV``, ``density_m3``). Relative input paths are read from the folder of
 the case file.
@@ -55,7 +97,7 @@ and a one-line message. A successful run exits with 0.
 
 Before anything runs, the case file is checked, and a violation names the table and key. The rules are
 
-- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, a ``[qfm]`` or a ``[trace]``
+- the file needs a ``[field]`` table with ``wout`` and/or ``coils``, and an ``[optimize]``, ``[qfm]``, ``[dipoles]``, ``[cyclotron]`` or ``[trace]``
   table;
 - ``[optimize]`` needs ``wout`` and no ``coils``: it optimizes coils for the wout boundary;
 - ``[qfm]`` needs ``wout``, for the start surface, and coils from ``[field] coils`` or ``[optimize]``, and ``s`` at
@@ -71,7 +113,12 @@ Before anything runs, the case file is checked, and a violation names the table 
 - ``birth = "volume"`` takes no ``s``;
 - ``positions`` sets the starts, so ``particles``, ``s`` and ``birth`` are left out; without ``positions`` the field
   needs a ``wout`` to give birth surfaces;
-- a list ``pitch`` has one value per particle (or per position).
+- a list ``pitch`` has one value per particle (or per position);
+- ``model = "boozer"`` needs ``wout`` and no coils, ``[optimize]`` or ``[dipoles]``, takes the surface births of ``s`` and no
+  ``positions``, ``[[species]]`` or ``electric_field``, and needs ``booz_xform_jax``; ``boozer_modes`` is rejected for
+  the other models;
+- ``[perturbation]`` needs a ``[trace]`` with ``model = "guiding_center"`` or ``"boozer"``, ``wout`` without coils,
+  ``[optimize]`` or ``[dipoles]``, and no ``[[species]]``; ``m``, ``n``, ``omega_rad_s`` and ``amplitude_V`` are required.
 
 ``examples/winding_surface_opt.toml`` is not a case file. It is an input of the script next to it, and ``essos`` does
 not read it.
@@ -92,7 +139,8 @@ run writes the summary, and the other files that its tables ask for:
     Only with ``[trace]``: compressed NumPy arrays, listed below.
 ``case_qfm_surface.json``
     Only with ``[qfm]``: the quadratic-flux-minimizing surface, ``nfp``, ``mpol``, ``ntor``, the mode numbers ``xm``
-    and ``xn`` and the coefficients ``rc`` and ``zs`` in m, as in a wout, and ``volume_m3``.
+    and ``xn`` and the coefficients ``rc`` and ``zs`` in m, as in a wout, ``rs`` and ``zc`` for a surface without
+    stellarator symmetry, and ``volume_m3``.
 ``case_qfm_input.vmec``
     Only with ``[qfm]``: the same surface as the boundary of a vacuum VMEC input (``SurfaceRZFourier.to_vmec``).
 
@@ -120,11 +168,15 @@ code 1 and a message that names the failed particles.
     ``min_coil_coil_distance_m`` and ``min_coil_boundary_distance_m``, and ``linking_number``.
 ``qfm``
     Only with ``[qfm]``: ``s``, ``volume_m3``, ``quadratic_flux_initial`` and ``quadratic_flux_final`` (half the area
-    mean of ``(B.n/|B|)^2``), ``volume_error``, ``steps``, ``message``, ``success``, and ``mean_abs_B_dot_n_over_B`` and
-    ``max_abs_B_dot_n_over_B`` on the QFM surface.
+    mean of ``(B.n/|B|)^2``) on the search grid, ``quadratic_flux_fine_grid``, ``mean_abs_B_dot_n_over_B`` and
+    ``max_abs_B_dot_n_over_B`` of the QFM surface on the finer ``fine_grid`` (poloidal and toroidal points),
+    ``volume_error``, ``steps``, ``message`` and ``success``, which describe the search only. The finer grid has 96
+    poloidal and ``48 nfp`` toroidal points, or twice the search grid in each direction where that is more; the maximum
+    is over its points, and a value that is not finite is written as ``null``. A warning is printed when the flux on the
+    finer grid is more than 10 times the larger of the search flux and ``tolerance``: the search then needs more points.
 ``trace``
-    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched`` and
-    ``unresolved``; for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
+    Only with ``[trace]``: ``inputs`` (every key resolved, with ``library_model`` and ``maxtime``), ``launched``,
+    ``unresolved`` (the step budget ran out) and ``failed`` (a non-finite state or criterion); for orbits with a boundary ``lost`` and ``loss_fraction``; for particles ``mean_final_energy_eV``
     and ``max_relative_energy_change``.
 
 The arrays of ``trace.npz``, with ``n`` the number of particles or lines and ``m`` the number of saved times:
@@ -214,6 +266,14 @@ The case files are in ``examples/input_files``.
 ``qfm_surface_coils.toml``
     The quadratic-flux-minimizing surface of the QH coils, started on the ``s = 0.9`` surface of their equilibrium.
 
+The two decks of a prescribed shear-Alfven wave are in ``examples/particle_tracing``, next to the scripts; they read the
+reactor-scale QA wout of ``examples/input_files``.
+
+``alfven_perturbation_vmec.toml``
+    Alphas in the VMEC field with the wave of ``[perturbation]`` in the VMEC angles, traced by the slot pool.
+``alfven_perturbation_boozer.toml``
+    The same alphas and wave with ``model = "boozer"``: guiding centers in the Boozer field of the wout.
+
 Defaults
 --------
 
@@ -231,6 +291,18 @@ optimization the currents are scaled so that the mean ``|B|`` on the magnetic ax
 Each penalty is dimensionless and zero when its limit is met: the mean of ``(L / max_length_m - 1)^2`` over the coils
 above the limit, and the curvature and distance shortfalls divided by their limits, squared and averaged along the
 coils. The objective adds them, with their weights, to the mean ``|B.n|/|B|`` on the boundary.
+
+``[perturbation]`` adds a shear-Alfven wave, ``Phi = amplitude_V s^(m/2) f(s) sin(m theta - n phi + omega t +
+phase)`` with the vector potential of ``E_parallel = 0``, to the guiding centers (see :doc:`explanation/alfven-perturbations`).
+``n`` includes the factor ``nfp``. ``f`` is a Gaussian ``exp(-((s - radial_center) / radial_width)^2)`` when
+``radial_width`` is given, else 1. With the wave the magnetic moment is carried in the state, the energy of
+``trace.npz`` and the energy figure are the kinetic energy, and ``max_relative_energy_change`` is the work of the wave.
+``model = "boozer"`` builds the Boozer field of the wout with ``booz_xform_jax`` (``boozer_modes`` harmonics in each
+angle), scaled like the wout, and traces with ``essos.boozer.trace_boozer`` with the adaptive Dormand-Prince 8(7) pair at
+``tolerance``. Its births are on ``s`` at random Boozer angles weighted by ``1 / |B|^2``, the Boozer volume element, and
+its states are ``(s, theta, zeta, v_parallel, v)`` in Boozer angles; ``trajectories`` has these five columns, and the
+figures show ``s`` (``orbits``), the lost percentage (``losses``) and the kinetic energy (``energy``) against time. The positions in x, y and z, and
+the VTK files, are not written for this model.
 
 Births are weighted by the volume element ``sqrt(g)`` of the surface, as a uniform source is, sampled on a 128 x 128
 grid of cells of one field period, and the pitch ``v_parallel / v`` is uniform in [-1, 1). Field lines start at ``theta = phi = 0`` on equally spaced surfaces; in a coil field the turns are converted
@@ -288,7 +360,8 @@ s                       0.25                                        start surfac
 birth                   "surface"                                   surface: on s, with density sqrt(g); volume: the D-T alpha source n^2 <sigma v>(T) sqrt(g) over 0 < s < 1, n = 1 - s^birth_density_exponent, T = birth_temperature_keV (1 - s)
 birth_density_exponent  5                                           volume births: D and T densities ~ 1 - s^k
 birth_temperature_keV   11.5                                  keV   volume births: on-axis ion temperature
-model                   "guiding_center"                            guiding_center, full_orbit (needs coils) or field_line
+model                   "guiding_center"                            guiding_center, boozer (guiding centers in Boozer coordinates, from the wout), full_orbit (needs coils) or field_line
+boozer_modes            16                                          model boozer: poloidal and toroidal harmonics of the Boozer transform
 particles               500                                         particles (field lines) launched
 time_s                  0.01                                  s     time traced
 toroidal_turns          50                                          field lines: toroidal turns traced
@@ -302,7 +375,34 @@ tolerance               1e-08                                       relative err
 timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
+collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
+spatial_diffusion       false                                       collisions: the cross-field step of the guiding centre (requires coils and species)
 ======================  ====================================  ====  ==============================================================================================================================================================================
+
+``[perturbation]``
+
+=============  ========  =====  =====================================================================================================================================
+key            default   unit   meaning
+=============  ========  =====  =====================================================================================================================================
+m              required         poloidal mode number of the wave
+n              required         toroidal mode number, including the field-period factor: the phase is m theta - n phi + omega t
+omega_rad_s    required  rad/s  angular frequency
+amplitude_V    required  V      coefficient of the electrostatic potential Phi = amplitude s^(m/2) sin(phase); the vector potential alpha follows from E_parallel = 0
+phase_rad      0         rad    phase at t = 0
+radial_center  0.5              center in s of the Gaussian envelope
+radial_width   none             width in s of the Gaussian envelope; without it the wave has none
+=============  ========  =====  =====================================================================================================================================
+
+``[cyclotron]``
+
+===================  ===========  ====  ==============================================================
+key                  default      unit  meaning
+===================  ===========  ====  ==============================================================
+toroidal_angles_deg  [0.0, 45.0]  deg   toroidal sections of the equilibrium
+radial_points        65                 radial samples per section
+poloidal_points      193                poloidal samples per surface
+resonances           required           tables with species, frequency_hz, harmonic and optional label
+===================  ===========  ====  ==============================================================
 
 ``[qfm]``
 
@@ -311,8 +411,8 @@ key             default                    unit  meaning
 ==============  =========================  ====  =================================================================================================
 s               1                                flux surface of the wout where the search starts, 0 < s <= 1; it also sets the Fourier resolution
 volume_m3       that of the start surface  m^3   volume enclosed by the QFM surface
-ntheta          32                               poloidal grid points of the quadratic flux
-nphi            16 nfp                           toroidal grid points over the torus
+ntheta          40                               poloidal grid points of the quadratic flux
+nphi            20 nfp                           toroidal grid points over the torus
 max_iterations  50                               Levenberg-Marquardt steps
 tolerance       1e-20                            quadratic flux, half the area mean of ``(B.n/|B|)^2``, at which the search stops
 ==============  =========================  ====  =================================================================================================

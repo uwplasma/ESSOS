@@ -772,6 +772,41 @@ def test_map_blocks_matches_vmap_over_more_than_one_batch():
     np.testing.assert_allclose(got, jax.grad(lambda a: jnp.sum(jax.vmap(fn)(a, valid)))(xs), rtol=1e-14)
 
 
+@pytest.mark.skipif(len(jax.devices()) < 2, reason="needs two devices")
+def test_coil_terms_split_over_the_devices_match_one_device(monkeypatch):
+    """3 base coils and 51 pairs do not divide by two devices, and the single pair is fewer items than devices."""
+    from jax.sharding import Mesh
+    from essos.coils import Coils, CreateEquallySpacedCurves
+    from essos.surfaces import SurfaceRZFourier
+    coils = Coils(curves=CreateEquallySpacedCurves(3, 2, 1.0, 0.6, n_segments=20, nfp=3, stellsym=True), currents=[1e6, 8e5, 9e5])
+    surface = SurfaceRZFourier(jnp.array([1.0, 0.2]), jnp.array([0.0, 0.2]), nfp=3, mpol=1, ntor=0, ntheta=7, nphi=6)
+    one_pair = (jnp.array([0]), jnp.array([1]))
+    terms = {}
+    for block in (None, 6):  # 6: the points of an item in four blocks, a map inside the split one
+        terms |= {
+            f"separation {block}": lambda c, b=block: objf.loss_coil_separation(c, 0.8, block_size=b),
+            f"one pair {block}": lambda c, b=block: objf.loss_coil_separation(c, 0.8, candidates=one_pair, block_size=b),
+            f"surface {block}": lambda c, b=block: objf.loss_coil_surface_distance(c, surface, 0.8, block_size=b),
+            f"distance {block}": lambda c, b=block: objf.coil_separation(c, block_size=b),
+            f"linking {block}": lambda c, b=block: objf.loss_linkingnumber(c, block_size=b),
+            f"force {block}": lambda c, b=block: objf.loss_lorentz_force_coils(c, p=2, threshold=1e4, block_size=b, conductor_radius=0.05),
+        }
+    found = {}
+    for mesh in (None, Mesh(np.asarray(jax.devices()[:2]), ("points",))):
+        monkeypatch.setattr(objf, "_device_mesh", lambda: mesh)
+        jax.clear_caches()
+        for name, term in terms.items():
+            of_dofs = lambda x: term(coils.with_dofs(x))
+            splits = str(jax.make_jaxpr(of_dofs)(coils.dofs)).count("shard_map")
+            assert splits == (mesh is not None), name  # the outermost map alone
+            found.setdefault(name, []).append(jax.jit(jax.value_and_grad(of_dofs))(coils.dofs))
+    jax.clear_caches()
+    for name, ((value, gradient), (split_value, split_gradient)) in found.items():
+        np.testing.assert_allclose(split_value, value, rtol=1e-12, err_msg=name)
+        np.testing.assert_allclose(split_gradient, gradient, rtol=1e-9, atol=1e-12 * float(jnp.abs(gradient).max()), err_msg=name)
+    assert float(found["separation None"][0][0]) > 0 and float(found["surface None"][0][0]) > 0
+
+
 def test_linking_number_is_the_integer_gauss_linking_number():
     from essos.coils import Coils, Curves, DiscretizedCoils
     # unit circle in the xy plane; unit circles in the xz plane centred at x = 1 (Hopf link with it) and x = 3.5 (unlinked)

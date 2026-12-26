@@ -11,14 +11,45 @@ jax.config.update("jax_enable_x64", True)
 # Tracings that differ only in array values (particles, coil currents, field coefficients) share one compiled solve
 # within a process; maxtime and the save times are constants of it, so a new one compiles: about 4 s on a CPU and
 # 20 s on a GPU. XLA's persistent cache, keyed by the compiled program, serves it from disk in a rerun.
-# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10:
-# older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes.
+# ESSOS_XLA_CACHE names the directory; an empty value disables it. Without it the cache is on from jaxlib 0.10
+# (older jaxlib can overflow a thread stack reloading a large cached executable, so a warm rerun crashes), in the
+# user cache directory of the platform, if that can be created and written; otherwise traces compile every run.
+# A directory JAX was already given (JAX_COMPILATION_CACHE_DIR) is kept.
 def _jaxlib_reloads_cache():
     import jaxlib.version
     match = re.match(r"(\d+)\.(\d+)", jaxlib.version.__version__)
     return bool(match) and (int(match[1]), int(match[2])) >= (0, 10)
-_XLA_CACHE = os.environ.get("ESSOS_XLA_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "essos", "xla")
-                            if _jaxlib_reloads_cache() else "")
+def _user_cache_dir():
+    """``essos/xla/cpus-<n>`` in the platform's per-user cache directory, or None if it cannot be created and written:
+    ``~/Library/Caches`` on macOS, ``%LOCALAPPDATA%`` on Windows, else ``$XDG_CACHE_HOME`` (if absolute) or ``~/.cache``.
+    ``n`` is the number of CPUs this process may use: a CPU executable keeps the thread count it was compiled for, so
+    one compiled under another allocation and read back from the cache would run with the wrong number of threads."""
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    base = (os.path.join(os.path.expanduser("~"), "Library", "Caches") if sys.platform == "darwin"
+            else os.environ.get("LOCALAPPDATA", "") if os.name == "nt"
+            else xdg if os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".cache"))
+    if not os.path.isabs(base):
+        return None
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    path = os.path.join(base, "essos", "xla", f"cpus-{cpus}") if base else ""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return None
+    return path if path and os.access(path, os.W_OK | os.X_OK) else None
+def _default_xla_cache():
+    """ESSOS_XLA_CACHE if set, else the user cache directory when jaxlib can reload a cache and JAX has none."""
+    path = os.environ.get("ESSOS_XLA_CACHE")
+    if path is None and _jaxlib_reloads_cache() and not jax.config.jax_compilation_cache_dir:
+        path = _user_cache_dir()
+        if path is None:
+            print("ESSOS found no writable user cache directory: compiled traces are not kept between runs "
+                  "(ESSOS_XLA_CACHE=<directory> names one).", file=sys.stderr)
+    return path
+_XLA_CACHE = _default_xla_cache()
 if _XLA_CACHE and not jax.config.jax_compilation_cache_dir:
     jax.config.update("jax_compilation_cache_dir", _XLA_CACHE)
     jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
@@ -35,7 +66,7 @@ import diffrax
 import equinox as eqx
 import optimistix as optx
 import equinox.internal as eqxi
-from essos import pool, tasks
+from essos import coil_kernel, pool, tasks
 from essos.coils import Coils
 from essos.fields import BiotSavart, ExternalField, MagneticField, MRXField, TimeDependentField, Vmec, _coordinates
 from essos.surfaces import SurfaceClassifier, SurfaceRZFourier
@@ -263,6 +294,21 @@ def _collision_rates(v, points, particles, species):
     rates = (nu_s_ab, nu_D_ab, nu_par_ab, d_nu_par_ab)
     return [jnp.sum(jax.vmap(f, in_axes=(None, None, 0, None, None, None))(m, q, species.species_indeces, v, points, species), axis=0)
             for f in rates]
+
+
+def _spatial_noise_matrix(v, xi, points, field, particles, species, t):
+    """Matrix S, in the coordinates of ``points``, of the cross-field guiding-centre step ``dX = S dW`` from collisions.
+
+    ``D_X = (D_par (1 - xi^2) + D_perp (1 + xi^2)) / (2 Omega^2)`` with ``D = v^2 nu / 2`` and ``Omega = q |B| / m``
+    is the diffusion of the gyrocentre across the field; the step is ``sqrt(2 D_X)`` times the projection of
+    a Wiener vector on the plane normal to B."""
+    moving = v > 0
+    v_safe = jnp.where(moving, v, 1.)
+    nu_D, nu_par = _collision_rates(v_safe, points, particles, species)[1:3]
+    omega = particles.charge*_AbsB(field, points, t)/particles.mass
+    D_X = jnp.where(moving, v_safe**2*((1. - xi**2)*nu_par + (1. + xi**2)*nu_D)/(4.*omega**2), 0.)
+    b = _B_contravariant(field, points, t)/_AbsB(field, points, t)
+    return _safe_sqrt(2.*D_X)*(jnp.identity(3) - jnp.outer(b, b))
 
 
 def _mu_noise_induced_drift(vpar, mu, points, field, particles, species, t=0.0):
@@ -529,16 +575,36 @@ def _gc_quantities(field, points, t=0.0):
             field.sqrtg(points))
 
 
-def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None, t=0.0):
-    """Guiding-center dx/dt and dv_par/dt, at magnetic moment ``mu`` or, if None, at ``energy``."""
+def _guiding_center_velocity(field, electric_field, q, m, points, vpar, mu=None, energy=None, *, t=0.,
+                             perturbation=None):
+    """Guiding-center dx/dt and dv_par/dt, at magnetic moment ``mu`` or, if None, at ``energy``.
+
+    A prescribed ``perturbation`` (alpha [m], Phi [V]) at time ``t`` adds q alpha B to the one-form and q Phi to the
+    Hamiltonian, in the native coordinates of ``field``; it needs ``mu``.
+    """
     # One evaluation of every field quantity (fused for Biot-Savart fields).
     B_cov, B_contra, AbsB, dAbsB, curl_b, kappa, sqrtg = _gc_quantities(field, points, t)
+    if perturbation is not None and mu is None:
+        raise ValueError("a perturbation needs the conserved magnetic moment")
     mu = (energy - m*vpar**2/2)/AbsB if mu is None else mu
     Bstar=B_contra+vpar*m/q*curl_b#+m/q*flow.curl_U0(points)
     Ustar=vpar*B_contra/AbsB#+flow.U0(points)
     F_gc=mu*dAbsB+m*vpar**2*kappa-q*_eval_E(electric_field, field, points, t)+_db_dt_force(field, points, t, m, vpar)#+vpar*flow.coriolis(points)+flow.centrifugal(points)
+    if perturbation is not None:
+        (alpha, _), derivative = perturbation.derivatives(field, points, t)
+        # Curls and cross products are contravariant, gradients and E covariant; B_cov keeps the radial component of VMEC.
+        curl_B = AbsB*curl_b-jnp.cross(B_cov, dAbsB)/(AbsB*sqrtg)
+        delta_B = jnp.cross(derivative[0, :3], B_cov)/sqrtg+alpha*curl_B
+        delta_E = -derivative[1, :3]-derivative[0, 3]*B_cov
+        Bstar += delta_B
+        # The perpendicular flutter streaming, with the updated denominator of the guiding-centre drift.
+        Ustar += vpar*(AbsB*delta_B-B_contra*jnp.dot(B_cov, delta_B)/AbsB)/jnp.dot(B_cov, Bstar)
+        F_gc -= q*delta_E
     dxdt =  Ustar + jnp.cross(B_cov, F_gc)/jnp.dot(B_cov,Bstar)/q/sqrtg
     dvdt = -jnp.dot(Bstar,F_gc)/jnp.dot(B_cov,Bstar)*AbsB/m
+    if perturbation is not None:
+        # The curvature drift is already in Bstar: its contraction with delta_B is not a further parallel force.
+        dvdt += AbsB*vpar**2*jnp.dot(delta_B, kappa)/jnp.dot(B_cov, Bstar)
     return dxdt, dvdt
 
 
@@ -562,10 +628,12 @@ def GuidingCenterMu(t, initial_condition, args) -> jnp.ndarray:
     """Collisionless guiding center with state (x, y, z, v_par, mu), mu in J/T and constant.
 
     Conserves m v_par^2 / 2 + mu ``|B|`` + q Phi, so the kinetic energy changes in an electric potential Phi.
+    ``args`` is ``(field, particles, electric_field)``, with a prescribed perturbation as a fourth entry.
     """
-    field, particles, electric_field = args
+    field, particles, electric_field, *perturbation = args
     dxdt, dvdt = _guiding_center_velocity(field, electric_field, particles.charge, particles.mass,
-                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4], t=t)
+                                          initial_condition[:3], initial_condition[3], mu=initial_condition[4],
+                                          t=t, perturbation=perturbation[0] if perturbation else None)
     return jnp.concatenate([dxdt, jnp.array([dvdt, 0.0])])
 
 
@@ -826,13 +894,15 @@ VMEC_STATUS = {
     3: "struck the wall",
     4: "failed: non-finite state or solver failure",
     5: "stopped after max_returns re-entries",
+    6: "stopped at the inner boundary of the prescribed perturbation",
 }
 
 # Event times are refined to |dt| < 1e-8 t + 1e-11 s. Every event function
 # starts on one side of zero, so its first sign change is the crossing sought.
 _EVENT_ROOT_FINDER = optx.Newton(rtol=1e-8, atol=1e-11)
-_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
-                      "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies")
+_VMEC_HOST_RESULTS = ("status", "returns", "region", "failed", "nonfinite", "wall_hits", "failure_times", "lcfs_times", "lcfs_states",
+                      "lcfs_energies", "lcfs_positions", "wall_times", "wall_positions", "wall_energies",
+                      "axis_stop_times", "axis_stop_states", "axis_stopped")
 
 
 @eqx.filter_custom_vjp
@@ -927,6 +997,52 @@ def _deflection_cosine(mean_cos, key):
     return jnp.clip(1.0 + jnp.log1p((1.0 - u) * jnp.expm1(-2.0 * A)) / A, -1.0, 1.0)
 
 
+def _null_candidate(v, key, m, species, gas):
+    """Velocity after a null-collision candidate (Vahedi & Surendra 1995, Comput. Phys. Commun. 87, 179) with the neutral
+    species ``gas``, and its channel (the number of channels for a null collision): channel k has probability
+    nu_k / nu_max. The gas atom comes from its Maxwellian and the scattering is isotropic in the centre of mass.
+    Ionisation shares the energy above the threshold equally between two electrons, of which this is one."""
+    table, mb = species.monte_carlo[gas], species.mass[gas]
+    k_gas, k_channel, k_direction = jax.random.split(key, 3)
+    v_gas = jnp.sqrt(species.temperature[gas] * ELEMENTARY_CHARGE / mb) * jax.random.normal(k_gas, (3,))
+    reduced, g = m * mb / (m + mb), v - v_gas
+    energy = 0.5 * reduced * jnp.dot(g, g) / ELEMENTARY_CHARGE
+    grid, sigma, loss = jnp.asarray(table.energy), jnp.asarray(table.sigma), jnp.asarray(table.loss)
+    e = jnp.clip(energy, grid[0], grid[-1])
+    i = jnp.clip(jnp.searchsorted(grid, e, side="right") - 1, 0, len(grid) - 2)
+    w = (e - grid[i]) / (grid[i + 1] - grid[i])
+    speed = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(e > 0, e, 1.0)) * (e > 0)
+    rates = jnp.where(energy >= loss, (1.0 - w) * sigma[:, i] + w * sigma[:, i + 1], 0.0) * speed
+    channel = jnp.sum(jax.random.uniform(k_channel) * table.max_rate() / jnp.sqrt(reduced) >= jnp.cumsum(rates))
+    hit = channel < len(loss)
+    k = jnp.minimum(channel, len(loss) - 1)
+    left = jnp.maximum(energy - loss[k], 0.0) * jnp.where(jnp.asarray(table.ionises)[k], 0.5, 1.0)
+    z, phi = jax.random.uniform(k_direction, (2,)) * jnp.array([2.0, 2.0 * jnp.pi]) - jnp.array([1.0, 0.0])
+    s = jnp.sqrt(jnp.maximum(1.0 - z**2, 1e-300))
+    direction = jnp.array([s * jnp.cos(phi), s * jnp.sin(phi), z])
+    g_out = jnp.sqrt(2.0 * ELEMENTARY_CHARGE / reduced * jnp.where(left > 0, left, 1.0)) * (left > 0) * direction
+    return jnp.where(hit, (m * v + mb * v_gas + mb * g_out) / (m + mb), v), channel
+
+
+def _null_collide(v, key, dt, m, species, gas):
+    """Velocity after the Monte Carlo collisions with the neutral species ``gas`` over ``dt``, and the number of
+    ionisations. Candidates follow each other after exponential times of mean 1 / nu_max, so without forces and other
+    species the result does not depend on ``dt``; ``Tracing`` keeps nu_max dt <= 1, where more than 16 have probability
+    below 1e-14."""
+    table, reduced = species.monte_carlo[gas], m * species.mass[gas] / (m + species.mass[gas])
+    rate = species.density[gas] * table.max_rate() / jnp.sqrt(reduced)
+    ionises = jnp.append(jnp.asarray(table.ionises), False)
+
+    def candidate(state):
+        v, t, i, ionisations = state
+        k_time, k_candidate = jax.random.split(jax.random.fold_in(key, i))
+        v, channel = _null_candidate(v, k_candidate, m, species, gas)
+        return v, t + jax.random.exponential(k_time) / rate, i + 1, ionisations + ionises[channel]
+    start = v, jax.random.exponential(jax.random.fold_in(key, 0)) / rate, 1, 0
+    v, _, _, ionisations = eqxi.while_loop(lambda state: state[1] < dt, candidate, start, max_steps=16, kind="checkpointed")
+    return v, ionisations
+
+
 def _collide(v, x, key, dt, particles, species):
     """Velocity after collisions with the background over ``dt``, with |v| unchanged by deflection.
 
@@ -936,6 +1052,14 @@ def _collide(v, x, key, dt, particles, species):
     deflection rate is nu_par, applied as an Ornstein-Uhlenbeck step with the rates frozen over dt. For constant
     rates that step is exact, and a Maxwellian at the background temperature is its stationary state."""
     m, q, b = particles.mass, particles.charge, species.species_indeces
+    gases = getattr(species, "monte_carlo", {})
+    if gases:
+        key, gas_key = jax.random.split(key)  # the gases and the other species draw independent numbers
+        for gas in gases:
+            v, _ = _null_collide(v, jax.random.fold_in(gas_key, gas), dt, m, species, gas)
+        b = jnp.array([i for i in range(species.number_species) if i not in gases], dtype=int)
+        if not b.size:
+            return v
     v2 = jnp.dot(v, v)
     moving = v2 > 0
     u = jnp.sqrt(jnp.where(moving, v2, 1.0))
@@ -1103,12 +1227,13 @@ class _CollisionKick(diffrax.AbstractTerm):
     """Term of a collision kick: the control is (dt, dW) and the increment changes the velocity entries 3 and 4.
 
     ``kick(t, y, args, dt, dW)`` takes the state in the model's own coordinates and all five Brownian
-    increments; the position has no noise of its own. With ``axis_regular`` the state is in the chart of
+    increments. Optional spatial diffusion uses three further independent increments. With ``axis_regular`` the state is in the chart of
     ``_axis_regular`` and with ``flag`` it ends with a failure flag."""
     kick: object = eqx.field(static=True)
     path: diffrax.AbstractBrownianPath
     axis_regular: bool = eqx.field(static=True, default=False)
     flag: bool = eqx.field(static=True, default=False)
+    spatial: bool = eqx.field(static=True, default=False)
 
     def vf(self, t, y, args):
         return y
@@ -1124,7 +1249,69 @@ class _CollisionKick(diffrax.AbstractTerm):
         state = y[:-1] if self.flag else y
         native = _from_axis_regular(state) if self.axis_regular else state
         velocity = self.kick(t, native, args, dt, dW)
-        return jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
+        step = jnp.zeros_like(y).at[3:5].set(velocity - y[3:5])
+        if self.spatial:  # dW 5, 6, 7 drive the position
+            field, particles, _, species, _ = args
+            v, xi = _speed_pitch_mu(native, args, t) if self.kick is _kick_mu else native[3:5]
+
+            # Differentiate at fixed speed and pitch, including for the mu state.
+            def diffusion(x):
+                noise = _spatial_noise_matrix(v, xi, x, field, particles, species, t)
+                return 0.5*(noise @ noise.T), noise
+
+            derivative, noise = jax.jacfwd(diffusion, has_aux=True)(native[:3])
+            dx = dt*jnp.einsum("ijj->i", derivative) + noise @ dW[5:8]
+            if self.kick is _kick_mu:
+                # The displacement alone must preserve perpendicular energy, mu |B|.
+                ratio = _AbsB(field, native[:3], t)/_AbsB(field, native[:3] + dx, t)
+                step = step.at[4].set(velocity[1]*ratio - y[4])
+            return step.at[:3].set(dx)
+        return step
+
+
+def _speed_pitch_mu(state, args, t):
+    """Speed and pitch of the state (x, y, z, v_par, mu) scaled by the speed of light."""
+    field = args[0]
+    vpar = SPEED_OF_LIGHT*state[3]
+    v = _safe_sqrt(vpar**2 + 2.*SPEED_OF_LIGHT**2*state[4]*_AbsB(field, state[:3], t))
+    return v, vpar/jnp.where(v > 0, v, 1.)
+
+
+class _DriftBeforeKick(diffrax.LocalLinearInterpolation):
+    """The state inside a split step: linear in time, but for the change of velocity by the kick, which comes over the last
+    1e-3 of the step. A speed between those before and after a kick is not one of the distribution: slow particles would be
+    too few. The short ramp gives a stop on the speed a time that can be found and differentiated, and finishes a
+    dtype-aware endpoint-rounding tolerance before ``self.t1`` so saves within that tolerance of the step end (including
+    1000-step FP64 cumulative ``k * dt`` saves) get the full kick once. Strictly at ``t0 == self.t1`` when saturated above
+    the ramp, a zero-primal surrogate preserves the ramp slope so Newton event root-finding starting at ``self.t1`` stays
+    nonsingular without affecting interior plateau derivatives."""
+    kick: jax.Array
+
+    def evaluate(self, t0, t1=None, left=True):
+        if t1 is not None:
+            return self.evaluate(t1) - self.evaluate(t0)
+        ramp = jnp.maximum(1e-3*(self.t1 - self.t0), 0.)
+        eps = jnp.finfo(jnp.result_type(ramp, t0 - self.t1)).eps
+        scale = jnp.maximum(jnp.abs(self.t0), jnp.maximum(jnp.abs(t0), jnp.abs(self.t1)))
+        tol = jnp.minimum(jax.lax.stop_gradient(256.*eps*scale), 5e-2*ramp)
+        t_start = self.t1 - ramp
+        t_end = self.t1 - tol
+        width = t_end - t_start
+        safe_width = jnp.where(width > 0, width, 1.)
+        raw = jnp.where(width > 0, (t0 - t_start)/safe_width, jnp.where(t0 >= t_end, 1., 0.))
+        done = jnp.clip(raw, 0., 1.)
+        # Strictly at t0 == self.t1 (when raw > 1 so clip is saturated with zero derivative), preserve the ramp slope
+        # so Newton event root-finding starting at self.t1 is nonsingular without perturbing interior plateau or t_end AD.
+        at_step_end = (width > 0) & (raw > 1.) & (t0 == self.t1)
+        delta = t0 - self.t1
+        done = done + jnp.where(at_step_end, (delta - jax.lax.stop_gradient(delta))/jax.lax.stop_gradient(safe_width), 0.)
+        return super().evaluate(t0) + done*self.kick
+
+
+def _split_step_interpolation(y0, y_gc, y1):
+    """Arguments of _DriftBeforeKick, from the states before the step, after its drift and after its kick."""
+    kick = jnp.zeros_like(y1).at[3:5].set(y1[3:5] - y_gc[3:5])
+    return dict(y0=y0, y1=y1.at[3:5].set(y_gc[3:5]), kick=kick)
 
 
 class _CollisionSplitStep(diffrax.AbstractItoSolver):
@@ -1133,7 +1320,7 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
     Lie splitting of a second-order deterministic step and a weak-order-1 kick: weak order 1,
     strong order 1/2 (the collision noise does not commute)."""
     term_structure: ClassVar = MultiTerm[tuple[diffrax.AbstractTerm, _CollisionKick]]
-    interpolation_cls: ClassVar = diffrax.LocalLinearInterpolation
+    interpolation_cls: ClassVar = _DriftBeforeKick
 
     def order(self, terms):
         return 1
@@ -1153,7 +1340,7 @@ class _CollisionSplitStep(diffrax.AbstractItoSolver):
         f1 = drift.vf_prod(t1, y_euler, args, dt)
         y_gc = jax.tree_util.tree_map(lambda y, a, b: y + 0.5*(a + b), y0, f0, f1)
         y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
-        return y1, None, dict(y0=y0, y1=y1), None, diffrax.RESULTS.successful
+        return y1, None, _split_step_interpolation(y0, y_gc, y1), None, diffrax.RESULTS.successful
 
     def func(self, terms, t0, y0, args):
         return terms.terms[0].vf(t0, y0, args)
@@ -1172,7 +1359,7 @@ class _AdaptiveCollisionSplitStep(_CollisionSplitStep):
         ode = diffrax.Dopri5()
         y_gc, error, _, _, result = ode.step(drift, t0, t1, y0, args, ode.init(drift, t0, t1, y0, args), made_jump)
         y1 = y_gc + kick.vf_prod(t1, y_gc, args, kick.contr(t0, t1))
-        return y1, error, dict(y0=y0, y1=y1), None, result
+        return y1, error, _split_step_interpolation(y0, y_gc, y1), None, result
 
 
 class _CollisionalSteps(_EventSteps):
@@ -1225,6 +1412,7 @@ _SDE_MODELS = {
 # Deterministic adaptive models, traced by the slot pool (essos.pool) unless differentiated or given a ``solver``.
 _POOL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative', 'FieldLineAdaptative', 'FieldLineArclength',
                 'FieldLineToroidal')
+_KERNEL_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative')
 _ADAPTIVE_MODELS = ('GuidingCenterAdaptative', 'FullOrbitAdaptative',
                     'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal')
 
@@ -1375,7 +1563,7 @@ def _unwrap(tree):
                               is_leaf=lambda x: isinstance(x, _ParticlesNode))
 
 
-def _batch_solver(tracing, place, pooled=False):
+def _batch_solver(tracing, place, backend):
     """``solve(y0, keys)`` of ``tracing``, compiled once for all Tracings that differ only in array values.
 
     Arrays (fields' coefficients, particles, tolerances held as arrays) are arguments of the compiled function;
@@ -1383,7 +1571,9 @@ def _batch_solver(tracing, place, pooled=False):
     pytrees (``Vmec``) count as the same only if they are the same objects, so a new lambda each time compiles anew,
     and a ``Vmec`` mutated in place keeps the compilation made with its earlier values: build a new one instead.
     """
-    arrays, static = eqx.partition(_wrap(dict(vars(tracing))), lambda x: isinstance(x, (jax.Array, np.ndarray)))
+    pooled = backend == "slot pool"
+    settings = dict(vars(tracing), collision_solver="native" if backend == "native collisions" else "diffrax")
+    arrays, static = eqx.partition(_wrap(settings), lambda x: isinstance(x, (jax.Array, np.ndarray)))
     solver = _compiled_solver(_Static(static), place, pooled)
     if isinstance(place, NamedSharding):  # replicated over the devices that share the particles
         arrays = tree_util.tree_map(lambda x: _place_on_devices(x, NamedSharding(place.mesh, PartitionSpec())), arrays)
@@ -1405,6 +1595,11 @@ class Tracing():
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
+    Set ``spatial_diffusion=True`` for classical cross-field diffusion with the Cartesian guiding-centre
+    collision split. Three independent Wiener increments drive perpendicular noise. The Itô drift
+    is the divergence of the spatial diffusion tensor at fixed speed and pitch. Position diffusion
+    is off by default.
+
     ``GuidingCenterCollisionsMuAdaptative`` sets its step from the error of the collisionless part, holds it to
     nu h <= 0.02 for the largest collision rate nu (as ``trace_boozer`` does), and never steps below ``timestep``;
     ``solver=diffrax.SPaRK()`` selects instead a tolerance-only SPaRK solve of the Stratonovich equations.
@@ -1420,14 +1615,30 @@ class Tracing():
     or time dtypes also use Diffrax. Pooling requires a SOLVAX build with dense output and rolled stages. On GPUs the
     pool sizes batches from available device memory.
     An explicit ``particle_batch_size`` overrides that estimate and bounds the eager solve size for either backend.
+
+    ``gpu_kernel=True`` asks for one CUDA program per orbit (``essos.coil_kernel``) in place of the pool, for
+    ``GuidingCenterAdaptative`` and ``FullOrbitAdaptative`` in a coil field with no electric field, events, ``solver``
+    or more than 256 saves, on one CUDA device where Pallas lowers the kernel. Its step control bounds the position error in
+    metres and the velocity error relative to the speed by ``rtol + atol``. When the kernel cannot be used, one line says
+    why and the pool traces. A non-finite state, a non-finite event function or an exhausted step budget is ``failed``
+    on both paths, never lost; ``nonfinite`` marks the failed orbits whose last step was not finite.
     """
     def __init__(self, trajectories_input=None, initial_conditions=None, times_to_trace=None,
                  field=None, electric_field=None,model=None, maxtime: float = 1e-7, timestep: int = 1.e-8,
                  rtol=1.e-8, atol=None, particles=None, condition=None,species=None,tag_gc=1.,boundary=None,rejected_steps=None,
                  solver=None, stopping_criteria=None, progress=True, devices=None,
                  max_steps=1_000_000, exterior_field=None, wall=None, max_returns=16, reentry_depth=None,
-                 particle_batch_size=None, adjoint=None):
+                 particle_batch_size=None, adjoint=None, gpu_kernel=False, *, spatial_diffusion=False, collision_solver="diffrax", perturbation=None):
 
+        if perturbation is not None:
+            from essos.perturbations import GuidingCenterPerturbation
+            if not isinstance(perturbation, GuidingCenterPerturbation):
+                raise TypeError("perturbation must be a GuidingCenterPerturbation, with potentials in the native coordinates of the field")
+            if model not in ('GuidingCenter', 'GuidingCenterAdaptative'):
+                raise ValueError("a perturbation needs the model GuidingCenter or GuidingCenterAdaptative")
+            if exterior_field is not None or wall is not None:
+                raise ValueError("a perturbation does not continue outside the LCFS: leave out exterior_field and wall")
+        self.perturbation = perturbation
         # The Ito and fixed-step (v_par, mu) models take the same collision split step.
         model = 'GuidingCenterCollisionsMuFixed' if model == 'GuidingCenterCollisionsMuIto' else model
         if condition is not None and stopping_criteria is not None:
@@ -1441,6 +1652,7 @@ class Tracing():
                 raise ValueError("stopping_criteria must contain callable criteria")
             condition = stopping_criteria[0] if len(stopping_criteria) == 1 else stopping_criteria
         self.stopping_criteria = stopping_criteria
+        self.gpu_kernel = gpu_kernel
         self._has_custom_condition = condition is not None
         self.devices = tuple(jax.local_devices() if devices is None else devices)
         if not self.devices:
@@ -1477,11 +1689,24 @@ class Tracing():
                 str(model).startswith("FullOrbit") or getattr(self.field, "coordinates", None) not in ("vmec", "mrx")):
             raise ValueError("species with a radial_grid need a guiding-centre model in a VMEC or MRX field, "
                              "whose first coordinate is s")
+        if getattr(species, "monte_carlo", None) and (
+                model != "FullOrbitCollisions" or particles.mass > 0.01 * PROTON_MASS):
+            raise ValueError("Monte Carlo cross sections need electrons and model='FullOrbitCollisions'")
         self.species=species
         self.tag_gc=tag_gc
         # VMEC guiding centers are traced in a chart that is regular on the
         # magnetic axis; see _axis_regular.
         self._axis_regular = isinstance(field, Vmec) and model in _VMEC_GUIDING_CENTER_MODELS
+        if spatial_diffusion and getattr(species, "has_neutrals", False):
+            raise ValueError("spatial_diffusion requires a fully ionized background")
+        if spatial_diffusion and (getattr(field, "coordinates", "cartesian") != "cartesian" or
+                                  solver is not None or model not in (
+                'GuidingCenterCollisions', 'GuidingCenterCollisionsMuFixed', 'GuidingCenterCollisionsMuAdaptative')):
+            raise ValueError("spatial_diffusion needs a Cartesian guiding-centre collision model with the built-in split solver")
+        if collision_solver not in ("native", "diffrax"):
+            raise ValueError("collision_solver must be 'native' or 'diffrax'")
+        self.collision_solver = collision_solver
+        self.spatial_diffusion = spatial_diffusion
         # Without a user condition, VMEC guiding centers stop at the exact LCFS
         # crossing, report non-finite steps, and continue outside in
         # exterior_field up to the wall when one is given; see _vmec_orbit.
@@ -1555,11 +1780,11 @@ class Tracing():
         # in the state, conserving m v_par^2 / 2 + mu |B| + q Phi when d|B|/dt = dPhi/dt = 0; without either,
         # the state stays (x, v_par) at fixed energy.
         self._mu_state = model in ('GuidingCenter', 'GuidingCenterAdaptative') and (
-            not isinstance(self.electric_field, Electric_field_zero) or isinstance(self.field, TimeDependentField)
+            perturbation is not None or not isinstance(self.electric_field, Electric_field_zero) or isinstance(self.field, TimeDependentField)
         )
         if model == 'GuidingCenter' or model=='GuidingCenterAdaptative':
             self.ODE_term = ODETerm(self._vector_field(GuidingCenterMu if self._mu_state else GuidingCenter))
-            self.args = (self.field, self.particles,self.electric_field)
+            self.args = (self.field, self.particles,self.electric_field) + ((perturbation,) if perturbation is not None else ())
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz, self.particles.initial_vparallel[:, None]], axis=1)
             if self._mu_state:
                 B = vmap(lambda x: _AbsB(self.field, x, 0.0))(self.particles.initial_xyz)
@@ -1594,6 +1819,14 @@ class Tracing():
             self.initial_conditions = jnp.concatenate([self.particles.initial_xyz_fullorbit, self.particles.initial_vxvyvz], axis=1)
             if field is None:
                 raise ValueError("Field parameter is required for FullOrbit model")
+            for gas, table in getattr(species, "monte_carlo", {}).items():
+                limit = 1.0 / (species.density[gas] * table.max_rate() / jnp.sqrt(self.particles.mass))
+                too_large = 0.5 * self.timestep > limit
+                if isinstance(too_large, jax.core.Tracer):
+                    self.initial_conditions = eqx.error_if(
+                        self.initial_conditions, too_large, "timestep exceeds 2 / nu_max of the Monte Carlo collisions")
+                elif too_large:
+                    raise ValueError(f"timestep {self.timestep:.3g} s exceeds 2 / nu_max = {2 * limit:.3g} s of the Monte Carlo collisions")
             _warn_unresolved_full_orbit_collisions(self.field, self.particles, self.species, self.timestep)
         elif model in ('FieldLine', 'FieldLineAdaptative', 'FieldLineArclength', 'FieldLineToroidal'):
             field_line_rhs = {
@@ -1625,12 +1858,14 @@ class Tracing():
         if self._vmec_default:
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
-        trajectories, events, end_time, end_state, self.failed = self._trace()
+        trajectories, events, end_time, end_state, self.failed, *extra = self._trace()
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
         self.stopped = any_event & ~self.failed
-        self.failure_times = jnp.where(self.failed, end_time, jnp.inf)
+        fail_time = extra[1] if len(extra) > 1 else end_time
+        self.failure_times = jnp.where(self.failed, fail_time, jnp.inf)
+        self.nonfinite = extra[0] if extra else self.failed & ~jnp.isfinite(end_state).all(-1)
         self.total_particles_unresolved = jnp.sum(self.failed)
         self.axis_hits = jnp.zeros_like(self.failed)
         self.event_mask = events if self.stopping_criteria is not None else None
@@ -1666,9 +1901,64 @@ class Tracing():
             # LevelsetStoppingCriterion) is lost at the crossing time, as in SIMPLE and simsopt, and not also unresolved.
             self.failed = self.failed & ~(self.lost_times >= 0)
             self.failure_times = jnp.where(self.failed, self.failure_times, jnp.inf)
+            self.nonfinite = self.nonfinite & self.failed
             self.total_particles_unresolved = jnp.sum(self.failed)
 
+    def _native_collisions(self, initial, key):
+        """Adapt to the orbit before drawing a kick. Rejected trials consume no random increment."""
+        from solvax import ode
+        kick = _CollisionKick(_kick_mu, None, spatial=self.spatial_diffusion)
+        dtmin = self.timestep
+        controller = _CollisionalSteps(rtol=self.rtol, atol=self.atol, dtmin=dtmin)
+
+        def rhs(t, y):
+            return _gc_rates_mu(t, y, self.args)
+
+        def interval(start, stop):
+            def running(state):
+                t, _, _, attempts, _, _, failed, _ = state
+                return (t < stop) & (attempts < self.max_steps) & ~failed
+
+            def trial(state):
+                t, y, proposed, attempts, accepted, nonfinite, _, fail_time = state
+                h = jnp.minimum(jnp.minimum(proposed, controller._limit(y, self.args)), stop - t)
+                end = jnp.where(h == stop - t, stop, t + h)
+                orbit, err, _ = ode.erk_step(rhs, t, y, h, ode.DOPRI5_4, unroll=False)
+                error = ode.error_norm(err, y, orbit, self.rtol, self.atol)
+                take = (error <= 1) | (h <= dtmin)
+                next_h = jnp.maximum(dtmin, h * ode.step_factor(ode.PIController(k_i=1., k_p=0.), error, 1., 4))
+
+                def collide():
+                    noise = jax.random.normal(jax.random.fold_in(key, accepted),
+                                              (8 if self.spatial_diffusion else 5,), dtype=y.dtype)
+                    return orbit + kick.vf_prod(end, orbit, self.args, (h, jnp.sqrt(h)*noise))
+
+                new = lax.cond(take, collide, lambda: y)
+                bad_nonfinite = ~jnp.isfinite(error) | ~jnp.isfinite(next_h) | ~jnp.isfinite(new).all()
+                bad = bad_nonfinite | ~(end > t)
+                advance = take & ~bad
+                next_t = jnp.where(advance, end, t)
+                next_y = jnp.where(advance, new, y)
+                trial_fail_time = jnp.where(jnp.isfinite(end) & (end > t), end, t)
+                next_fail_time = jnp.where(bad, trial_fail_time, fail_time)
+                return (next_t, next_y, next_h, attempts + 1, accepted + advance,
+                        nonfinite | bad_nonfinite, bad, next_fail_time)
+
+            state = lax.while_loop(running, trial, start)
+            return state, jnp.where((state[0] == stop) & ~state[6], state[1], jnp.nan)
+
+        init_nonfinite = ~jnp.isfinite(initial).all()
+        init_fail_time = jnp.where(init_nonfinite, self.times[0], jnp.asarray(jnp.inf, dtype=self.times.dtype))
+        start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
+                 init_nonfinite, init_nonfinite, init_fail_time)
+        (t, y, _, _, _, nonfinite, failed, fail_time), saves = lax.scan(interval, start, self.times[1:])
+        out_fail_time = jnp.where(
+            failed, fail_time, jnp.where(t < self.maxtime, t, jnp.asarray(jnp.inf, dtype=self.times.dtype)))
+        return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite, out_fail_time
+
     def _trajectory_function(self):
+        if self.collision_solver == "native":
+            return self._native_collisions
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
             if self._vmec_default:
                 return self._vmec_orbit(initial_condition, particle_key)
@@ -1748,13 +2038,13 @@ class Tracing():
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
             events, bad = solution.event_mask
-            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance)
-            # still ended the solve inside its last step, as on the VMEC path: it is not a failure.
+            # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance, or of
+            # a collision kick) still ended the solve inside its last step.
             reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
-                | ((solution.result == diffrax.RESULTS.nonlinear_max_steps_reached) & reached)
+                | reached
             )
             return trajectory, events, solution.ts[1][0], end_state, failed
 
@@ -1815,7 +2105,45 @@ class Tracing():
         """What the result of this trace depends on, as a hash that tasks can compare."""
         return tasks.digest({k: v for k, v in vars(self).items() if k not in ("devices", "progress")})
 
+    def _default_trace_precision(self):
+        dtype = jnp.asarray(0.0).dtype
+        return (self.initial_conditions.dtype == dtype and self.times.dtype == dtype
+                and jnp.asarray(self.timestep).dtype == dtype)
+
+    def _kernel_reason(self, traced):
+        """Why ``gpu_kernel=True`` cannot trace this, or None."""
+        if self.model not in _KERNEL_MODELS:
+            return "it traces GuidingCenterAdaptative and FullOrbitAdaptative"
+        if self._mu_state:
+            return "the coil kernel assumes fixed energy and cannot advance magnetic moment"
+        if not isinstance(self.field, BiotSavart):
+            return "it needs a coil field"
+        if (traced or self.solver is not None or self.condition is not _never or self.exterior_field is not None
+                or self.wall is not None or not isinstance(self.electric_field, Electric_field_zero)):
+            return "it does not take events, a solver, an electric field or traced inputs"
+        if len(self.times) > coil_kernel.MAX_SAVES:
+            return f"it saves at most {coil_kernel.MAX_SAVES} times"
+        if (np.ndim(self.rtol) or np.ndim(self.atol) or np.ndim(self.particles.energy)
+                or self.initial_conditions.dtype != jnp.float64):
+            return "it needs float64 states and scalar tolerances and energy"
+        return coil_kernel.unusable(self.devices)
+
     def _trace_backend(self, traced):
+        if self.collision_solver == "native":
+            if self.model != "GuidingCenterCollisionsMuAdaptative":
+                raise ValueError("collision_solver='native' requires GuidingCenterCollisionsMuAdaptative")
+            if (traced or self.condition is not _never or self.solver is not None
+                    or getattr(self.field, "coordinates", "cartesian") != "cartesian"
+                    or getattr(self.species, "has_neutrals", False) or isinstance(self.field, TimeDependentField)):
+                return "Diffrax", "native collisions need untraced Cartesian Coulomb orbits without events or a solver"
+            if not self._default_trace_precision():
+                return "Diffrax", "nondefault state or time dtype"
+            return "native collisions", None
+        if self.gpu_kernel:
+            reason = self._kernel_reason(traced)
+            if reason is None:
+                return "coil kernel", None
+            coil_kernel.notice(reason)
         if self.model == "FullOrbit_Boris":
             return "Boris", None
         if self.model not in _POOL_MODELS:
@@ -1828,9 +2156,7 @@ class Tracing():
             return "Diffrax", "custom criterion"
         if self.exterior_field is not None or self.wall is not None:
             return "Diffrax", "VMEC exterior field or wall"
-        dtype = jnp.asarray(0.0).dtype
-        if (self.initial_conditions.dtype != dtype or self.times.dtype != dtype
-                or jnp.asarray(self.timestep).dtype != dtype):
+        if not self._default_trace_precision():
             return "Diffrax", "nondefault state or time dtype"
         return "slot pool", None
 
@@ -1838,6 +2164,7 @@ class Tracing():
         n = len(y0)
         backend, fallback = self._trace_backend(traced)
         pooled = backend == "slot pool"
+        kernel = backend == "coil kernel"
         limit = None if traced else self.particle_batch_size
         if pooled and limit is None and self.devices[0].platform == "gpu":
             coil_nodes = (int(np.prod(self.field.coils.gamma.shape[:-1])) if isinstance(self.field, BiotSavart) else 0)
@@ -1861,7 +2188,7 @@ class Tracing():
             print(f"Tracing {n} particles with {self.model} ({backend_label}) on {count} {device.device_kind} device(s), "
                   f"up to {batch} particles per batch. Starting the first batch, with compilation on a cache miss.",
                   file=sys.stderr, flush=True)
-        solve = _batch_solver(self, place, pooled)
+        solve = self._kernel_solve() if kernel else _batch_solver(self, place, backend)
         inputs = (NamedSharding(place.mesh, PartitionSpec())
                   if pooled and isinstance(place, NamedSharding) else place)
 
@@ -1900,6 +2227,19 @@ class Tracing():
                 bar.update(done)
         return tree_util.tree_map(lambda *x: jnp.asarray(np.concatenate(x)), *results)
 
+    def _kernel_solve(self):
+        """``solve(y0, keys)`` with the results of ``_pool_solve``, from the coil kernels."""
+        model = "gc" if self.model == "GuidingCenterAdaptative" else "lorentz"
+
+        batch = coil_kernel.batch_solver(
+            self.field, self.particles.mass, self.particles.charge, self.particles.energy, model, self.times,
+            self.timestep, self.rtol, self.atol, self.max_steps)
+
+        def solve(y0, keys):
+            ys, t_end, y_end, hit, failed, nonfinite = batch(y0)
+            return ys, hit, t_end, y_end, failed, nonfinite
+        return solve
+
     def _pool_solve(self, y0, mesh, build, arrays, serial=False):
         """The results of ``_trajectory_function`` (``_vmec_orbit`` for a default VMEC trace) for all of ``y0``, from the pool.
 
@@ -1910,36 +2250,57 @@ class Tracing():
             return tracing.ODE_term.vector_field(t, y, tracing.args)
         rtol, atol = self._adaptive_tolerances()
         if self._vmec_default:
-            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays, serial)
+            return self._pool_vmec(rhs, y0, rtol, atol, mesh, arrays, serial, build)
 
         def values(t, y, arrays):
             tracing = build(arrays)
             return _margin(tracing.condition, t, y, tracing.args)[None]
-        ys, t_end, y_end, hit, failed = pool.trace(
+        ys, t_end, y_end, hit, failed, nonfinite = pool.trace(
             rhs, y0, self.times, self.timestep, rtol, atol, values, self.max_steps, mesh, tmax=self.maxtime, args=(arrays,),
             serial=serial)
-        return ys, hit[:, 0], t_end, y_end, failed | ~jnp.isfinite(y_end).all(-1)
+        bad = ~jnp.isfinite(y_end).all(-1)
+        return ys, hit[:, 0], t_end, y_end, failed | bad, nonfinite | bad
 
-    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False):
-        """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS."""
-        start = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
-        chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(start, 0.25, y0[:, 0])))
-        ys, t_end, end, hit, failed = pool.trace(
-            rhs, chart, self.times, self.timestep, rtol, atol, lambda t, y, _: (1.0 - y[0] ** 2 - y[1] ** 2)[None],
+    def _pool_vmec(self, rhs, y0, rtol, atol, mesh, arrays, serial=False, build=None):
+        """``_vmec_orbit`` without an exterior field for all of ``y0``: the axis-regular chart until the LCFS or,
+        with a singular perturbation, its inner boundary (a second criterion, status 6)."""
+        wave = getattr(self, "perturbation", None) is not None
+        axis = wave and self.perturbation.axis_stop_threshold() is not None
+        cutoff = build(arrays).perturbation.axis_stop_threshold() if axis else None
+        outside = y0[:, 0] >= 1.0  # an orbit that starts outside the LCFS crosses it at once
+        within = ((cutoff > 0) & (y0[:, 0] <= cutoff)) if axis else jnp.zeros_like(outside)  # one that starts inside the cutoff stops at once
+        chart = vmap(_to_axis_regular)(y0.at[:, 0].set(jnp.where(outside | within, 0.25, y0[:, 0])))
+
+        def values(t, y, arrays):
+            s = y[0] ** 2 + y[1] ** 2
+            if not axis:
+                return (1.0 - s)[None]
+            stop = build(arrays).perturbation.axis_stop_threshold()
+            # A zero cutoff (zero amplitude) is a criterion that never changes sign.
+            return jnp.stack([1.0 - s, jnp.where(stop > 0, s - stop, 1.0)])
+        ys, t_end, end, hit, failed, nonfinite = pool.trace(
+            rhs, chart, self.times, self.timestep, rtol, atol, values,
             self.max_steps, mesh, tmax=self.maxtime, args=(arrays,), serial=serial)
         saves, end = vmap(vmap(_from_axis_regular))(ys), vmap(_from_axis_regular)(end)
-        failed = (failed | ~jnp.isfinite(end).all(-1)) & ~start
-        crossed = (hit[:, 0] & ~failed) | start
-        t_end, end = jnp.where(start, 0.0, t_end), jnp.where(start[:, None], y0, end)
+        begun = outside | within
+        nonfinite = (nonfinite | ~jnp.isfinite(end).all(-1)) & ~begun
+        failed = (failed & ~begun) | nonfinite
+        crossed = (hit[:, 0] & ~failed) | outside
+        inner = (hit[:, 1] & ~failed | within) if axis else jnp.zeros_like(outside)
+        t_end, end = jnp.where(begun, 0.0, t_end), jnp.where(begun[:, None], y0, end)
         window = (self.times <= t_end[:, None]) & jnp.isfinite(saves).all(-1)
         points = jnp.where(window[..., None], saves[..., :3], 0.5).reshape(-1, 3)
         xyz = lax.map(self.field.to_xyz, points, batch_size=4096).reshape(window.shape + (3,))
         x, energy = vmap(self._vmec_to_exterior)(end)
-        return dict(t=t_end, y=y0, x=x, status=jnp.select([failed, crossed], [4, 1], 0).astype(jnp.int8),
-                    returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
-                    lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
-                    traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
-                    region=jnp.where(window, 0, -1).astype(jnp.int8))
+        result = dict(t=t_end, y=y0, x=x, nonfinite=nonfinite,
+                      status=jnp.select([failed, inner, crossed], [4, 6, 1], 0).astype(jnp.int8),
+                      returns=jnp.zeros(len(y0), int), lcfs_time=jnp.where(crossed, t_end, jnp.inf),
+                      lcfs_state=jnp.where(crossed[:, None], end, jnp.nan), lcfs_energy=jnp.where(crossed, energy, jnp.nan),
+                      traj=jnp.where(window[..., None], saves, jnp.inf), xyz=jnp.where(window[..., None], xyz, jnp.nan),
+                      region=jnp.where(window, 0, -1).astype(jnp.int8))
+        if wave:
+            result.update(axis_stop_time=jnp.where(inner, t_end, jnp.inf), axis_stop_state=jnp.where(inner[:, None], end, jnp.nan))
+        return result
 
     def _adaptive_tolerances(self, flag=False):
         """Use a fixed one-radian scale for periodic angles, independent of winding.
@@ -1983,10 +2344,14 @@ class Tracing():
                 solver = _SPaRKReflectingMu if type(self.solver) is diffrax.SPaRK else (lambda: self.solver)
             # A vmapped VMEC segment (the only caller with events) of an orbit that starts at maxtime
             # evaluates the path one step past it.
-            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5, shape=(dim,), key=key,
+            spatial = self.spatial_diffusion
+            split = not tolerance_sde and issubclass(solver, _CollisionSplitStep)
+            bm = diffrax.VirtualBrownianTree(0.0, self.maxtime + bool(events) * dt0, tol=dt0 * 0.5,
+                                             shape=(dim + 3*(spatial and split),), key=key,
                                              levy_area=diffrax.SpaceTimeTimeLevyArea)
-            if not tolerance_sde and issubclass(solver, _CollisionSplitStep):
-                noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag)
+            if split:
+                noise = _CollisionKick(diffusion, bm, axis_regular=self._axis_regular, flag=flag,
+                                       spatial=spatial)
             else:
                 noise = ControlTerm(flagged(self._vector_field(diffusion), drift=False), bm)
             terms = MultiTerm(ODETerm(flagged(self._vector_field(drift))), noise)
@@ -2040,9 +2405,14 @@ class Tracing():
         change adds or removes a crossing or a re-entry, the result jumps (it is finite, not smoothed).
         """
         T, times, ext = self.maxtime, self.times, self.exterior_field
+        wave = getattr(self, "perturbation", None) is not None
+        cutoff = self.perturbation.axis_stop_threshold() if wave else None
         lcfs = lambda y: 1.0 - y[0]**2 - y[1]**2
-        inside = (*self._terms(key, flag=True, events=(lcfs,)), self.args,
-                  Event((lambda t, y, args, **kwargs: lcfs(y), _failed_event),
+        boundaries, events = (lcfs,), (lcfs,)
+        if cutoff is not None:  # the inner boundary of a singular perturbation; a zero cutoff never changes sign
+            boundaries += (lambda y: jnp.where(cutoff > 0, y[0]**2 + y[1]**2 - cutoff, 1.0),)
+        inside = (*self._terms(key, flag=True, events=boundaries), self.args,
+                  Event((*(lambda t, y, args, g=g, **kwargs: g(y) for g in boundaries), _failed_event),
                         root_finder=_EVENT_ROOT_FINDER))
         if ext is not None:
             wall = self.wall if self.wall is not None else (lambda x: jnp.ones(()))
@@ -2081,16 +2451,21 @@ class Tracing():
             # Inside; an orbit that starts outside the LCFS crosses at once.
             run = o["active"] & o["inside"]
             out = o["y"][0] >= 1.0
-            o, t_end, end, (crossed,), failed = segment(o, run & ~out, inside, _to_axis_regular(o["y"]), 0,
-                                                       _from_axis_regular)
-            crossed, end = crossed | (run & out), jnp.where(out, o["y"], end)
+            within = jnp.zeros_like(out) if cutoff is None else (cutoff > 0) & (o["y"][0] <= cutoff)
+            o, t_end, end, hits, failed = segment(o, run & ~out & ~within, inside, _to_axis_regular(o["y"]), 0,
+                                                  _from_axis_regular)
+            crossed, end = hits[0] | (run & out), jnp.where(out | within, o["y"], end)
+            inner = (hits[1] | (run & within)) if cutoff is not None else jnp.zeros_like(out)
             x, E = self._vmec_to_exterior(end)
             first = crossed & jnp.isinf(o["lcfs_time"])
             o.update(t=t_end, lcfs_time=jnp.where(first, t_end, o["lcfs_time"]),
                      lcfs_state=jnp.where(first, end, o["lcfs_state"]), lcfs_energy=jnp.where(first, E, o["lcfs_energy"]),
-                     status=jnp.select([failed, run & ~crossed, crossed & (ext is None)], [4, 0, 1], o["status"]),
-                     active=o["active"] & ~(failed | (run & ~crossed) | (crossed & (ext is None))),
+                     status=jnp.select([failed, inner, run & ~crossed, crossed & (ext is None)], [4, 6, 0, 1], o["status"]),
+                     active=o["active"] & ~(failed | inner | (run & ~crossed) | (crossed & (ext is None))),
                      inside=o["inside"] & ~crossed, x=jnp.where(crossed, x, o["x"]))
+            if wave:
+                o.update(axis_stop_time=jnp.where(inner, t_end, o["axis_stop_time"]),
+                         axis_stop_state=jnp.where(inner, end, o["axis_stop_state"]))
             if ext is None:
                 return o
             # Outside, to the wall, maxtime, or back inside.
@@ -2110,6 +2485,8 @@ class Tracing():
                  status=jnp.zeros((), jnp.int8), returns=jnp.zeros((), int), lcfs_time=jnp.full((), jnp.inf),
                  lcfs_state=jnp.full(d, jnp.nan), lcfs_energy=jnp.full((), jnp.nan), traj=jnp.full((nt, d), jnp.inf),
                  xyz=jnp.full((nt, 3), jnp.nan), region=jnp.full(nt, -1, dtype=jnp.int8))
+        if wave:
+            o.update(axis_stop_time=jnp.full((), jnp.inf), axis_stop_state=jnp.full(d, jnp.nan))
         # Every pass ends an inside and an outside segment, so max_returns + 1 passes finish every orbit. A bounded scan
         # (not a while loop) differentiates in reverse mode; the cond, taken once no orbit of the batch is active, skips
         # the remaining passes, so the forward cost is that of the loop.
@@ -2164,10 +2541,15 @@ class Tracing():
         reset to the surface that stopped them at each re-entry.
         """
         r = dict(status=o["status"], returns=o["returns"], region=o["region"])
+        if "nonfinite" in o:
+            r["nonfinite"] = o["nonfinite"]
         boundary = jnp.isfinite(o["lcfs_time"])
         r.update(failed=r["status"] == 4, wall_hits=r["status"] == 3, lcfs_times=o["lcfs_time"],
                  lcfs_states=o["lcfs_state"], lcfs_energies=o["lcfs_energy"], _trajectories=o["traj"],
                  trajectories_xyz=o["xyz"], axis_hits=jnp.zeros(len(o["t"]), dtype=bool))
+        if "axis_stop_time" in o:
+            r.update(axis_stop_times=o["axis_stop_time"], axis_stop_states=o["axis_stop_state"],
+                     axis_stopped=r["status"] == 6)
         r.update(failure_times=jnp.where(r["failed"], o["t"], jnp.inf), wall_times=jnp.where(r["wall_hits"], o["t"], jnp.inf),
                  lcfs_positions=jnp.where(boundary[:, None], vmap(self.field.to_xyz)(jnp.where(boundary[:, None], o["lcfs_state"][:, :3], 0.5)), jnp.nan),
                  wall_positions=jnp.where(r["wall_hits"][:, None], o["x"][:, :3], jnp.nan),

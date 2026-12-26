@@ -1,0 +1,18 @@
+# 3.52 MeV alphas born at s = 0.4 of the reactor-scale QA equilibrium, traced for 0.2 ms in its VMEC field through a
+# prescribed shear-Alfven wave: Phi = 2e4 V s^(3/2) exp(-((s - 0.4) / 0.5)^2) sin(3 theta - 2 phi + omega t),
+# with the vector potential that keeps E_parallel = 0. The kinetic energy changes by the work of the wave.
+[field]
+wout = "../input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+
+[trace]
+s = 0.4
+particles = 32
+time_s = 2e-4
+
+[perturbation]
+m = 3
+n = 2
+omega_rad_s = 9e5
+amplitude_V = 2e4
+radial_center = 0.4
+radial_width = 0.5

@@ -674,6 +674,35 @@ class SurfaceRZFourier:
             setattr(self, '_' + name, table / self.scaling)
         self.reset_cache()
         
+    @property
+    def dof_names(self):
+        """Names ordered exactly like :attr:`dofs`: ``rc(m,n)``, ``zs(m,n)``, then ``rs(m,n)`` and ``zc(m,n)`` if active.
+
+        ``m`` is the poloidal mode number and ``n`` the toroidal one in units of ``nfp``, so ``rc(1,0)`` multiplies
+        ``cos(theta)`` and ``zs(0,1)`` multiplies ``sin(-nfp*phi)``.
+        """
+        modes = [f"({int(m)},{int(round(int(n) / self.nfp))})" for m, n in zip(self.xm, self.xn)]
+        return tuple(f"{name}{mode}" for name in ('rc', 'zs', 'rs', 'zc')
+                     if getattr(self, name) is not None for mode in modes)
+
+    def free_dofs(self, *names):
+        """Return the initial values and a callable that rebuilds the surface with those DOFs replaced.
+
+        Select unique names from :attr:`dof_names` in optimizer order. The callable takes a one-dimensional vector
+        in the same order and keeps the starting values of all other coefficients. Both vectors use the scaling of
+        :attr:`dofs`.
+        """
+        from essos.coils import _free_dofs
+
+        surface = copy.copy(self)
+
+        def with_dofs(values):
+            rebuilt = copy.copy(surface)
+            rebuilt.dofs = values
+            return rebuilt
+
+        return _free_dofs("surface", self.dof_names, names, surface.dofs, with_dofs)
+
     # _compute_gamma method
     @jit
     def _compute_gamma(self):
