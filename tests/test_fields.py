@@ -1252,7 +1252,7 @@ def test_biot_savart_dof_passthrough_axis_position_and_removed_near_axis_stub():
     both = CombinedField(field, field)
     point = jnp.array([1.0, 2.0, 3.0])
     assert both.sqrtg(point) == field.sqrtg(point) and jnp.allclose(both.to_xyz(point), point)
-    with pytest.raises(ImportError, match="pyQSC_JAX"):
+    with pytest.raises(ImportError, match="NEARAX"):
         near_axis()
 
 
