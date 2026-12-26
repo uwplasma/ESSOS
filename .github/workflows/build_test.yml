@@ -260,8 +260,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: "Linux x86, Python 3.12", runner: '["self-hosted","Linux","uwplasma-cpu"]', jax: "jax", tests: ""}
-        - {name: "CUDA GPU", runner: '["self-hosted","Linux","uwplasma-gpu"]', jax: "jax[cuda12]", tests: "-m gpu"}
+        - {name: "Linux x86, Python 3.12", runner: '["self-hosted","Linux","uwplasma-cpu"]', jax: "jax", tests: "-n 2 -v --durations=25"}
+        - {name: "CUDA GPU", runner: '["self-hosted","Linux","uwplasma-gpu"]', jax: "jax[cuda12]", tests: "-n 3 -m gpu"}
     runs-on: ${{ fromJSON(matrix.runner) }}
     name: ${{ matrix.name }}
     timeout-minutes: 90
@@ -281,10 +281,22 @@ jobs:
         echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
         uv pip install --python "$RUNNER_TEMP/venv/bin/python" ".[booz,efield,multiobjective]" pytest pytest-xdist '${{ matrix.jax }}'
     - name: Require the GPU backend
-      if: matrix.tests == '-m gpu'
+      if: matrix.jax == 'jax[cuda12]'
       run: python -c "import jax; assert jax.default_backend() == 'gpu', jax.devices()"
+    - name: Memory of the runner before the tests
+      if: matrix.jax == 'jax'
+      run: &memory |
+        # Best effort. Whole cgroup of the runner; the peak may be older than this job.
+        path=$(sed -n 's/^0:://p' /proc/self/cgroup) || exit 0
+        [ -n "$path" ] || exit 0
+        for f in memory.current memory.peak memory.events; do
+          echo "$f: $(cat "/sys/fs/cgroup$path/$f" 2>/dev/null | tr '\n' ' ' || true)"
+        done
     - name: Run tests
-      run: pytest -n 3 ${{ matrix.tests }}
+      run: pytest ${{ matrix.tests }}
+    - name: Memory of the runner after the tests
+      if: always() && matrix.jax == 'jax'
+      run: *memory
     - name: Remove the virtual environment
       if: always()
       run: rm -rf "$RUNNER_TEMP/venv"
