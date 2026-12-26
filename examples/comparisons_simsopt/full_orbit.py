@@ -80,7 +80,7 @@ relative_energy_error_ESSOS_array = []
 
 # Creating a tracing object for compilation
 if method == 'Dopri5':
-    compile_tracing = Tracing(field=field_essos, model='FullOrbit', particles=particles,
+    compile_tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                       maxtime=tmax, timestep=tmax/100, times_to_trace=100,
                       atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0])
 else:
@@ -94,7 +94,7 @@ for tolerance_idx, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
     start_time = time()
     if method == 'Dopri5':
         num_steps_essos = 10000
-        tracing = Tracing(field=field_essos, model='FullOrbit', particles=particles,
+        tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                           maxtime=tmax, timestep=tmax/num_steps_essos, times_to_trace=num_steps_essos,
                           atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS)
     else:
