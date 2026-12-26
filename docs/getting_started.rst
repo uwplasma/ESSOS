@@ -55,7 +55,8 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
      - A smaller chunk to fit a large surface; ``0`` for all points at once
    * - ``ESSOS_XLA_CACHE``
      - ``essos/xla/cpus-<n>`` in the user cache directory, with jaxlib 0.10 or later; off with older jaxlib or no writable cache directory.
-       Every compiled program is kept; ``JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=1`` keeps only those that take 1 s or more to compile
+       With either directory, importing ESSOS removes JAX's minimum compile time for caching (1 s), for the whole process;
+       ``JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=1`` keeps it
      - The filesystem is slow or small; empty disables it
    * - ``progress=False`` or ``ESSOS_PROGRESS=0``
      - a progress bar on long traces

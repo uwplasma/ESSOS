@@ -8,6 +8,7 @@ import pytest
 
 CODE = """
 import json, os, jax, jaxlib.version
+{setup}
 jaxlib.version.__version__ = {version!r}  # after jax's own version check, before ESSOS reads it
 before = dict(os.environ)
 import essos, essos.dynamics
@@ -27,8 +28,8 @@ def _user_cache(home):
                         f"cpus-{_cpus()}")
 
 
-def _import_state(env, version="0.12.1"):
-    out = subprocess.run([sys.executable, "-c", CODE.format(version=version)], env=env, capture_output=True,
+def _import_state(env, version="0.12.1", setup=""):
+    out = subprocess.run([sys.executable, "-c", CODE.format(version=version, setup=setup)], env=env, capture_output=True,
                          text=True, timeout=300)
     assert out.returncode == 0, out.stderr[-2000:]
     return json.loads(out.stdout.strip().splitlines()[-1]), out.stderr
@@ -72,6 +73,12 @@ def test_the_users_own_cache_settings_are_kept(own, cache, limit, tmp_path):
     env = _clean_env(tmp_path) | {"ESSOS_XLA_CACHE": "named"} | own
     state, _ = _import_state(env)
     assert (state["cache"], state["limit"]) == (cache, limit)
+
+
+def test_a_cache_limit_set_in_python_is_kept(tmp_path):
+    setup = "jax.config.update('jax_persistent_cache_min_compile_time_secs', 2.0)"
+    state, _ = _import_state(_clean_env(tmp_path) | {"ESSOS_XLA_CACHE": "named"}, setup=setup)
+    assert (state["cache"], state["limit"]) == ("named", 2.0)
 
 
 @pytest.mark.skipif(sys.platform == "darwin" or os.name == "nt", reason="XDG_CACHE_HOME is the Linux convention")
