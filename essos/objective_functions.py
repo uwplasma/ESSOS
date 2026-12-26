@@ -7,10 +7,11 @@ import numpy as np
 from jax import jit, vmap
 from functools import partial
 import diffrax
+from solvax.autodiff import chunk_map
 from essos.dynamics import Tracing, _guiding_center_velocity
 from essos.electric_field import Electric_field_zero
 from essos.fields import BiotSavart,BiotSavart_from_gamma
-from essos.surfaces import BdotN_over_B
+from essos.surfaces import BdotN_over_B, _device_mesh
 from essos.constants import mu_0
 from essos.coil_perturbation import perturb_curves_systematic, perturb_curves_statistic
 
@@ -407,9 +408,12 @@ def compute_candidates(coils, min_separation):
     return i_vals[mask], j_vals[mask]
 
 
-def _map_blocks(fn, *blocks):
-    """``fn`` over the leading axis of ``blocks``, 64 at a time and checkpointed, so reverse mode keeps no per-block residuals."""
-    return jax.lax.map(jax.checkpoint(lambda xs: fn(*xs), prevent_cse=False), blocks, batch_size=64)
+def _map_blocks(fn, *blocks, mesh=None):
+    """``fn`` over the leading axis of ``blocks``, 64 at a time and checkpointed, so reverse mode keeps no per-block residuals.
+
+    ``mesh`` splits the axis over the devices, like the points of ``B_on_surface``; without it every device of a loss
+    repeats the whole map. Only the outermost map of a term takes it: a map inside ``fn`` runs on its item's device."""
+    return chunk_map(jax.checkpoint(lambda xs: fn(*xs), prevent_cse=False), blocks, chunk_size=64, backend="native", mesh=mesh)
 
 
 # Blockwise, memory-efficient coil separation loss
@@ -461,7 +465,7 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
         norm = gamma_i.shape[0] * gamma_j.shape[0]
         return total / norm
 
-    losses = _map_blocks(pair_loss, *candidates)
+    losses = _map_blocks(pair_loss, *candidates, mesh=_device_mesh())
     return weight * jnp.sum(losses)
 
 # Blockwise, memory-efficient coil-surface distance loss
@@ -515,7 +519,7 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
         norm = gamma_i.shape[0] * n_points_surface
         return total / norm
 
-    losses = _map_blocks(single_coil_loss, unique_coil_indices)
+    losses = _map_blocks(single_coil_loss, unique_coil_indices, mesh=_device_mesh())
     return jnp.sum(losses)
 
 
@@ -534,7 +538,7 @@ def _polyline_pairs(kernel, reduce, neutral, gamma, candidates, block_size):
         block = lambda q0, q1, ok: reduce(jnp.where(ok, kernel(p0, p1, q0, q1), neutral))
         return reduce(_map_blocks(block, blocks(gamma[j]), blocks(ends[j]), valid))
 
-    return _map_blocks(pair, *candidates)
+    return _map_blocks(pair, *candidates, mesh=_device_mesh())
 
 
 def _dot(a, b):
@@ -614,7 +618,7 @@ def coil_force_density(coils, conductor_radius=None, block_size=None):
                                        regularization_circ(conductor_radius))
         return jnp.cross(current * dash / jnp.linalg.norm(dash, axis=1)[:, None], B)
 
-    return jax.vmap(one)(jnp.arange(n_base))
+    return chunk_map(one, jnp.arange(n_base), backend="native", mesh=_device_mesh())
 
 
 @partial(jit, static_argnames=["p", "threshold", "block_size"])
