@@ -2,6 +2,7 @@
 import os
 from time import time
 import jax.numpy as jnp
+from diffrax import Dopri5
 from jax import block_until_ready, random
 from simsopt import load
 from simsopt.field import (particles_to_vtk, trace_particles, plot_poincare_data)
@@ -82,7 +83,7 @@ relative_energy_error_ESSOS_array = []
 if method == 'Dopri5':
     compile_tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                       maxtime=tmax, timestep=tmax/100, times_to_trace=100,
-                      atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0])
+                      atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0], solver=Dopri5())
 else:
     compile_tracing = Tracing(field=field_essos, model='FullOrbit_Boris', particles=particles,
                       maxtime=tmax, timestep=tmax/100, times_to_trace=100)
@@ -96,7 +97,7 @@ for tolerance_idx, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
         num_steps_essos = 10000
         tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                           maxtime=tmax, timestep=tmax/num_steps_essos, times_to_trace=num_steps_essos,
-                          atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS)
+                          atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS, solver=Dopri5())
     else:
         num_steps_essos = int(avg_steps_SIMSOPT_array[tolerance_idx]*3)
         tracing = Tracing(field=field_essos, model='FullOrbit_Boris', particles=particles,

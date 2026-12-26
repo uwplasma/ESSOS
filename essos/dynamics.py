@@ -1082,10 +1082,13 @@ def _collide(v, x, key, dt, particles, species):
     return v * jnp.exp(-nu_s * dt) + jnp.where(moving, dD * drift / u, 0.0) * v + kick
 
 
+def _takes_fixed_steps(model):
+    return model is not None and model not in _ADAPTIVE_MODELS and model != 'GuidingCenterCollisionsMuAdaptative'
+
+
 def _warn_unused_tolerance(model, rtol, atol):
     """Warn when a tolerance other than the default is given to a model that takes fixed steps."""
-    fixed = model is not None and model not in _ADAPTIVE_MODELS and model != 'GuidingCenterCollisionsMuAdaptative'
-    if fixed and (atol is not None or not (isinstance(rtol, float) and rtol == 1.e-8)):
+    if _takes_fixed_steps(model) and (atol is not None or not (isinstance(rtol, float) and rtol == 1.e-8)):
         warnings.warn(f"{model} takes fixed steps of size timestep and ignores rtol and atol", stacklevel=3)
 
 

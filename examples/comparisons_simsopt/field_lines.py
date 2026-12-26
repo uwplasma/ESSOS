@@ -2,6 +2,7 @@
 import os
 from time import time
 import jax.numpy as jnp
+from diffrax import Dopri5
 from jax import block_until_ready, random
 from simsopt import load
 from simsopt.field import (particles_to_vtk, compute_fieldlines, plot_poincare_data)
@@ -72,7 +73,7 @@ relative_energy_error_ESSOS_array = []
 compile_tracing = Tracing(field=field_essos, model='FieldLineAdaptative',
                           initial_conditions=jnp.array([R0*jnp.cos(phi0), R0*jnp.sin(phi0), Z0]).T,
                           maxtime=tmax_fl, timestep=tmax_fl/100, times_to_trace=100,
-                          atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0])
+                          atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0], solver=Dopri5())
 block_until_ready(compile_tracing.trajectories)
 
 for index, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
@@ -82,7 +83,7 @@ for index, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
     tracing = Tracing(field=field_essos, model='FieldLineAdaptative',
                       initial_conditions=jnp.array([R0*jnp.cos(phi0), R0*jnp.sin(phi0), Z0]).T,
                       maxtime=tmax_fl, timestep=tmax_fl/num_steps_essos, times_to_trace=num_steps_essos,
-                      atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS)
+                      atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS, solver=Dopri5())
     block_until_ready(tracing.trajectories)
     runtime_ESSOS = time() - start_time
     runtime_ESSOS_array.append(runtime_ESSOS)
