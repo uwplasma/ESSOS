@@ -227,10 +227,10 @@ def test_from_arrays_rejects_repeated_unsorted_or_axis_knots(s):
         jax.block_until_ready(BoozerField.from_arrays(*args, dpsi_ds=1.0, nfp=1).b_coef)
 
 
-def test_fax_geometry_record_gives_the_first_principles_radial_drift():
-    """FAX ``circular_torus`` through ``from_arrays``; the record has no psi', so the test supplies it."""
-    pytest.importorskip("fax")
-    from fax.geometry import circular_torus
+def test_alfvex_geometry_record_gives_the_first_principles_radial_drift():
+    """ALFVEX ``circular_torus`` through ``from_arrays``; the record has no psi', so the test supplies it."""
+    pytest.importorskip("alfvex")
+    from alfvex.geometry import circular_torus
     geo = circular_torus(epsilon_B=0.2)
     k, theta, mu = 8, np.pi / 2, V0**2 / (2 * 2.7)
     s, xm = float(geo.s[k]), np.asarray(geo.xm)

@@ -77,6 +77,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+        fetch-depth: 0  # vmex needs a recent ESSOS version, which is read from the tags
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.12'
@@ -94,12 +95,18 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics --exclude=examples_old
     - name: Import smoke test
       run: python -c "import essos, essos.fields, essos.dynamics, essos.coils"
-    # The near-axis solver is optional; without it these tests skip.
-    - name: Near-axis fields with the solver package
+    # The other jobs do not install these packages, so the tests skip there. Here a skip is a failure.
+    - name: Tests that need optional packages
       run: |
-        pip install pytest "pyqsc-jax @ git+https://github.com/uwplasma/pyQSC_JAX@a88a01c4b7386fa53612204486eda7af86adea78"
-        python -c "import pyqsc_jax.near_axis"
-        python -m pytest -q tests/test_fields.py -k near_axis_field
+        set -o pipefail
+        pip install pytest vmex alfvex simsopt "nearax @ git+https://github.com/uwplasma/NEARAX@9f73395d98904eefea501113977a8665ab7d8163"
+        python -m pytest -q -rs tests/test_fields.py -k near_axis_field | tee "$RUNNER_TEMP/optional.log"
+        python -m pytest -q -rs \
+          tests/test_surface_vmec_input.py::test_input_boundary_matches_the_vmex_reader \
+          tests/test_boozer.py::test_alfvex_geometry_record_gives_the_first_principles_radial_drift \
+          tests/test_mgrid.py::test_simsopt_to_mgrid_parity_when_simsopt_is_available \
+          tests/test_objective_functions.py::test_fixed_axis_example_gradient | tee -a "$RUNNER_TEMP/optional.log"
+        if grep SKIPPED "$RUNNER_TEMP/optional.log"; then echo "::error::a test skipped although its package is installed"; exit 1; fi
     - name: Build the documentation
       run: python -m sphinx -W -q -b html docs docs/_build/html
 

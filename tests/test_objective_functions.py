@@ -951,7 +951,7 @@ def test_fullorbit_radial_drift_is_the_guiding_centre_drift_whatever_the_gyropha
 def test_fixed_axis_example_gradient(monkeypatch):
     from pathlib import Path
 
-    pytest.importorskip("pyqsc_jax.near_axis")
+    pytest.importorskip("nearax.near_axis")
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "examples" / "convergence_tests"))
     from _fixed_axis import setup
 
