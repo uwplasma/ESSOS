@@ -504,7 +504,7 @@ in these cases ([details](docs/getting_started.rst#cpu-gpu-and-multi-device-defa
 
 | Setting | Change it when |
 |---|---|
-| `ESSOS_CPU_DEVICES=1` | Sharing a node, or a CPU coil loss with separation, distance, linking or force terms (they repeat on every device) |
+| `ESSOS_CPU_DEVICES=1` | Sharing a node, or a small CPU coil loss with separation, distance, linking or force terms (one device can be slightly faster) |
 | `JAX_PLATFORMS=cpu` | The GPU is busy, or a short trace (compilation dominates) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | Several processes share one GPU |
 | `ESSOS_SURFACE_CHUNK` | A large surface does not fit in memory |

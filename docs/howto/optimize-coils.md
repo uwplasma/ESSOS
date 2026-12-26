@@ -122,9 +122,8 @@ Run `python examples/coil_optimization/optimize_selected_coil_dofs.py` to fit
 a circular coil’s axial position and current while holding its radius fixed.
 The TOML file beside the driver sets the targets and free variables.
 
-On a multi-core CPU, run a loss with separation, distance, linking or force
-terms with `ESSOS_CPU_DEVICES=1`: the surface points are sharded over the
-devices, so each device repeats those terms.
+On a multi-core CPU, the loss splits its surface points over the devices, and
+the coils or coil pairs of the separation, distance, linking and force terms.
 
 Three coils per half period fitted to the QA boundary with the normal-field,
 length and curvature terms of the README example, after 341 L-BFGS-B
