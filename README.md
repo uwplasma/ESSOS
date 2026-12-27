@@ -41,8 +41,8 @@ pip install '.[vmex]'            # examples that build VMEX equilibria
 pip install '.[ash]'             # SOLVAX, for essos.ash helium residence
 ```
 
-Near-axis fields need [pyQSC_JAX](https://github.com/uwplasma/pyQSC_JAX), which
-is not on PyPI: `pip install git+https://github.com/uwplasma/pyQSC_JAX.git`. The
+Near-axis fields need [NEARAX](https://github.com/uwplasma/NEARAX), which
+is not on PyPI: `pip install git+https://github.com/uwplasma/NEARAX.git`. The
 near-axis entry points raise with this command if it is missing.
 
 ## Command line
