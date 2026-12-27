@@ -1565,6 +1565,35 @@ def test_boris_gyrates_at_the_cyclotron_frequency_in_the_sense_of_the_charge():
     np.testing.assert_allclose(end[:2], rho * np.array([np.sin(phase), np.cos(phase) - 1]), rtol=0, atol=0.03 * rho)
 
 
+@pytest.mark.parametrize("detuning", [0.0, 1 / 16, 2.0], ids=["resonant", "detuned", "opposite"])
+def test_boris_gains_the_cyclotron_resonant_velocity_of_a_rotating_electric_field(detuning):
+    """Proton at rest, B = 1.25 T along z and E = E0 (cos w t, -sin w t, 0) with w = W - D, W = q B / m. The linear
+    equation of motion gives v_x + i v_y = (q E0 / m) exp(-i W t) (exp(i D t) - 1) / (i D): a speed q E0 t / m on
+    resonance (D = 0) and at most 2 q E0 / (m D) off it. D = 2 W is the field that turns against the ion."""
+    from essos.electric_field import ElectricField
+
+    mass, charge, E0, saves, periods = 1.6726e-27, 1.602e-19, 1e3, 27, 20.25
+    omega = charge * 1.25 / mass
+    D, maxtime = detuning * omega, periods * 2 * np.pi / omega
+    wave = ElectricField(time_dependent=True, field=lambda x, t: E0 * jnp.array(
+        [jnp.cos((omega - D) * t), -jnp.sin((omega - D) * t), 0.0]))
+    particles = Particles(initial_xyz=jnp.zeros((1, 3)), mass=mass, charge=charge, initial_xyz_fullorbit=jnp.zeros((1, 3)),
+                          initial_vxvyvz=jnp.zeros((1, 3)))
+    t = np.linspace(0, maxtime, saves + 1)
+    exact = charge * E0 / mass * np.exp(-1j * omega * t) * (t if D == 0 else (np.exp(1j * D * t) - 1) / (1j * D))
+
+    def error(steps):
+        v = np.asarray(Tracing(field=_UniformCartesianField((0.0, 0.0, 1.0), magnitude=1.25), electric_field=wave,
+                               particles=particles, model="FullOrbit_Boris", maxtime=maxtime,
+                               timestep=maxtime / steps, times_to_trace=saves + 1).trajectories)[0, :, 3:]
+        assert np.all(v[:, 2] == 0)
+        return np.max(np.abs(v[:, 0] + 1j * v[:, 1] - exact)) / np.max(np.abs(exact))
+
+    coarse, fine = error(120 * saves), error(240 * saves)
+    assert fine < 0.01
+    assert coarse / fine == pytest.approx(4, rel=0.05)
+
+
 def test_boris_honours_stopping_criteria_with_an_event_mask():
     period = 2 * np.pi * 1.6726e-27 / 1.602e-19
     ceiling = 0.5 * 2.0e5 * 100 * period
