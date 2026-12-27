@@ -31,7 +31,7 @@ from essos.plot import (vmex_plot, plot_coils_and_surfaces)
 # OUTPUT PATH: where to save the results of the optimization
 # ====================================================================================
 EXPORT = True # False -> skip coils/surface/VMEC exports AND the VMEX run (res_x.npy, record and plots are always saved)
-output_filepath = os.path.join(os.path.dirname(__file__), "output_coils_surface_opt/mode1")
+output_filepath = os.path.join(os.path.dirname(__file__), "output_coils_surface_opt/QH")
 
 # ====================================================================================
 # WHERE TO START FROM: new run, restart from previous run, or load a saved result
@@ -92,6 +92,8 @@ COIL_CURVATURE_WEIGHT = 1500.; COIL_CURVATURE_MAX = 2.
 QS_OBJECTIVE = "one_term"
 # QS weight of each objective; the one of QS_OBJECTIVE is used. PENDING (Rogerio): confirm which value belongs to which.
 QS_WEIGHT = {"one_term": 2.2493766610787115e4, "two_term": 2e5}
+# Quasisymmetry helicity (M, N), with N per field period (the loss uses N*nfp): (1, 0) -> QA, (1, -1) -> QH
+QS_HELICITY = (1, 0) # Only the "two_term" objective uses it; "one_term" has no helicity.
 
 # B) x_scale  → controls how easily variables move
 SCALE_FIELD = 2.18
@@ -249,8 +251,7 @@ def main():
             vmex_results = vmex_run(vmex_inputs["fixb"], vmex_output_filepath)
             wout_file, boozmn_file = vmex_results["wout"], vmex_results["boozmn"]
             vmex_plot(wout_file, boozmn_file, vmex_output_filepath)
-            vmex_diagnostics(wout_file, boozmn_file, helicity=(1, 0))
-
+            vmex_diagnostics(wout_file, boozmn_file, helicity=QS_HELICITY)
 
 # ====================================================================================
 # ====================================================================================
@@ -356,6 +357,7 @@ def define_losses(area_target, iota_modes, curvature_segments):
         L_normal_field, L_cross_sectional_area, L_iota_approx, L_length_max, L_curvature, L_quasi_symmetry.
         The QS loss is the one selected by QS_OBJECTIVE.
     """
+
     L_normal_field = custom_loss( loss_BdotN_mean_squared, "field", "surface" )
     L_cross_sectional_area = custom_loss( loss_cross_sectional_area_mean, "surface", target_area=area_target )
     L_iota_approx = custom_loss( loss_iota_approx, "field", "surface", iota_target=IOTA_APPROX_TARGET, lambda_mpol=iota_modes, lambda_ntor=iota_modes )
@@ -366,6 +368,7 @@ def define_losses(area_target, iota_modes, curvature_segments):
         L_quasi_symmetry = custom_loss(loss_quasi_symmetry, "field", "surface")
     elif QS_OBJECTIVE == "two_term":
         L_quasi_symmetry = custom_loss(loss_quasi_symmetry_two_term, "field", "surface",
+                                       helicity_m=QS_HELICITY[0], helicity_n=QS_HELICITY[1],
                                        lambda_mpol=iota_modes, lambda_ntor=iota_modes)
     else:
         raise ValueError(f'QS_OBJECTIVE must be "one_term" or "two_term", not {QS_OBJECTIVE!r}')
@@ -533,7 +536,7 @@ def write_run_record(output_dir, main_values):
         "Initial surface":      ["ntheta", "nphi"],
         "Coils":                ["N_COILS", "COIL_ORDER", "LARGE_R", "SMALL_R", "NFP", "COIL_SEGMENTS",
                                  "STELLSYM", "COIL_CURRENT"],
-        "Loss weights":         ["CONSTRAINT_WEIGHT", "QS_OBJECTIVE", "QS_WEIGHT", "COIL_LENGTH_WEIGHT", "COIL_CURVATURE_WEIGHT"],
+        "Loss weights":         ["CONSTRAINT_WEIGHT", "QS_OBJECTIVE", "QS_HELICITY", "QS_WEIGHT", "COIL_LENGTH_WEIGHT", "COIL_CURVATURE_WEIGHT"],
         "Coil limits":          ["COIL_LENGTH_MAX", "COIL_CURVATURE_MAX", "CURVATURE_SEGMENTS"],
         "Rotational transform": ["IOTA_APPROX_TARGET", "IOTA_MODES"],
         "x_scale":              ["SCALE_FIELD", "SCALE_SURFACE"],

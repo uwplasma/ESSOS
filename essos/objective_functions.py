@@ -15,9 +15,6 @@ from essos.constants import mu_0
 from essos.coil_perturbation import perturb_curves_systematic, perturb_curves_statistic
 
 
-
-
-
 ########################## NEAR-AXIS FIELD LOSSES ##########################
 def near_axis_field_quantities(field_nearaxis):
     Raxis = field_nearaxis.R0
@@ -29,8 +26,6 @@ def near_axis_field_quantities(field_nearaxis):
     B_nearaxis = field_nearaxis.B_axis.T
     gradB_nearaxis = field_nearaxis.grad_B_axis.T
     return points, B_nearaxis, gradB_nearaxis
-
-
 
 def loss_B_difference_coils_near_axis(field, field_nearaxis):
     points, B_nearaxis, _ = near_axis_field_quantities(field_nearaxis)
