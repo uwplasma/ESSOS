@@ -1951,7 +1951,10 @@ class Tracing():
         init_fail_time = jnp.where(init_nonfinite, self.times[0], jnp.asarray(jnp.inf, dtype=self.times.dtype))
         start = (self.times[0], initial, jnp.asarray(dtmin, dtype=self.times.dtype), 0, 0,
                  init_nonfinite, init_nonfinite, init_fail_time)
-        (t, y, _, _, _, nonfinite, failed, fail_time), saves = lax.scan(interval, start, self.times[1:])
+        state, saves = lax.scan(interval, start, self.times[1:])
+        if len(self.times) == 1:  # only the start is saved
+            state, _ = interval(state, self.maxtime)
+        t, y, _, _, _, nonfinite, failed, fail_time = state
         out_fail_time = jnp.where(
             failed, fail_time, jnp.where(t < self.maxtime, t, jnp.asarray(jnp.inf, dtype=self.times.dtype)))
         return jnp.vstack([initial, saves]), jnp.array(False), t, y, failed | (t < self.maxtime), nonfinite, out_fail_time
