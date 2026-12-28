@@ -46,8 +46,9 @@ to include the local cross-field displacement from Coulomb collisions. The defau
 only. The spatial step uses divergence-form diffusion at fixed speed and pitch.
 For position noise matrix S, its Itô drift is the divergence of :math:`D = SS^T/2`.
 This requires differentiable field and background profiles and preserves the
-perpendicular energy during the displacement. The background plasma is taken to
-be at rest, so the collisional cross-field step does not include an E×B drift.
+perpendicular energy during the displacement. With an ``electric_field`` the displacement assumes a background
+that moves with the E x B velocity: collisional drag on the E x B drift is not included. For a background at rest the missing
+drift is of the order of :math:`D q E / T`.
 Use ``[[species]]`` to supply the background plasma. Compare ensemble statistics across runs,
 because the displacement changes the number of random increments per step.
 
@@ -57,7 +58,8 @@ sequence from ``seed``, and each particle has its own collision noise. A run on 
 
 For adaptive guiding centres in a static Cartesian field with Coulomb collisions and no
 stopping event, set ``collision_solver = "native"`` in ``[trace]`` to use SOLVAX for the orbit step.
-Tracing falls back to the default ``"diffrax"`` for non-Cartesian fields, stopping events,
+A case with both ``coils`` and a ``wout`` stops its orbits at the boundary, so it always uses ``"diffrax"``.
+Tracing also falls back to ``"diffrax"`` for non-Cartesian fields, stopping events,
 differentiated traces, or state and time arrays outside the default JAX precision. The two
 solvers use different random paths for a given seed. Compare statistics over many particles.
 
