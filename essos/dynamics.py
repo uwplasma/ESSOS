@@ -1859,6 +1859,11 @@ class Tracing():
             self._set_vmec_outputs(self.trace())
             return self._warn_unresolved_collisions(self.trajectories)  # flux coordinates, inf outside the LCFS
         trajectories, events, end_time, end_state, self.failed, *extra = self._trace()
+        if self._inner_cutoff() is not None:
+            events, inner = events
+            self.axis_stopped = inner & ~self.failed
+            self.axis_stop_times = jnp.where(self.axis_stopped, end_time, jnp.inf)
+            self.axis_stop_states = jnp.where(self.axis_stopped[:, None], end_state, jnp.nan)
         self._warn_unresolved_collisions(trajectories)
         any_event = jnp.any(jnp.stack(tree_util.tree_leaves(events)), axis=0)
         self._end_times, self._end_states = end_time, end_state  # the last finite state of a failed orbit
@@ -1965,6 +1970,7 @@ class Tracing():
         def compute_trajectory(initial_condition, particle_key) -> jnp.ndarray:
             if self._vmec_default:
                 return self._vmec_orbit(initial_condition, particle_key)
+            start = initial_condition
             if self._axis_regular:
                 initial_condition = _to_axis_regular(initial_condition)
             if self.model in ('FullOrbit_Boris', 'FullOrbitCollisions'):
@@ -2031,8 +2037,16 @@ class Tracing():
             # The state carries the failure flag of _with_failure_flag, and the events are root-found to their
             # crossing times, as on the VMEC path.
             conditions = tree_util.tree_map(lambda c: lambda t, y, args, **kw: c(t, y[:-1], args, **kw), self.condition)
-            solution = self._solve(*self._terms(particle_key, flag=True), 0.0, jnp.append(initial_condition, 0.0),
-                                   self.args, Event((conditions, _failed_event), root_finder=_EVENT_ROOT_FINDER),
+            cutoff, inner, t0 = self._inner_cutoff(), (), 0.0
+            if cutoff is not None:  # the inner boundary of a singular perturbation stops the orbit as in _vmec_orbit
+                inner = (lambda y: jnp.where(cutoff > 0, y[0]**2 + y[1]**2 - cutoff, 1.0),)
+                within = (cutoff > 0) & (start[0] <= cutoff)
+                # One that starts within it stops at once: its solve is a tiny one from a point off the singularity.
+                t0 = jnp.where(within, self.maxtime * (1 - 1e-9), 0.0)
+                initial_condition = _to_axis_regular(start.at[0].set(jnp.where(within, 0.5 * (1 + cutoff), start[0])))
+            solution = self._solve(*self._terms(particle_key, flag=True, events=inner), t0, jnp.append(initial_condition, 0.0),
+                                   self.args, Event((conditions, _failed_event, *(lambda t, y, args, g=g, **kw: g(y) for g in inner)),
+                                                    root_finder=_EVENT_ROOT_FINDER),
                                    throw=self.model in ('GuidingCenter', 'FullOrbit', 'FieldLine'))
             trajectory, end_state = solution.ys[0][:, :-1], solution.ys[1][0, :-1]
             if self.model == 'GuidingCenterCollisions':
@@ -2040,18 +2054,28 @@ class Tracing():
             if self._axis_regular:
                 trajectory = vmap(_from_axis_regular)(trajectory)
                 end_state = _from_axis_regular(end_state)
-            events, bad = solution.event_mask
+            events, bad, *hit = solution.event_mask
             # An event whose root find did not converge (Newton cycles on the kinks of an interpolated signed distance, or of
             # a collision kick) still ended the solve inside its last step.
-            reached = jnp.any(jnp.stack(tree_util.tree_leaves(events)))
+            reached = jnp.any(jnp.stack(tree_util.tree_leaves((events, hit))))
             failed = bad | ~jnp.isfinite(end_state).all() | ~(
                 (solution.result == diffrax.RESULTS.successful)
                 | (solution.result == diffrax.RESULTS.event_occurred)
                 | reached
             )
-            return trajectory, events, solution.ts[1][0], end_state, failed
+            end_time = solution.ts[1][0]
+            if inner:
+                trajectory = jnp.where(within, jnp.full_like(trajectory, jnp.inf).at[0].set(start), trajectory)
+                end_time, end_state = jnp.where(within, 0.0, end_time), jnp.where(within, start, end_state)
+                events, failed = (tree_util.tree_map(lambda e: e & ~within, events), hit[0] | within), failed & ~within
+            return trajectory, events, end_time, end_state, failed
 
         return compute_trajectory
+
+    def _inner_cutoff(self):
+        """The s at which a singular perturbation stops VMEC guiding centers (0: nowhere), or None."""
+        wave = getattr(self, "perturbation", None)
+        return wave.axis_stop_threshold() if wave is not None and self._axis_regular else None
 
     def trace(self):
         """Return trajectories, together with the event mask for explicit stopping criteria."""
@@ -2059,6 +2083,8 @@ class Tracing():
         if self._vmec_default:
             return result
         trajectories, events, *_ = result
+        if self._inner_cutoff() is not None:
+            events, _ = events
         return (trajectories, events) if self.stopping_criteria is not None else trajectories
 
     def _warn_unresolved_collisions(self, trajectories):

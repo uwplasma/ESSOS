@@ -364,6 +364,33 @@ def test_an_inner_cutoff_stops_orbits_in_the_pool_and_on_diffrax_alike(transform
     np.testing.assert_allclose(results[0].axis_stop_times, results[1].axis_stop_times, rtol=1e-6)
 
 
+@pytest.mark.parametrize("name, model", [("condition", "GuidingCenterAdaptative"), ("stopping_criteria", "GuidingCenter")])
+def test_an_inner_cutoff_also_stops_orbits_with_a_user_condition(transformed, name, model):
+    _, mapping, background = transformed
+    wave = MappedBoozerPerturbation(background, AnalyticalAlfvenMode(3, 2, 9e5, 1e3, regularize_axis=False,
+                                                                     axis_stop_s=.36), mapping)
+    field = Vmec(str(WOUT), ntheta=8, nphi=8, mode_tolerance=.01)
+    # Two orbits start within the cutoff, one of them on the axis, one drifts into it, one reaches the user's surface.
+    particles = Particles(initial_xyz=jnp.array([[.35, .7, .3], [0., .7, .3], [.37, -.7, -.3], [.5, .7, .3], [.4, 1., .3]]),
+                          initial_vparallel_over_v=jnp.array([.65, .65, .65, -.3, -.9]))
+    kwargs = dict(field=field, particles=particles, perturbation=wave, maxtime=4e-6, timestep=1e-8, times_to_trace=5,
+                  progress=False, devices=jax.devices("cpu")[:1])
+    default = Tracing(**kwargs, model="GuidingCenterAdaptative")
+    trace = Tracing(**kwargs, model=model, **{name: lambda t, y, args, **kw: .52 - y[0]})
+    np.testing.assert_array_equal(trace.axis_stopped, [True, True, True, False, False])
+    np.testing.assert_array_equal(trace.stopped, [False, False, False, True, False])
+    np.testing.assert_array_equal(trace.axis_stop_times[:2], 0.)
+    np.testing.assert_array_equal(trace.axis_stop_states[:2, :3], particles.initial_xyz[:2])
+    assert 0 < trace.axis_stop_times[2] < 4e-6
+    np.testing.assert_allclose(trace.axis_stop_times, default.axis_stop_times, rtol=1e-6)
+    np.testing.assert_allclose(trace.axis_stop_states[2, 0], .36, atol=1e-9)
+    assert trace._end_states[3, 0] == pytest.approx(.52, abs=1e-9)
+    assert not trace.failed.any() and trace.total_particles_lost == 0
+    if name == "stopping_criteria":
+        np.testing.assert_array_equal(trace.event_mask, trace.stopped)
+        np.testing.assert_array_equal(trace.trace()[1], trace.stopped)
+
+
 def test_mapped_wave_rejects_invalid_maps_and_unmapped_axis_cutoffs():
     background = equilibrium()
     with pytest.raises(TypeError, match="BoozerPerturbation"):
