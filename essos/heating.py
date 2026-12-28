@@ -39,13 +39,14 @@ def power_to_species(mass, charge, speed, point, species):
     return mass * speed**2 * (rate(nu_s_ab) - 2.5 * rate(nu_par_ab) - 0.5 * speed * rate(d_nu_par_ab))
 
 
-def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section=charge_exchange_cross_section,
+def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section=None,
                    shine_through_W=0.0, bins=20, thermal_factor=1.5):
     """Steady-state power balance [W] of a source of fast ions followed by a collisional ``Tracing``.
 
     ``source_rates`` [ions/s] has one entry per orbit. ``neutral_density(s)`` [m^-3], a function of the first
     coordinate of the orbit, removes ions by charge exchange on cold hydrogen at ``cross_section`` [m^2] of the
-    energy in eV/amu. The default uses the Janev and Smith hydrogen fit. The fast neutral leaves with the current energy of the ion; it is not followed or reionized.
+    energy in eV/amu. The default, :func:`charge_exchange_cross_section`, is for protons, deuterons and tritons; any
+    other ion needs its own ``cross_section``. The fast neutral leaves with the current energy of the ion; it is not followed or reionized.
     ``shine_through_W`` comes from the beam source and only enters the total.
 
     An ion is thermal at its first saved energy below ``thermal_factor`` times the hottest local ion temperature.
@@ -75,6 +76,12 @@ def fast_ion_power(tracing, source_rates, *, neutral_density=None, cross_section
     if (not hasattr(tracing, "lcfs_times")) if flux else bool(jnp.any(tracing.stopped)):
         raise ValueError("fast_ion_power books only orbits stopped at the last closed surface of a VMEC field")
     species, m, q, times = tracing.species, tracing.particles.mass, tracing.particles.charge, tracing.times
+    if cross_section is None:
+        # He+ also has charge 1, so the mass is checked too.
+        if neutral_density is not None and not (abs(q / ELEMENTARY_CHARGE - 1) < 0.01 and m < 3.5 * ATOMIC_MASS_UNIT):
+            raise ValueError("the default charge-exchange cross section is for hydrogen ions: give cross_section for an "
+                             f"ion of charge {float(q / ELEMENTARY_CHARGE):.3g} e and mass {float(m / ATOMIC_MASS_UNIT):.3g} amu")
+        cross_section = charge_exchange_cross_section
     states = jnp.asarray(tracing.trajectories)
     n, nt = states.shape[:2]
     rates = jnp.asarray(source_rates, dtype=float)
