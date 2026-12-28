@@ -116,21 +116,28 @@ def test_default_charge_exchange_uses_energy_per_atomic_mass_unit():
     np.testing.assert_allclose(power["charge_exchange"], 2 * energy * E * -np.expm1(-depth), rtol=1e-6)
 
 
-@pytest.mark.parametrize("charge, mass, hydrogen", [(1, 1.007, True), (1, 2.014, True), (1, 3.016, True), (1, 4.002, False),
-                                                    (2, 4.002, False)], ids=["H+", "D+", "T+", "He+", "He2+"])
-def test_only_hydrogen_ions_take_the_default_charge_exchange_cross_section(charge, mass, hydrogen):
+@pytest.mark.parametrize("mass", [1.007276, 2.013553], ids=["H+", "D+"])
+def test_protons_and_deuterons_take_the_default_charge_exchange_cross_section(mass):
     trace = _trace(1, 20e3, _plasma(), 2e-8, 3, 1e-8)
-    trace.particles.charge, trace.particles.mass = charge * E, mass * ATOMIC_MASS_UNIT
+    trace.particles.mass = mass * ATOMIC_MASS_UNIT
+    power = lambda **options: fast_ion_power(trace, jnp.ones(1), neutral_density=lambda s: 1e16,
+                                             **options)["power_W"]["charge_exchange"]
+    assert power() == power(cross_section=charge_exchange_cross_section) > 0
+
+
+def test_other_ions_need_an_explicit_charge_exchange_cross_section():
+    trace = _trace(1, 20e3, _plasma(), 2e-8, 3, 1e-8)
     power = lambda **options: fast_ion_power(trace, jnp.ones(1), **options)["power_W"]["charge_exchange"]
     neutrals = dict(neutral_density=lambda s: 1e16)
-    assert power() == 0
-    given = power(**neutrals, cross_section=charge_exchange_cross_section)
-    assert given > 0
-    if hydrogen:
-        assert power(**neutrals) == given
-    else:
+    # T+ and 3He+, then 4He+: the mass alone rejects them. H- and a double charge at the mass of D+: the charge alone.
+    for charge, mass in [(1, 3.015501), (1, 3.015481), (1, 4.002055), (-1, 1.008374), (2, 2.013553), (2, 4.001506),
+                         (1, 0.0), (1, -1.007276)]:
+        trace.particles.charge, trace.particles.mass = charge * E, mass * ATOMIC_MASS_UNIT
         with pytest.raises(ValueError, match="give cross_section"):
             power(**neutrals)
+    trace.particles.charge, trace.particles.mass = 2 * E, 4.001506 * ATOMIC_MASS_UNIT
+    assert power() == 0
+    assert power(**neutrals, cross_section=charge_exchange_cross_section) > 0
 
 
 def test_vmec_orbits_book_escape_and_profile():
