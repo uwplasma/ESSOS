@@ -196,9 +196,11 @@ LXCat text file::
     gas = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.]), jnp.array([1e22]),
                             jnp.array([0.026]), cross_sections=[read_lxcat("argon.txt")])
 
-ESSOS ships no such file: download one from www.lxcat.net under its terms and
-cite the database as its header asks. ``electron_collisions`` builds the same
-object from arrays. ``FullOrbitCollisions`` then samples single collisions with
+ESSOS ships no such file: download one gas from www.lxcat.net under its terms, with
+its elastic or effective, excitation and ionisation cross sections. Cite the
+database as its header asks, with its author, the version and the retrieval date.
+``electron_collisions`` builds the same object from arrays. Cite their source in
+the same way. ``FullOrbitCollisions`` then samples single collisions with
 the null-collision method (Vahedi & Surendra 1995). Scattering is isotropic in
 the centre of mass, so the elastic entry must be the momentum-transfer cross
 section. Ionisation shares the energy above the threshold equally between two
