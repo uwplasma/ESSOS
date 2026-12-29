@@ -988,6 +988,12 @@ def test_joint_nearaxis_coil_optimization_example(monkeypatch):
     assert abs(float(fd)) > 1e-6
     np.testing.assert_allclose(jnp.vdot(grad, direction), fd, rtol=1e-6, equal_nan=False)
 
+    res = ns["res"]
+    assert np.all(np.isfinite(res.x))
+    assert np.isfinite(res.fun)
+    assert res.success
+    assert res.status == 0
+
     opt_axis = ns["opt_field_nearaxis"]
     opt_coils = ns["opt_coils"]
     assert abs(float(opt_axis.iota) - float(ns["IOTA_TARGET"])) < 0.01
