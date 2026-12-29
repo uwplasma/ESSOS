@@ -412,10 +412,11 @@ ESSOS is fast and agrees with SIMPLE, FIRM3D and SIMSOPT on the collisionless
 alpha losses of the QA, ARIES-CS and W7-X equilibria. The
 [validation page](docs/reference/validation.md) has the comparison, and
 [`examples/cross_code_benchmark`](examples/cross_code_benchmark) runs it.
-On 2026-12-08 the same 256 collisionless 3.5 MeV alphas from `s = 0.5` of the
-QA equilibrium, traced for 10 ms on 4 CPU cores per code, gave 7.0% lost in
-ESSOS, 7.4% in SIMPLE, 7.4% in FIRM3D and 8.6% in SIMSOPT, each with a standard
-error of 1.6 to 1.8%.
+For 256 collisionless 3.5 MeV alphas from `s = 0.5` of the QA equilibrium, traced
+for 10 ms, the lost share is 7.0% in ESSOS, 7.0% in SIMPLE, 7.4% in FIRM3D and
+7.8% in SIMSOPT, each with a standard error of 1.6 to 1.7%. The SIMSOPT value is
+from version 1.11.1 with a corrected edge-flux sign; the released version gives
+8.6%. The validation page has both.
 
 [`examples/comparisons_simsopt`](examples/comparisons_simsopt) compares coils,
 surfaces, VMEC import, field lines, guiding-centre and full-orbit tracing, and
