@@ -31,7 +31,7 @@ FOURIER_ORDER = 6
 NFP = 3
 N_SEGMENTS = 60
 STELLSYM = True
-MAXIMUM_FUNCTION_EVALUATIONS = 500
+MAXIMUM_FUNCTION_EVALUATIONS = 1000
 
 # Initial near-axis shape (small positive iota, far below IOTA_TARGET)
 RC_INITIAL = jnp.array([1.0, 0.01])
@@ -162,6 +162,20 @@ res = minimize(
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
+print(
+    f"Optimizer status: success={res.success}, status={res.status}, "
+    f"nfev={res.nfev}, nit={res.nit}, message={res.message}"
+)
+if not (bool(jnp.all(jnp.isfinite(res.x))) and bool(jnp.isfinite(res.fun))):
+    raise RuntimeError(f"Optimization returned non-finite result: {res.message}")
+if not res.success:
+    if res.status == 1:
+        print(
+            f"Note: L-BFGS-B stopped at the {MAXIMUM_FUNCTION_EVALUATIONS}-evaluation "
+            "budget before reaching full gradient convergence."
+        )
+    else:
+        raise RuntimeError(f"Optimization terminated abnormally (status={res.status}): {res.message}")
 print("Initial loss:", L_total(L_total.starting_dofs))
 print("Loss after optimization:", L_total(res.x))
 
