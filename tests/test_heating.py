@@ -116,6 +116,30 @@ def test_default_charge_exchange_uses_energy_per_atomic_mass_unit():
     np.testing.assert_allclose(power["charge_exchange"], 2 * energy * E * -np.expm1(-depth), rtol=1e-6)
 
 
+@pytest.mark.parametrize("mass", [1.007276, 2.013553], ids=["H+", "D+"])
+def test_protons_and_deuterons_take_the_default_charge_exchange_cross_section(mass):
+    trace = _trace(1, 20e3, _plasma(), 2e-8, 3, 1e-8)
+    trace.particles.mass = mass * ATOMIC_MASS_UNIT
+    power = lambda **options: fast_ion_power(trace, jnp.ones(1), neutral_density=lambda s: 1e16,
+                                             **options)["power_W"]["charge_exchange"]
+    assert power() == power(cross_section=charge_exchange_cross_section) > 0
+
+
+def test_other_ions_need_an_explicit_charge_exchange_cross_section():
+    trace = _trace(1, 20e3, _plasma(), 2e-8, 3, 1e-8)
+    power = lambda **options: fast_ion_power(trace, jnp.ones(1), **options)["power_W"]["charge_exchange"]
+    neutrals = dict(neutral_density=lambda s: 1e16)
+    # T+ and 3He+, then 4He+: the mass alone rejects them. H- and a double charge at the mass of D+: the charge alone.
+    for charge, mass in [(1, 3.015501), (1, 3.015481), (1, 4.002055), (-1, 1.008374), (2, 2.013553), (2, 4.001506),
+                         (1, 0.0), (1, -1.007276)]:
+        trace.particles.charge, trace.particles.mass = charge * E, mass * ATOMIC_MASS_UNIT
+        with pytest.raises(ValueError, match="give cross_section"):
+            power(**neutrals)
+    trace.particles.charge, trace.particles.mass = 2 * E, 4.001506 * ATOMIC_MASS_UNIT
+    assert power() == 0
+    assert power(**neutrals, cross_section=charge_exchange_cross_section) > 0
+
+
 def test_vmec_orbits_book_escape_and_profile():
     field = Vmec(WOUT_QA, ntheta=8, nphi=8)
     s = jnp.array([0.3, 0.6, 0.97, 0.99])
@@ -123,7 +147,9 @@ def test_vmec_orbits_book_escape_and_profile():
                           energy=3.5e6 * E, initial_vparallel_over_v=jnp.array([0.9, 0.5, 0.1, -0.1]))
     tracing = Tracing(field=field, model="GuidingCenterCollisions", particles=particles, species=_plasma(1e20, 1e4, 1e4),
                       maxtime=1e-4, timestep=5e-8, times_to_trace=201, progress=False)
-    balance = fast_ion_power(tracing, jnp.full(4, 1e15), neutral_density=lambda s: 1e15 * s)
+    # The hydrogen fit stands in for the cross section of alphas: only the bookkeeping is tested.
+    balance = fast_ion_power(tracing, jnp.full(4, 1e15), neutral_density=lambda s: 1e15 * s,
+                             cross_section=charge_exchange_cross_section)
     power, profile = balance["power_W"], balance["profile_W"]
     crossed = np.isfinite(tracing.lcfs_times)
     assert 0 < crossed.sum() < 4

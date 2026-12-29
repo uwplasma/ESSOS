@@ -172,8 +172,8 @@ SCHEMA = {
         "pitch": Key("pitch", Derived("random in [-1, 1)"), "", "v_parallel / v, one value or one per particle"),
         "seed": Key("integer", 42, "", "seed of the random births, pitches and collisions"),
         "tolerance": Key("positive", Library("Tracing", "rtol"), "", "relative error per step"),
-        "timestep_s": Key("positive", Library("Tracing", "timestep"), "s",
-                          "first trial step; the smallest step with collisions"),
+        "timestep_s": Key("positive", 1e-8, "s", "first trial step; the smallest step with collisions "
+                          "(Tracing in Python: at most 0.15 / nu_max with single collisions in a gas)"),
         "saved_times": Key("count", Derived("100, or 100 per turn for field lines"), "",
                            "equally spaced times at which the states are saved"),
         "max_steps": Key("count", Library("Tracing", "max_steps"), "", "steps after which an orbit has failed"),

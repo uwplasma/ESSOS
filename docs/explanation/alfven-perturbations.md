@@ -67,7 +67,8 @@ The radially uniform harmonic of the paper (`regularize_axis=False`) is singular
 there at `axis_stop_s` (default $10^{-8}$) and reports the stop apart from LCFS exits and failures:
 `axis_stop_times` in `BoozerTrace` and `Tracing`, with status 6. `loss_fractions(include_axis=True)` of a
 `BoozerTrace` counts both, as the paper does. With a singular mode the Boozer trace and the slot pool end the orbit at the
-first sign change of the cutoff criterion; a Diffrax trace root-finds it as an event.
+first sign change of the cutoff criterion; a Diffrax trace root-finds it as an event. The stop also holds beside a
+`condition` or `stopping_criteria` of `Tracing`; `stopped` then marks only the orbits that reached the user's criterion.
 
 ## Tracing with a wave
 

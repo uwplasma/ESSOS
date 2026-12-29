@@ -36,4 +36,7 @@ Match what the codes count as lost and when:
 - **Loss surface and failed orbits.** ESSOS loses a particle at `s = 1` and
   reports failed orbits separately ({doc}`../explanation/losses`).
 - **Flux sign.** `trace_boozer` follows VMEC's `signgs`; see
-  {doc}`trace-alphas`.
+  {doc}`trace-alphas`. SIMSOPT 1.11.1 sets `psi0` of `BoozerRadialInterpolant`
+  to `phi[-1]/(2*pi)` without `signgs`, which reverses the drifts for a `wout`
+  with `signgs = -1`. SIMSOPT commit `8c11949a` changes the sign, which is right
+  for such files.

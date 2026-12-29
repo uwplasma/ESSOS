@@ -707,7 +707,7 @@ def _adaptive_mu_trace(species, particles, maxtime, **kwargs):
     """Final (v_par, mu) states of GuidingCenterCollisionsMuAdaptative in the uniform field, and the Tracing."""
     from essos.dynamics import Tracing
     tr = Tracing(field=FIELD, model="GuidingCenterCollisionsMuAdaptative", particles=particles, species=species,
-                 maxtime=maxtime, times_to_trace=2, progress=False, **kwargs)
+                 maxtime=maxtime, **{"times_to_trace": 2, "progress": False, **kwargs})
     return np.asarray(tr.trajectories)[:, -1], tr
 
 
@@ -1136,6 +1136,16 @@ def test_native_kicks_follow_marker_keys_and_report_exhaustion():
     assert failed.failed.all() and not failed.stopped.any()
     with pytest.raises(ValueError, match="collision_solver"):
         _adaptive_mu_trace(species, one, 1e-7, collision_solver="typo")
+
+
+def test_native_collisions_reach_maxtime_when_only_the_start_is_saved():
+    species, markers = _electron_on_heavy_ions(2)
+    end, _ = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native")
+    start, trace = _adaptive_mu_trace(species, markers, 1e-7, collision_solver="native", times_to_trace=1)
+    assert not trace.failed.any()
+    np.testing.assert_array_equal(start, trace.initial_conditions)
+    np.testing.assert_array_equal(trace._end_times, 1e-7)
+    np.testing.assert_allclose(trace._end_states, end, rtol=1e-12, atol=1e-14)
 
 
 def test_native_collision_request_respects_diffrax_events():
