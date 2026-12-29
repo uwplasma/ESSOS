@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import warnings
 import pytest
 from pathlib import Path
 import jax
@@ -409,6 +410,18 @@ def test_vmec_axis_events_cover_every_guiding_center_stepper():
     assert "FullOrbit" not in _VMEC_GUIDING_CENTER_MODELS
     assert "FullOrbitAdaptative" not in _VMEC_GUIDING_CENTER_MODELS
     assert "FullOrbit_Boris" not in _VMEC_GUIDING_CENTER_MODELS
+
+
+@pytest.mark.parametrize("model, tolerances, warns", [
+    ("FieldLine", {}, False), ("FieldLine", {"rtol": 1e-8}, False), ("FieldLine", {"rtol": 1e-6}, True),
+    ("FieldLine", {"atol": 1e-8}, True), ("FieldLineAdaptative", {"rtol": 1e-6, "atol": 1e-6}, False)])
+def test_a_tolerance_given_to_a_fixed_step_model_warns(model, tolerances, warns):
+    """The fixed steps give the same orbit at any tolerance, so a tolerance scan with such a model shows nothing."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        Tracing(field=MockField(), model=model, initial_conditions=jnp.array([[1., 2., 3.]]), maxtime=1.,
+                timestep=1e-2, times_to_trace=3, **tolerances)
+    assert any("ignores rtol and atol" in str(w.message) for w in caught) == warns
 
 
 def test_per_component_tolerances_are_honoured_or_rejected():

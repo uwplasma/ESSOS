@@ -8,7 +8,7 @@ from jax import jit, vmap
 from functools import partial
 import diffrax
 from solvax.autodiff import chunk_map
-from essos.dynamics import Tracing, _guiding_center_velocity
+from essos.dynamics import Tracing, _guiding_center_velocity, _takes_fixed_steps
 from essos.electric_field import Electric_field_zero
 from essos.fields import BiotSavart,BiotSavart_from_gamma
 from essos.surfaces import BdotN_over_B, _device_mesh
@@ -70,9 +70,9 @@ def _orbit(field, particles, timestep=1.e-8, maxtime=1e-5, num_steps=300, trace_
     A full-orbit model returns the guiding centres of its states: the gyration of the particle, a gyroradius
     (4.7 cm for 3.5 MeV alphas in 5.7 T) that depends on the gyrophase and the step, is not a drift.
     """
+    tolerances = {} if _takes_fixed_steps(model) else {'atol': trace_tolerance, 'rtol': trace_tolerance}
     states = Tracing(field=field, model=model, particles=particles, maxtime=maxtime, timestep=timestep,
-                     times_to_trace=num_steps, atol=trace_tolerance, rtol=trace_tolerance,
-                     boundary=boundary).trajectories
+                     times_to_trace=num_steps, boundary=boundary, **tolerances).trajectories
     xyz = states[:, :, :3]
     if model.startswith('FullOrbit'):
         xyz = _guiding_centre(field, particles, states)

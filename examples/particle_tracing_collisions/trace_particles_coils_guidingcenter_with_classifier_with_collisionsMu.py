@@ -18,18 +18,16 @@ times_to_trace=1000
 nparticles_per_core=2
 nparticles = nparticles_per_core
 R0 = 17.0
-atol= 1e-5
-rtol=1.e-5
 energy=FUSION_ALPHA_PARTICLE_ENERGY
 
 #Initialize background species
 #number_species=2  #(electrons,deuterium)
 #mass_array=jnp.array([ELECTRON_MASS/PROTON_MASS,2])    #mass_over_mproton
 number_species=2  #(electrons,deuterium)
-mass_array=jnp.array([ELECTRON_MASS/PROTON_MASS,2])    #mass_over_mproton
-charge_array=jnp.array([-1.,1.])    #mass_over_mproton
 T0=17.8e+3  #eV
 n0=4.21e+20  #m^-3
+mass_array=jnp.array([ELECTRON_MASS/PROTON_MASS,2])    #mass_over_mproton
+charge_array=jnp.array([-1.,1.])    #mass_over_mproton
 #n_array=[lambda x,y,z: n0,lambda x,y,z: n0 ]
 #T_array=[lambda x,y,z: T0,lambda x,y,z: T0 ]
 n_array=jnp.array([n0,n0])
@@ -67,7 +65,7 @@ print(f"Initialization performed")
 # Trace in ESSOS
 time0 = time()
 tracing = Tracing(field=field, model='GuidingCenterCollisionsMuFixed', particles=particles,
-                  maxtime=tmax, timestep=timestep,times_to_trace=times_to_trace, atol=atol,rtol=rtol,tag_gc=1.,species=species,boundary=boundary)
+                  maxtime=tmax, timestep=timestep,times_to_trace=times_to_trace,tag_gc=1.,species=species,boundary=boundary)
 print(f"ESSOS tracing took {time()-time0:.2f} seconds")
 print(f"Final loss fraction: {tracing.loss_fractions[-1]*100:.2f}%")
 print(f"Particle 1 lost {tracing.lost_energies[1]} Joules while hitting (s,$\\theta$,$\\phi$)=({tracing.lost_positions[1,0]:.2f},{tracing.lost_positions[1,1]:.2f},{tracing.lost_positions[1,2]:.2f})")

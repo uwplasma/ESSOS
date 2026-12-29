@@ -2,6 +2,7 @@
 import os
 from time import time
 import jax.numpy as jnp
+from diffrax import Dopri5
 from jax import block_until_ready, random
 from simsopt import load
 from simsopt.field import (particles_to_vtk, trace_particles, plot_poincare_data)
@@ -25,7 +26,7 @@ R0 = jnp.linspace(1.2125346+axis_shft, 1.295-axis_shft, nparticles)
 trace_tolerance_array = [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]
 trace_tolerance_ESSOS = 1e-9
 mass=PROTON_MASS
-energy=5000*ONE_EV
+energy=1250*ONE_EV  # at 5000 eV two of the five protons leave the plasma, and their orbits then say nothing about the codes
 
 output_dir = os.path.join(os.path.dirname(__file__), '../output')
 if not os.path.exists(output_dir):
@@ -80,9 +81,9 @@ relative_energy_error_ESSOS_array = []
 
 # Creating a tracing object for compilation
 if method == 'Dopri5':
-    compile_tracing = Tracing(field=field_essos, model='FullOrbit', particles=particles,
+    compile_tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                       maxtime=tmax, timestep=tmax/100, times_to_trace=100,
-                      atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0])
+                      atol=trace_tolerance_array[0], rtol=trace_tolerance_array[0], solver=Dopri5())
 else:
     compile_tracing = Tracing(field=field_essos, model='FullOrbit_Boris', particles=particles,
                       maxtime=tmax, timestep=tmax/100, times_to_trace=100)
@@ -94,9 +95,9 @@ for tolerance_idx, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
     start_time = time()
     if method == 'Dopri5':
         num_steps_essos = 10000
-        tracing = Tracing(field=field_essos, model='FullOrbit', particles=particles,
+        tracing = Tracing(field=field_essos, model='FullOrbitAdaptative', particles=particles,
                           maxtime=tmax, timestep=tmax/num_steps_essos, times_to_trace=num_steps_essos,
-                          atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS)
+                          atol=trace_tolerance_ESSOS, rtol=trace_tolerance_ESSOS, solver=Dopri5())
     else:
         num_steps_essos = int(avg_steps_SIMSOPT_array[tolerance_idx]*3)
         tracing = Tracing(field=field_essos, model='FullOrbit_Boris', particles=particles,
@@ -115,6 +116,10 @@ for tolerance_idx, trace_tolerance_ESSOS in enumerate(trace_tolerance_array):
     relative_energy_error_ESSOS = jnp.abs(tracing.energy()-particles.energy)/particles.energy
     relative_energy_error_ESSOS_array.append(relative_energy_error_ESSOS)
     # tracing.to_vtk(os.path.join(output_dir,f'guiding_center_ESSOS'))
+
+for trajectories in trajectories_ESSOS_array:
+    R, Z = jnp.hypot(trajectories[:, :, 0], trajectories[:, :, 1]), trajectories[:, :, 2]
+    assert jnp.all((R > 0.5) & (R < 1.6) & (jnp.abs(Z) < 0.6)), "a particle left the plasma, so the codes cannot be compared"
 
 print('Plotting the results to output directory...')
 plt.figure(figsize=(9, 6))

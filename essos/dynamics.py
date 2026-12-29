@@ -1082,6 +1082,16 @@ def _collide(v, x, key, dt, particles, species):
     return v * jnp.exp(-nu_s * dt) + jnp.where(moving, dD * drift / u, 0.0) * v + kick
 
 
+def _takes_fixed_steps(model):
+    return model is not None and model not in _ADAPTIVE_MODELS and model != 'GuidingCenterCollisionsMuAdaptative'
+
+
+def _warn_unused_tolerance(model, rtol, atol):
+    """Warn when a tolerance other than the default is given to a model that takes fixed steps."""
+    if _takes_fixed_steps(model) and (atol is not None or not (isinstance(rtol, float) and rtol == 1.e-8)):
+        warnings.warn(f"{model} takes fixed steps of size timestep and ignores rtol and atol", stacklevel=3)
+
+
 def _warn_relativistic(particles, model):
     """Warn above a kinetic energy of 2% of the rest energy (10 keV for electrons; 3.5 MeV alphas are at 9.4e-4):
     every model is non-relativistic, with errors of order gamma - 1."""
@@ -1682,6 +1692,8 @@ class Tracing():
         self.times_to_trace = times_to_trace
         self.maxtime = maxtime
         self.timestep = 1e-8 if timestep is None else timestep
+        if exterior_field is None:  # the orbit outside the plasma adapts its steps with any model
+            _warn_unused_tolerance(model, rtol, atol)
         self.rtol = rtol
         self.atol = rtol if atol is None else atol  # an atol above rtol would floor the error of O(1) states
         self._trajectories = trajectories_input

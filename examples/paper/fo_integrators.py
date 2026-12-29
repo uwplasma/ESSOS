@@ -46,7 +46,7 @@ for method_name, solver_class in adaptive_solvers:
     for trace_tolerance in [1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15]:
         print(f"Starting {method_name} trace at tolerance {trace_tolerance:.0e}.")
         time0 = time()
-        tracing = Tracing(field=field, model='FullOrbit', particles=particles,
+        tracing = Tracing(field=field, model='FullOrbitAdaptative', particles=particles,
                           maxtime=tmax, timestep=1e-9,
                           atol=trace_tolerance, rtol=trace_tolerance,
                           solver=solver_class())
@@ -56,6 +56,8 @@ for method_name, solver_class in adaptive_solvers:
         print(f"Tracing with adaptive {method_name} and tolerance {trace_tolerance:.0e} took {tracing_times[-1]:.2f} seconds")
 
         energies += [jnp.mean(jnp.abs(tracing.energy()-particles.energy)/particles.energy)]
+        print(f"Relative energy error: {energies[-1]:.3e}")
+    assert energies[-1] < energies[0], f"{method_name}: a tighter tolerance did not lower the energy error"
     ax.plot(tracing_times, energies, label=f'{method_name} adapt', marker='o', markersize=3, linestyle='-')
 
 # Boris pusher: a fixed-step symplectic integrator. Instead of a tolerance, we
