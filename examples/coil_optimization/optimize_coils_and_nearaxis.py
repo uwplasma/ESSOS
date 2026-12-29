@@ -1,11 +1,15 @@
-"""Optimize coils to match a near-axis field on axis while also optimizing the axis and iota, then trace field lines."""
+"""Optimize coils to match a near-axis field on axis while also optimizing the axis and iota, then trace field lines.
+
+There is no TOML deck for this joint near-axis coil optimization. For a related
+near-axis tracing deck, see examples/fieldline_tracing/trace_fieldlines_nearaxis.toml.
+"""
 import os
 from time import time
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 from essos.dynamics import Tracing
 from jax import vmap, jit
 #  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
@@ -19,6 +23,15 @@ N_COILS = 3; FOURIER_ORDER = 6; LARGE_R = 10; SMALL_R = 5.6; NFP = 3; N_SEGMENTS
 COIL_CURRENT = 1.  # Amperes (optimization does not depend on current magnitude)
 tolerance_optimization = 1e-8
 maximum_function_evaluations = 200
+LENGTH_WEIGHT = 1.
+LENGTH_TARGET = 4.
+CURVATURE_WEIGHT = 1.
+CURVATURE_TARGET = 6.
+B_DIFFERENCE_WEIGHT = 1.
+GRADB_DIFFERENCE_WEIGHT = 1.
+IOTA_TARGET = 0.41
+IOTA_WEIGHT = 10.
+R0_WEIGHT = 10.
 
 
 
@@ -42,15 +55,8 @@ init_coils = Coils(curves=init_curves, currents=jnp.array([current_on_each_coil]
 init_field = BiotSavart(init_coils)
 
 
-""" Setting the losses weights and targets """
-LENGTH_WEIGHT = 1.; LENGTH_TARGET = 4.
-CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 6.
-B_DIFFERENCE_WEIGHT = 1.
-GRADB_DIFFERENCE_WEIGHT = 1.
-IOTA_TARGET = 0.41
-IOTA_WEIGHT = 10.
+""" Setting the initial major-radius target """
 R0_TARGET = field_nearaxis_initial.R0[0]
-R0_WEIGHT = 10.
 
 
 

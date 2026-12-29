@@ -1,0 +1,8 @@
+# First-order quasi-axisymmetric near-axis configuration for NearAxisField tracing.
+nfp = 2
+rc = [1.0, 0.155, 0.0102]
+zs = [0.0, 0.154, 0.0111]
+etabar = 0.64
+nphi = 61
+starting_r = [0.01, 0.03, 0.05]
+field_periods = 4

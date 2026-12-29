@@ -99,7 +99,7 @@ jobs:
     - name: Tests that need optional packages
       run: |
         set -o pipefail
-        pip install pytest vmex alfvex simsopt "nearax @ git+https://github.com/uwplasma/NEARAX@9f73395d98904eefea501113977a8665ab7d8163"
+        pip install pytest vmex alfvex simsopt "nearax>=0.1.0"
         python -m pytest -q -rs tests/test_fields.py -k near_axis_field | tee "$RUNNER_TEMP/optional.log"
         python -m pytest -q -rs \
           tests/test_surface_vmec_input.py::test_input_boundary_matches_the_vmex_reader \

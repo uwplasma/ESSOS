@@ -1,4 +1,8 @@
-"""Optimize coils so their on-axis B and grad B match a fixed near-axis field, with length and curvature limits."""
+"""Optimize coils so their on-axis B and grad B match a fixed near-axis field, with length and curvature limits.
+
+There is no TOML deck for this fixed-target near-axis coil optimization. For a
+related near-axis tracing deck, see examples/fieldline_tracing/trace_fieldlines_nearaxis.toml.
+"""
 import os
 number_of_processors_to_use = 4 # Parallelization, this should divide nfieldlines
 from time import time
@@ -6,7 +10,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 
 from essos.dynamics import Tracing
 from jax import vmap, jit
@@ -20,7 +24,15 @@ from essos.objective_functions import coil_separation, loss_coil_separation, los
 N_COILS = 3; FOURIER_ORDER = 6; LARGE_R = 10; SMALL_R = 5.6; NFP = 3; N_SEGMENTS = 60; STELLSYM = True  # Curve parameters
 COIL_CURRENT = 1.  # Amperes (optimization does not depend on current magnitude)
 tolerance_optimization = 1e-8
-maximum_function_evaluations =200
+maximum_function_evaluations = 200
+LENGTH_WEIGHT = 1.
+LENGTH_TARGET = 4.
+CURVATURE_WEIGHT = 1.
+CURVATURE_TARGET = 6.
+B_DIFFERENCE_WEIGHT = 1.
+GRADB_DIFFERENCE_WEIGHT = 1.
+MIN_COIL_DISTANCE = 0.1  # m
+SEPARATION_WEIGHT = 1.e4
 
 
 
@@ -42,15 +54,6 @@ init_curves = CreateEquallySpacedCurves(n_curves=N_COILS,
                                    nfp=number_of_field_periods, stellsym=STELLSYM)
 init_coils = Coils(curves=init_curves, currents=jnp.array([current_on_each_coil]*N_COILS))
 init_field = BiotSavart(init_coils)
-
-
-""" Setting the losses weights and targets """
-LENGTH_WEIGHT = 1.; LENGTH_TARGET = 4.
-CURVATURE_WEIGHT = 1.; CURVATURE_TARGET = 6.
-B_DIFFERENCE_WEIGHT = 1.
-GRADB_DIFFERENCE_WEIGHT = 1.
-MIN_COIL_DISTANCE = 0.1; SEPARATION_WEIGHT = 1.e4  # m
-
 
 
 """ Creating the loss functions """

@@ -1444,7 +1444,7 @@ def _near_axis_solver():
     return pytest.importorskip(f"{name}.near_axis").near_axis
 
 
-def test_near_axis_field_with_pyqsc():
+def test_near_axis_field_with_nearax():
     near_axis = _near_axis_solver()
     from essos.fields import NearAxisField
 
@@ -1455,6 +1455,44 @@ def test_near_axis_field_with_pyqsc():
     lower, upper, mag = field.gc_quantities(point)[:3]
     np.testing.assert_allclose(upper[1], qsc.iota * upper[2])
     np.testing.assert_allclose(lower @ upper, mag**2)
+
+
+def test_near_axis_field_toroidal_tracing_and_grad():
+    near_axis = _near_axis_solver()
+    from essos.dynamics import Tracing
+    from essos.fields import NearAxisField
+
+    qsc = near_axis(rc=[1.0, 0.155, 0.0102], zs=[0.0, 0.154, 0.0111], etabar=0.64, nfp=2, nphi=61)
+    field = NearAxisField(qsc)
+
+    starts = jnp.asarray([[0.01, 0.0, 0.0], [0.03, 0.0, 0.0]])
+    tracing = Tracing(
+        field=field,
+        model="FieldLineToroidal",
+        initial_conditions=starts,
+        maxtime=2 * np.pi / field.nfp,
+        times_to_trace=3,
+        timestep=0.01,
+        rtol=1e-8,
+        progress=False,
+    )
+    assert not np.any(tracing.failed | tracing.stopped)
+    trajectories = np.asarray(tracing.trajectories)
+    for line in trajectories:
+        initial, final = line[0], line[-1]
+        winding = (final[1] - initial[1]) / (final[2] - initial[2])
+        np.testing.assert_allclose(final[0], initial[0], atol=1e-12)
+        np.testing.assert_allclose(winding, float(qsc.iota), rtol=1e-7)
+
+    point = jnp.asarray([0.03, 0.2, 0.1])
+    grad_b2 = jax.grad(lambda p: jnp.sum(field.B(p) ** 2))(point)
+    eps = 1e-6
+    fd = jnp.asarray([
+        (jnp.sum(field.B(point.at[i].add(eps)) ** 2) - jnp.sum(field.B(point.at[i].add(-eps)) ** 2))
+        / (2 * eps)
+        for i in range(3)
+    ])
+    np.testing.assert_allclose(grad_b2, fd, rtol=1e-7)
 
 
 @pytest.mark.parametrize("sign", [-1, 1])

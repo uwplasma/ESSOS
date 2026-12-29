@@ -34,14 +34,15 @@ print(jax.grad(B2)(moments).shape)   # one gradient entry per moment
 ## Near-axis fields
 
 `NearAxisField` wraps a first-order near-axis equilibrium from
-[pyQSC_JAX](https://github.com/uwplasma/pyQSC_JAX) (`pip install
-git+https://github.com/uwplasma/pyQSC_JAX.git`). Points are `(r, theta, varphi)`
-in Boozer coordinates; `to_xyz` maps them to Cartesian space and `B` returns the
-Cartesian field. Build a new field for each equilibrium.
+[NEARAX](https://github.com/uwplasma/NEARAX) (`pip install nearax`, or
+`pip install 'essos[nearax]'` from the next ESSOS release).
+Points are `(r, theta, varphi)` in Boozer coordinates. `to_xyz` maps them to
+Cartesian space and `B` returns the Cartesian field. Build a new field for each
+equilibrium (see `examples/fieldline_tracing/trace_fieldlines_nearaxis.py`).
 
 ```python
 import jax.numpy as jnp
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 from essos.fields import NearAxisField
 
 qsc = near_axis(rc=jnp.array([1.0, 0.1]), zs=jnp.array([0.0, 0.1]), etabar=1.0, nfp=3)

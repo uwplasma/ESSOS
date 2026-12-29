@@ -30,7 +30,7 @@ class DummyField:
         self.R0 = jnp.array([1.0, 1.0]) if R0 is None else R0
         self.Z0 = jnp.array([0.0, 0.0]) if Z0 is None else Z0
         self.phi = jnp.array([0.0, jnp.pi / 2]) if phi is None else phi
-        # B_axis matches pyqsc_jax external module shape (3, n); function applies .T
+        # B_axis matches nearax (formerly pyqsc_jax) external module shape (3, n); function applies .T
         self.B_axis = jnp.array([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]) if B_axis is None else B_axis
         self.grad_B_axis = jnp.ones((3, 3, 2)) if grad_B_axis is None else grad_B_axis
         self.iota = iota

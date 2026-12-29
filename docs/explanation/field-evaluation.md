@@ -185,11 +185,12 @@ derivative with respect to the logical coordinates and $J$ signed. Field periods
 are related by a rigid rotation. The chart is
 singular at $s = 0$, and full-orbit models do not accept this field.
 
-`NearAxisField` wraps a first-order pyQSC_JAX equilibrium in Boozer coordinates
+`NearAxisField` wraps a first-order NEARAX equilibrium in Boozer coordinates
 $(r, \theta, \varphi)$. The position follows from the Frenet frame of the axis,
 and $\mathbf B$ is $\partial\mathbf x/\partial(r, \theta, \varphi)$ applied to the
 contravariant components, with the Jacobian from forward-mode differentiation.
-It needs the pyQSC_JAX package, and full-orbit models do not accept it.
+It needs the NEARAX package (`essos[nearax]`), and full-orbit models do not
+accept it.
 
 ## References
 
