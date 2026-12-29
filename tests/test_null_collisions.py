@@ -1,4 +1,6 @@
 """Monte Carlo null-collision electrons in a neutral gas (Vahedi & Surendra 1995, Comput. Phys. Commun. 87, 179)."""
+import copy
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -220,3 +222,44 @@ def test_jitted_trace_rejects_an_excessive_collision_step():
 
     with pytest.raises((ValueError, RuntimeError), match="nu_max"):
         final_position().block_until_ready()
+
+
+def test_default_timestep_resolves_single_collisions():
+    """Without a step the trace takes min(1e-8 s, 0.15 / nu_max) with single collisions, 1e-8 s with another gas model."""
+    def step(species, **kwargs):
+        return Tracing(field=UniformField(), particles=electrons(2, 1.0), species=species, model="FullOrbitCollisions",
+                       maxtime=1e-10, times_to_trace=2, progress=False, **kwargs).timestep
+    dense, thin = gas(MODEL), gas(MODEL, density=1e16)
+    default = 0.15 * np.sqrt(ELECTRON_MASS) / (N_GAS * dense.monte_carlo[0].max_rate())
+    assert step(dense) == pytest.approx(default, rel=1e-12) and default < 1e-8
+    assert step(thin) == 1e-8 and step(dense, timestep=2e-12) == 2e-12
+    elastic = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e16]), jnp.array([0.026]),
+                                cross_sections=["Ar"])
+    assert step(elastic) == 1e-8
+    assert float(jax.jit(lambda: jnp.asarray(step(dense)))()) == pytest.approx(default, rel=1e-6)
+
+    def traced_density(density, **kwargs):
+        species = copy.copy(thin)
+        species.density = density
+        return jnp.asarray(step(species, **kwargs))
+    with pytest.raises(ValueError, match="give timestep"):
+        jax.jit(traced_density)(jnp.array([1e16]))
+    assert float(jax.jit(lambda n: traced_density(n, timestep=1e-11))(jnp.array([1e16]))) == pytest.approx(1e-11, rel=1e-6)
+
+
+@pytest.mark.filterwarnings("error")
+def test_default_timestep_skips_gases_without_collisions():
+    """A gas of zero density or zero cross section leaves the step alone; a negative or nonfinite rate is refused."""
+    zero = [("elastic", 0, E, [0.0, 0.0])]
+    def step(densities, *channels):
+        n = len(densities)
+        species = BackgroundSpecies(n, jnp.full(n, 39.948), jnp.zeros(n), jnp.array(densities), jnp.zeros(n),
+                                    cross_sections=[electron_collisions(c) for c in channels])
+        return Tracing(field=UniformField(), particles=electrons(2, 1.0), species=species, model="FullOrbitCollisions",
+                       maxtime=1e-12, times_to_trace=2, progress=False).timestep
+    alone = step([N_GAS], MODEL)
+    assert alone < 1e-8 and step([0.0], MODEL) == step([N_GAS], zero) == 1e-8
+    assert step([0.0, N_GAS], MODEL, MODEL) == step([N_GAS, N_GAS], MODEL, zero) == alone
+    for density in (-N_GAS, np.nan, np.inf):
+        with pytest.raises(ValueError, match="finite and >= 0"):
+            step([density], MODEL)

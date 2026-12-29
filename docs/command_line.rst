@@ -374,7 +374,7 @@ positions               none                                  m     start points
 pitch                   random in [-1, 1)                           v_parallel / v, one value or one per particle
 seed                    42                                          seed of the random births, pitches and collisions
 tolerance               1e-08                                       relative error per step
-timestep_s              1e-08                                 s     first trial step; the smallest step with collisions
+timestep_s              1e-08                                 s     first trial step; the smallest step with collisions (Tracing in Python: at most 0.15 / nu_max with single collisions in a gas)
 saved_times             100, or 100 per turn for field lines        equally spaced times at which the states are saved
 max_steps               1000000                                     steps after which an orbit has failed
 collision_solver        "diffrax"                                   native for Cartesian guiding centres with Coulomb collisions, diffrax otherwise
