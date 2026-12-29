@@ -62,11 +62,6 @@ dependencies = [
     "tomli; python_version < '3.11'",
 ]
 
-# pyQSC_JAX is not on PyPI, and PyPI rejects any distribution that names a
-# direct URL, so it cannot be declared here at all -- not even as an extra.
-# The near-axis entry points import it lazily and raise with the install
-# command; see "Optional: near-axis fields" in the README.
-#   pip install git+https://github.com/uwplasma/pyQSC_JAX.git 
 requires-python = ">=3.10"
 
 [project.urls]
@@ -85,6 +80,8 @@ efield = ["h5py"]
 m3dc1 = ["h5py"]
 # MultiObjectiveOptimizer; plotly only for its interactive plot_* figures.
 multiobjective = ["optuna", "plotly"]
+# First-order near-axis equilibria (NearAxisField) and near-axis coil optimization.
+nearax = ["nearax>=0.1.0"]
 # Examples that build VMEX equilibria, mgrid fields or free-boundary
 # (virtual-casing) fields. 0.11.3 is the first VMEX with MgridField(order=...).
 vmex = ["vmex[freeb]>=0.11.3"]

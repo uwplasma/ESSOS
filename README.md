@@ -32,18 +32,19 @@ pip install .
 python -m essos.doctor     # machine, installed stack, devices and a short self-test
 ```
 
-The clone also holds the examples and their input files. Four features need an extra:
+The clone also holds the examples and their input files. Five features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
+pip install '.[nearax]'          # NEARAX, for NearAxisField and near-axis coil examples
 pip install '.[vmex]'            # examples that build VMEX equilibria
 pip install '.[ash]'             # SOLVAX, for essos.ash helium residence
 ```
 
-Near-axis fields need [NEARAX](https://github.com/uwplasma/NEARAX), which
-is not on PyPI: `pip install git+https://github.com/uwplasma/NEARAX.git`. The
-near-axis entry points raise with this command if it is missing.
+Near-axis fields use [NEARAX](https://github.com/uwplasma/NEARAX)
+(`pip install '.[nearax]'` or `pip install 'essos[nearax]'`). The near-axis
+entry points raise with this command if `nearax` is missing.
 
 ## Command line
 

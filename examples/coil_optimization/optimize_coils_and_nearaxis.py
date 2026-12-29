@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 from essos.dynamics import Tracing
 from jax import vmap, jit
 #  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.

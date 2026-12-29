@@ -938,9 +938,9 @@ class Vmec():
 
 @tree_util.register_static
 class NearAxisField(MagneticField):
-    """First-order pyQSC_JAX equilibrium in Boozer coordinates (r, theta, varphi).
+    """First-order NEARAX equilibrium in Boozer coordinates (r, theta, varphi).
 
-    For a near_axis instance of pyqsc_jax or nearax, its new name, use the first-order
+    For a near_axis instance of nearax (or legacy pyqsc_jax), use the first-order
     magnitude at the helical angle and express both tensors in ordinary
     Boozer coordinates. Other providers, including subclasses, must supply
     ordinary Boozer components, magnitude and Jacobian themselves.
@@ -952,7 +952,7 @@ class NearAxisField(MagneticField):
     def __init__(self, qsc):
         self.qsc = qsc
         self.nfp = qsc.nfp
-        # A pyQSC instance already has its defining module loaded. Avoid
+        # A NEARAX (or legacy pyQSC_JAX) instance already has its defining module loaded. Avoid
         # importing an optional dependency for unrelated providers.
         modules = [sys.modules.get(f"{name}.near_axis") for name in ("nearax", "pyqsc_jax")]
         if type(qsc) not in [getattr(module, "near_axis", None) for module in modules]:
@@ -1007,7 +1007,7 @@ class near_axis:
     def __init__(self, *args, **kwargs):
         raise ImportError(
             "The 'near_axis' class is in the NEARAX package. "
-            "Please run 'pip install git+https://github.com/uwplasma/NEARAX.git' "
+            "Please run 'pip install \"essos[nearax]\"' (or 'pip install nearax') "
             "and import it via 'from nearax.near_axis import near_axis'."
         )
 

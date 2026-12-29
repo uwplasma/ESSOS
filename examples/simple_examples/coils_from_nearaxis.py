@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jax import block_until_ready, vmap
 import matplotlib.pyplot as plt
 from essos.fields import BiotSavart_from_gamma, BiotSavart
-from pyqsc_jax.near_axis import near_axis
+from nearax.near_axis import near_axis
 
 import plotly.graph_objects as go
 from essos.dynamics import Tracing
@@ -17,7 +17,7 @@ rc = jnp.array([1,  0.045])
 zs = jnp.array([0, -0.045])
 etabar = -0.9
 nfp = 3
-nphi_internal_pyQSC = 51
+nphi_internal_nearax = 51
 r_coils = 0.4
 r_surface = 0.2
 ntheta = 41
@@ -34,7 +34,7 @@ plot_coils_on_2D = False
 plot_difference_varphi_phi = False
 
 print("Solving the near-axis equilibrium. The first call may compile.", flush=True)
-field_nearaxis = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=nfp, nphi=nphi_internal_pyQSC)
+field_nearaxis = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=nfp, nphi=nphi_internal_nearax)
 
 nfieldlines = number_of_processors_to_use*nfieldlines_per_core
 current_on_each_coil = current_on_each_coil / ncoils*r_surface**2/1.7**2
@@ -44,7 +44,7 @@ n_segments = ntheta
 print(f"Starting to create surfaces and coils for {nfieldlines} fieldlines and {ncoils} coils...", flush=True)
 time0 = time()
 r_array = jnp.linspace(1e-5, r_surface, nfieldlines)
-results = [field_nearaxis.get_boundary(r=r, ntheta=ntheta, nphi=nphi_internal_pyQSC) for r in r_array]
+results = [field_nearaxis.get_boundary(r=r, ntheta=ntheta, nphi=nphi_internal_nearax) for r in r_array]
 x_2D_surface_array, y_2D_surface_array, z_2D_surface_array, R_2D_surface_array = map(lambda arr: jnp.stack(arr), zip(*results))
 print(f"Creating surfaces of constant phi took {time()-time0:.2f} seconds", flush=True)
 time0 = time()

@@ -138,7 +138,7 @@ iterations (`python docs/gallery/make_gallery.py`, panel `coil_movie`):
 | `optimize_coils_vmec_surface_augmented_lagrangian_comparison.py` | Constraints with an augmented Lagrangian |
 | `optimize_coils_vmec_surface_augmented_lagrangian_stochastic.py` | Expected loss over Gaussian coil perturbations |
 | `optimize_multiple_objectives.py` | Pareto search over the weights (`essos[multiobjective]`) |
-| `optimize_coils_for_nearaxis.py`, `optimize_coils_and_nearaxis.py` | A near-axis field as the target (pyQSC_JAX) |
+| `optimize_coils_for_nearaxis.py`, `optimize_coils_and_nearaxis.py` | A near-axis field as the target (`essos[nearax]`) |
 | `optimize_coils_particle_confinement_guidingcenter.py` | Particle confinement as the target |
 | `optimize_coils_finite_beta_vmex.py`, `optimize_coils_virtual_casing.py` | A finite-beta boundary (`essos[vmex]`) |
 
