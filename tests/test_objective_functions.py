@@ -964,3 +964,38 @@ def test_fixed_axis_example_gradient(monkeypatch):
     fd = (evaluate(x + h * direction)[0][0] - evaluate(x - h * direction)[0][0]) / (2 * h)
     assert abs(fd) > 1e-6
     np.testing.assert_allclose(jnp.vdot(grad, direction), fd, rtol=1e-6, equal_nan=False)
+
+
+def test_joint_nearaxis_coil_optimization_example(monkeypatch):
+    import runpy
+    from pathlib import Path
+
+    import matplotlib.pyplot as plt
+
+    pytest.importorskip("nearax.near_axis")
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: None)
+    example = Path(__file__).resolve().parents[1] / "examples" / "coil_optimization" / "optimize_coils_and_nearaxis.py"
+    ns = runpy.run_path(str(example))
+    plt.close("all")
+
+    loss = ns["L_total"]
+    x0 = loss.starting_dofs
+    direction = jnp.sin(jnp.arange(x0.size) + 1.0)
+    direction = direction / jnp.linalg.norm(direction)
+    _, grad = loss.value_and_grad(x0)
+    h = 1e-6
+    fd = (loss(x0 + h * direction) - loss(x0 - h * direction)) / (2 * h)
+    assert abs(float(fd)) > 1e-6
+    np.testing.assert_allclose(jnp.vdot(grad, direction), fd, rtol=1e-6, equal_nan=False)
+
+    opt_axis = ns["opt_field_nearaxis"]
+    opt_coils = ns["opt_coils"]
+    assert abs(float(opt_axis.iota) - float(ns["IOTA_TARGET"])) < 0.01
+    assert float(ns["B_difference_optimized"]) < 0.05
+    assert float(ns["gradB_difference_optimized"]) < 1.0
+    assert float(jnp.max(opt_axis.elongation)) < 3.0
+    assert float(objf.coil_separation(opt_coils)) > 0.1
+    assert round(float(objf.loss_linkingnumber(opt_coils))) == 0
+    assert float(opt_axis.B0) == 1.0
+    assert float(opt_axis.sigma0) == 0.0
+    assert float(opt_axis.I2) == 0.0

@@ -3,133 +3,175 @@
 There is no TOML deck for this joint near-axis coil optimization. For a related
 near-axis tracing deck, see examples/fieldline_tracing/trace_fieldlines_nearaxis.toml.
 """
-import os
+
 from time import time
+
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-from essos.coils import Coils, CreateEquallySpacedCurves
-from essos.fields import BiotSavart
+from jax import vmap
 from nearax.near_axis import near_axis
-from essos.dynamics import Tracing
-from jax import vmap, jit
-#  In this example, L-BFGS-B (`scipy.optimize.minimize`) takes the value and gradient of the scalar loss from one call.
 from scipy.optimize import minimize
+
+from essos.coils import Coils, CreateEquallySpacedCurves
+from essos.dynamics import Tracing
+from essos.fields import BiotSavart
 from essos.losses import custom_loss
-from essos.objective_functions import coil_separation, loss_linkingnumber
+from essos.objective_functions import (
+    coil_separation,
+    loss_B_difference_coils_near_axis,
+    loss_coil_separation,
+    loss_gradB_difference_coils_near_axis,
+    loss_linkingnumber,
+    near_axis_field_quantities,
+)
 
+# Coil and near-axis parameters
+N_COILS = 3
+FOURIER_ORDER = 6
+NFP = 3
+N_SEGMENTS = 60
+STELLSYM = True
+MAXIMUM_FUNCTION_EVALUATIONS = 500
 
-""" Creating starting coils and surface """
-N_COILS = 3; FOURIER_ORDER = 6; LARGE_R = 10; SMALL_R = 5.6; NFP = 3; N_SEGMENTS = 60; STELLSYM = True  # Curve parameters
-COIL_CURRENT = 1.  # Amperes (optimization does not depend on current magnitude)
-tolerance_optimization = 1e-8
-maximum_function_evaluations = 200
-LENGTH_WEIGHT = 1.
-LENGTH_TARGET = 4.
-CURVATURE_WEIGHT = 1.
-CURVATURE_TARGET = 6.
-B_DIFFERENCE_WEIGHT = 1.
-GRADB_DIFFERENCE_WEIGHT = 1.
+# Initial near-axis shape (small positive iota, far below IOTA_TARGET)
+RC_INITIAL = jnp.array([1.0, 0.01])
+ZS_INITIAL = jnp.array([0.0, -0.01])
+ETABAR_INITIAL = -0.9
+
+# Loss weights and targets
+LENGTH_WEIGHT = 1.0
+LENGTH_TARGET = 4.0
+CURVATURE_WEIGHT = 1.0
+CURVATURE_TARGET = 6.0
+MIN_COIL_DISTANCE = 0.12
+SEPARATION_WEIGHT = 100.0
+B_DIFFERENCE_WEIGHT = 10.0
+GRADB_DIFFERENCE_WEIGHT = 2.0
 IOTA_TARGET = 0.41
-IOTA_WEIGHT = 10.
-R0_WEIGHT = 10.
+IOTA_WEIGHT = 10.0
+R0_WEIGHT = 10.0
+ELONGATION_TARGET = 3.0
+ELONGATION_WEIGHT = 0.1
+
+# Field-line tracing parameters
+N_FIELDLINES = 6
+NUM_STEPS = 1000
+TMAX = 20.0
+TRACE_TOLERANCE = 1e-7
 
 
+# Keep B0, sigma0, and I2 fixed so the near-axis equilibrium stays vacuum and stellarator symmetric.
+def build_near_axis(axis_dofs):
+    return near_axis(
+        rc=axis_dofs[:2],
+        zs=jnp.array([0.0, axis_dofs[2]]),
+        etabar=axis_dofs[3],
+        nfp=NFP,
+        order="r2",
+    )
 
-# Initialize Near-Axis field
-rc=jnp.array([1.,0.01])
-zs=jnp.array([0.,0.01])
-etabar=-0.9
-field_nearaxis_initial = near_axis(rc=rc, zs=zs, etabar=etabar, nfp=NFP,order='r2')
 
-# Initialize coils
-current_on_each_coil = 17.e5*field_nearaxis_initial.B0/NFP/2.
-number_of_field_periods = NFP
+# Initialize near-axis field and coils
+axis_dofs_initial = jnp.array([RC_INITIAL[0], RC_INITIAL[1], ZS_INITIAL[1], ETABAR_INITIAL])
+field_nearaxis_initial = build_near_axis(axis_dofs_initial)
+R0_TARGET = field_nearaxis_initial.R0[0]
+
+current_on_each_coil = 17.0e5 * field_nearaxis_initial.B0 / NFP / 2.0
 major_radius_coils = field_nearaxis_initial.R0[0]
-minor_radius_coils = major_radius_coils/2.0
-init_curves = CreateEquallySpacedCurves(n_curves=N_COILS,
-                                   order=FOURIER_ORDER,
-                                   R=major_radius_coils, r=minor_radius_coils,
-                                   n_segments=N_SEGMENTS,
-                                   nfp=number_of_field_periods, stellsym=STELLSYM)
-init_coils = Coils(curves=init_curves, currents=jnp.array([current_on_each_coil]*N_COILS))
+minor_radius_coils = major_radius_coils / 2.0
+init_curves = CreateEquallySpacedCurves(
+    n_curves=N_COILS,
+    order=FOURIER_ORDER,
+    R=major_radius_coils,
+    r=minor_radius_coils,
+    n_segments=N_SEGMENTS,
+    nfp=NFP,
+    stellsym=STELLSYM,
+)
+init_coils = Coils(curves=init_curves, currents=jnp.array([current_on_each_coil] * N_COILS))
 init_field = BiotSavart(init_coils)
 
 
-""" Setting the initial major-radius target """
-R0_TARGET = field_nearaxis_initial.R0[0]
-
-
-
-""" Creating the loss functions """
-def near_axis_field_quantities(field_nearaxis):
-    Raxis = field_nearaxis.R0
-    Zaxis = field_nearaxis.Z0
-    phi = field_nearaxis.phi
-    Xaxis = Raxis*jnp.cos(phi)
-    Yaxis = Raxis*jnp.sin(phi)
-    points = jnp.array([Xaxis, Yaxis, Zaxis])
-    B_nearaxis = field_nearaxis.B_axis.T
-    gradB_nearaxis = field_nearaxis.grad_B_axis.T
-    return points, B_nearaxis, gradB_nearaxis
-
-
-
-def loss_B_difference_coils_near_axis(field, field_nearaxis):
-    points, B_nearaxis, _ = near_axis_field_quantities(field_nearaxis)
+# Smooth squared loss terms for L-BFGS-B
+def loss_B_mse(field, axis_dofs):
+    points, B_nearaxis, _ = near_axis_field_quantities(build_near_axis(axis_dofs))
     B_coils = vmap(field.B)(points.T)
-    B_difference_loss = jnp.sum(jnp.abs(jnp.array(B_coils)-jnp.array(B_nearaxis)))
-    return B_difference_loss
+    return jnp.mean(jnp.square(B_coils - B_nearaxis))
 
-def loss_gradB_difference_coils_near_axis(field, field_nearaxis):
-    points, _, gradB_nearaxis = near_axis_field_quantities(field_nearaxis)
+
+def loss_gradB_mse(field, axis_dofs):
+    points, _, gradB_nearaxis = near_axis_field_quantities(build_near_axis(axis_dofs))
     gradB_coils = vmap(field.dB_by_dX)(points.T)
-    gradB_difference_loss = jnp.sum(jnp.abs(jnp.array(gradB_coils)-jnp.array(gradB_nearaxis)))
-    return gradB_difference_loss
-
-def loss_iota_near_axis(field_nearaxis,iota_target=IOTA_TARGET):
-    return jnp.abs((field_nearaxis.iota - iota_target))
-
-def loss_r0_near_axis(field_nearaxis, r0_target=R0_TARGET):
-    return jnp.abs((field_nearaxis.R0[0] - r0_target))
-
-def loss_length(field,length_target=LENGTH_TARGET):
-    return jnp.mean(jnp.maximum(0, field.coils.length - length_target))
-
-def loss_curvature(field,curvature_target=CURVATURE_TARGET):
-    return jnp.mean(jnp.maximum(0, field.coils.curvature - curvature_target))
+    return jnp.mean(jnp.square(gradB_coils - gradB_nearaxis))
 
 
-""" Defining custom losses """
-L_B_difference = custom_loss(loss_B_difference_coils_near_axis, "field", "field_nearaxis")
-L_gradB_difference = custom_loss(loss_gradB_difference_coils_near_axis, "field", "field_nearaxis")
-L_length = custom_loss(loss_length, "field")
-L_curvature = custom_loss(loss_curvature, "field")
-L_iota = custom_loss(loss_iota_near_axis, "field_nearaxis")
-L_r0 = custom_loss(loss_r0_near_axis, "field_nearaxis")
+def loss_iota_sq(axis_dofs, iota_target=IOTA_TARGET):
+    return jnp.square(build_near_axis(axis_dofs).iota - iota_target)
 
 
-""" Defining total loss + setting dependencies """
-L_total = B_DIFFERENCE_WEIGHT*L_B_difference + GRADB_DIFFERENCE_WEIGHT*L_gradB_difference + LENGTH_WEIGHT*L_length + CURVATURE_WEIGHT*L_curvature + IOTA_WEIGHT*L_iota+ R0_WEIGHT*L_r0
+def loss_r0_sq(axis_dofs, r0_target=R0_TARGET):
+    return jnp.square(build_near_axis(axis_dofs).R0[0] - r0_target)
 
 
-L_total.dependencies = {"field": init_field, "field_nearaxis": field_nearaxis_initial}
+def loss_elongation_sq(axis_dofs, elongation_target=ELONGATION_TARGET):
+    return jnp.mean(jnp.square(jnp.maximum(0.0, build_near_axis(axis_dofs).elongation - elongation_target)))
 
-""" Optimizing the total loss """
+
+def loss_length_sq(field, length_target=LENGTH_TARGET):
+    return jnp.mean(jnp.square(jnp.maximum(0.0, field.coils.length - length_target)))
+
+
+def loss_curvature_sq(field, curvature_target=CURVATURE_TARGET):
+    return jnp.mean(jnp.square(jnp.maximum(0.0, field.coils.curvature - curvature_target)))
+
+
+def loss_separation(field):
+    return loss_coil_separation(field.coils, MIN_COIL_DISTANCE)
+
+
+L_B_difference = custom_loss(loss_B_mse, "field", "axis_dofs")
+L_gradB_difference = custom_loss(loss_gradB_mse, "field", "axis_dofs")
+L_length = custom_loss(loss_length_sq, "field")
+L_curvature = custom_loss(loss_curvature_sq, "field")
+L_separation = custom_loss(loss_separation, "field")
+L_iota = custom_loss(loss_iota_sq, "axis_dofs")
+L_r0 = custom_loss(loss_r0_sq, "axis_dofs")
+L_elongation = custom_loss(loss_elongation_sq, "axis_dofs")
+
+L_total = (
+    B_DIFFERENCE_WEIGHT * L_B_difference
+    + GRADB_DIFFERENCE_WEIGHT * L_gradB_difference
+    + LENGTH_WEIGHT * L_length
+    + CURVATURE_WEIGHT * L_curvature
+    + SEPARATION_WEIGHT * L_separation
+    + IOTA_WEIGHT * L_iota
+    + R0_WEIGHT * L_r0
+    + ELONGATION_WEIGHT * L_elongation
+)
+L_total.dependencies = {"field": init_field, "axis_dofs": axis_dofs_initial}
+
+# Optimize coils and near-axis parameters jointly with L-BFGS-B
 t_start = time()
-res = minimize(L_total.value_and_grad, L_total.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": maximum_function_evaluations})
+res = minimize(
+    L_total.value_and_grad,
+    L_total.starting_dofs,
+    jac=True,
+    method="L-BFGS-B",
+    options={"maxfun": MAXIMUM_FUNCTION_EVALUATIONS},
+)
 t_end = time()
 
 print(f"\nOptimization took {t_end - t_start:.2f} seconds")
-print("Initial loss:", L_total(L_total.starting_dofs))    
+print("Initial loss:", L_total(L_total.starting_dofs))
 print("Loss after optimization:", L_total(res.x))
 
-opt_field = L_total.dofs_to_pytree(res.x)["field"]
+opt_state = L_total.dofs_to_pytree(res.x)
+opt_field = opt_state["field"]
 opt_coils = opt_field.coils
+opt_field_nearaxis = build_near_axis(opt_state["axis_dofs"])
+
 print(f"Exact coil separation: {coil_separation(opt_coils):.3f} m")
 print(f"Coil linking number: {round(float(loss_linkingnumber(opt_coils)))}")
-
-opt_field_nearaxis = L_total.dofs_to_pytree(res.x)["field_nearaxis"]
-
 
 B_difference_initial = loss_B_difference_coils_near_axis(init_field, field_nearaxis_initial)
 gradB_difference_initial = loss_gradB_difference_coils_near_axis(init_field, field_nearaxis_initial)
@@ -137,60 +179,64 @@ gradB_difference_initial = loss_gradB_difference_coils_near_axis(init_field, fie
 B_difference_optimized = loss_B_difference_coils_near_axis(opt_field, opt_field_nearaxis)
 gradB_difference_optimized = loss_gradB_difference_coils_near_axis(opt_field, opt_field_nearaxis)
 
+B_rms_optimized = jnp.sqrt(loss_B_mse(opt_field, opt_state["axis_dofs"]))
+gradB_rms_optimized = jnp.sqrt(loss_gradB_mse(opt_field, opt_state["axis_dofs"]))
 
-print(f'############################################')
-print(f'Iota for initial near-axis: {field_nearaxis_initial.iota}')
-print(f'Iota for optimized near-axis: {opt_field_nearaxis.iota}')
-print(f'Maximum elongation for initial near-axis: {max(field_nearaxis_initial.elongation)}')
-print(f'Maximum elongation for optimized near-axis: {max(opt_field_nearaxis.elongation)}')
-print(f'Loss of B difference for initial near-axis: {B_difference_initial}')
-print(f'Loss of B difference for optimized near-axis: {B_difference_optimized}')
-print(f'Loss of gradB difference for initial near-axis: {gradB_difference_initial}')
-print(f'Loss of gradB difference for optimized near-axis: {gradB_difference_optimized}')
-print(f'Loss of R0 difference for initial near-axis: {loss_r0_near_axis(field_nearaxis_initial)}')
-print(f'Loss of R0 difference for optimized near-axis: {loss_r0_near_axis(opt_field_nearaxis)}')
+print("############################################")
+print(f"Iota for initial near-axis: {field_nearaxis_initial.iota}")
+print(f"Iota for optimized near-axis: {opt_field_nearaxis.iota}")
+print(f"Maximum elongation for initial near-axis: {max(field_nearaxis_initial.elongation)}")
+print(f"Maximum elongation for optimized near-axis: {max(opt_field_nearaxis.elongation)}")
+print(f"Loss of B difference for initial near-axis: {B_difference_initial}")
+print(f"Loss of B difference for optimized near-axis: {B_difference_optimized} (RMS {B_rms_optimized:.3e} T)")
+print(f"Loss of gradB difference for initial near-axis: {gradB_difference_initial}")
+print(
+    f"Loss of gradB difference for optimized near-axis: {gradB_difference_optimized} "
+    f"(RMS {gradB_rms_optimized:.3e} T/m)"
+)
+print(f"Loss of R0 difference for initial near-axis: {jnp.abs(field_nearaxis_initial.R0[0] - R0_TARGET)}")
+print(f"Loss of R0 difference for optimized near-axis: {jnp.abs(opt_field_nearaxis.R0[0] - R0_TARGET)}")
 
-
-# Trace fieldlines
-nfieldlines = 6
-num_steps = 1000
-tmax = 1.e-6
-trace_tolerance = 1e-7
-
-R0_initial   = jnp.linspace(field_nearaxis_initial.R0[0],   1.05*field_nearaxis_initial.R0[0],   nfieldlines)
-R0_optimized = jnp.linspace(opt_field_nearaxis.R0[0], 1.05*opt_field_nearaxis.R0[0], nfieldlines)
-Z0 = jnp.zeros(nfieldlines)
-phi0 = jnp.zeros(nfieldlines)
-initial_xyz_initial   = jnp.array([R0_initial*jnp.cos(phi0),   R0_initial*jnp.sin(phi0),   Z0]).T
-initial_xyz_optimized = jnp.array([R0_optimized*jnp.cos(phi0), R0_optimized*jnp.sin(phi0), Z0]).T
+# Trace field lines
+R0_initial = jnp.linspace(field_nearaxis_initial.R0[0], 1.05 * field_nearaxis_initial.R0[0], N_FIELDLINES)
+R0_optimized = jnp.linspace(opt_field_nearaxis.R0[0], 1.05 * opt_field_nearaxis.R0[0], N_FIELDLINES)
+Z0 = jnp.zeros(N_FIELDLINES)
+phi0 = jnp.zeros(N_FIELDLINES)
+initial_xyz_initial = jnp.array([R0_initial * jnp.cos(phi0), R0_initial * jnp.sin(phi0), Z0]).T
+initial_xyz_optimized = jnp.array([R0_optimized * jnp.cos(phi0), R0_optimized * jnp.sin(phi0), Z0]).T
 
 time0 = time()
-tracing_initial = Tracing(field=init_field, model='FieldLineAdaptative', initial_conditions=initial_xyz_initial,
-                  maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance)
-tracing_optimized = Tracing(field=opt_field, model='FieldLineAdaptative', initial_conditions=initial_xyz_optimized,
-                  maxtime=tmax, times_to_trace=num_steps, atol=trace_tolerance,rtol=trace_tolerance)
-print(f"Tracing took {time()-time0:.2f} seconds")
+tracing_initial = Tracing(
+    field=init_field,
+    model="FieldLineAdaptative",
+    initial_conditions=initial_xyz_initial,
+    maxtime=TMAX,
+    times_to_trace=NUM_STEPS,
+    atol=TRACE_TOLERANCE,
+    rtol=TRACE_TOLERANCE,
+)
+tracing_optimized = Tracing(
+    field=opt_field,
+    model="FieldLineAdaptative",
+    initial_conditions=initial_xyz_optimized,
+    maxtime=TMAX,
+    times_to_trace=NUM_STEPS,
+    atol=TRACE_TOLERANCE,
+    rtol=TRACE_TOLERANCE,
+)
+print(f"Tracing took {time() - time0:.2f} seconds")
 
 # Plot coils, before and after optimization
 fig = plt.figure(figsize=(8, 4))
-ax1 = fig.add_subplot(121, projection='3d')
-ax2 = fig.add_subplot(122, projection='3d')
+ax1 = fig.add_subplot(121, projection="3d")
+ax2 = fig.add_subplot(122, projection="3d")
 init_coils.plot(ax=ax1, show=False)
 field_nearaxis_initial.plot(ax=ax1, show=False, alpha=0.35)
 tracing_initial.plot(ax=ax1, show=False)
 opt_coils.plot(ax=ax2, show=False)
 opt_field_nearaxis.plot(ax=ax2, show=False, alpha=0.35)
 tracing_optimized.plot(ax=ax2, show=False)
-plt.show()
-
-# # Save the coils to a json file
-# coils_optimized.to_json("stellarator_coils.json")
-# # Load the coils from a json file
-# from essos.coils import Coils
-# coils = Coils.from_json("stellarator_coils.json")
-
-# # Save results in vtk format to analyze in Paraview
-# init_coils.to_vtk('coils_initial')
-# opt_coils.to_vtk('coils_optimized')
-# tracing_initial.to_vtk('trajectories_initial')
-# tracing_optimized.to_vtk('trajectories_final')
+if plt.get_backend().lower() != "agg":
+    plt.show()
+else:
+    plt.close(fig)
