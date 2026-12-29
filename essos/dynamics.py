@@ -1594,7 +1594,7 @@ class Tracing():
     ``rtol``, in the units of that component); each is a scalar or has one entry per state component (not for VMEC
     guiding centers, whose chart mixes s and theta); ``timestep`` (default 1e-8, in the units of ``maxtime``) is their first
     trial step and the step of the fixed-step models. With single collisions in a gas the default is at most
-    0.15 / nu_max, with nu_max the largest collision rate. An adaptive solve that reaches ``max_steps`` (default 1e6) is
+    0.15 / nu_max, with nu_max an estimate of the largest collision rate, taken with the electron mass. An adaptive solve that reaches ``max_steps`` (default 1e6) is
     reported in ``failed``; fixed-step GuidingCenter, FullOrbit and FieldLine raise instead.
     Set ``spatial_diffusion=True`` for classical cross-field diffusion with the Cartesian guiding-centre
     collision split. Three independent Wiener increments drive perpendicular noise. The Itô drift
@@ -1822,9 +1822,13 @@ class Tracing():
                 raise ValueError("Field parameter is required for FullOrbit model")
             for gas, table in getattr(species, "monte_carlo", {}).items():
                 limit = 1.0 / (species.density[gas] * table.max_rate() / jnp.sqrt(self.particles.mass))
-                if timestep is None:  # NumPy, so that it is also a number inside jit
-                    self.timestep = min(self.timestep, 0.15 * float(
-                        np.sqrt(self.particles.mass) / (np.asarray(species.density)[gas] * table.max_rate())))
+                if timestep is None:  # NumPy, so that the step is also a number inside jit
+                    if any(isinstance(x, jax.core.Tracer) for x in (species.density, self.particles.mass)):
+                        raise ValueError("give timestep: the gas density or the electron mass is traced")
+                    rate = float(np.asarray(species.density)[gas] * table.max_rate() / np.sqrt(self.particles.mass))
+                    if not 0 <= rate < np.inf:
+                        raise ValueError(f"the collision rate of gas {gas} must be finite and >= 0, got {rate}")
+                    self.timestep = min(self.timestep, 0.15 / rate) if rate else self.timestep
                 too_large = 0.5 * self.timestep > limit
                 if isinstance(too_large, jax.core.Tracer):
                     self.initial_conditions = eqx.error_if(

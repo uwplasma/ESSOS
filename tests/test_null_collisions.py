@@ -235,3 +235,28 @@ def test_default_timestep_resolves_single_collisions():
                                 cross_sections=["Ar"])
     assert step(elastic) == 1e-8
     assert float(jax.jit(lambda: jnp.asarray(step(dense)))()) == pytest.approx(default, rel=1e-6)
+
+    def traced_density(density, **kwargs):
+        thin.density = density
+        return jnp.asarray(step(thin, **kwargs))
+    with pytest.raises(ValueError, match="give timestep"):
+        jax.jit(traced_density)(jnp.array([1e16]))
+    assert float(jax.jit(lambda n: traced_density(n, timestep=1e-11))(jnp.array([1e16]))) == pytest.approx(1e-11, rel=1e-6)
+
+
+@pytest.mark.filterwarnings("error")
+def test_default_timestep_skips_gases_without_collisions():
+    """A gas of zero density or zero cross section leaves the step alone; a negative or nonfinite rate is refused."""
+    zero = [("elastic", 0, E, [0.0, 0.0])]
+    def step(densities, *channels):
+        n = len(densities)
+        species = BackgroundSpecies(n, jnp.full(n, 39.948), jnp.zeros(n), jnp.array(densities), jnp.zeros(n),
+                                    cross_sections=[electron_collisions(c) for c in channels])
+        return Tracing(field=UniformField(), particles=electrons(2, 1.0), species=species, model="FullOrbitCollisions",
+                       maxtime=1e-12, times_to_trace=2, progress=False).timestep
+    alone = step([N_GAS], MODEL)
+    assert alone < 1e-8 and step([0.0], MODEL) == step([N_GAS], zero) == 1e-8
+    assert step([0.0, N_GAS], MODEL, MODEL) == step([N_GAS, N_GAS], MODEL, zero) == alone
+    for density in (-N_GAS, np.nan, np.inf):
+        with pytest.raises(ValueError, match="finite and >= 0"):
+            step([density], MODEL)
