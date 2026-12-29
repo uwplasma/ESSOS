@@ -220,3 +220,18 @@ def test_jitted_trace_rejects_an_excessive_collision_step():
 
     with pytest.raises((ValueError, RuntimeError), match="nu_max"):
         final_position().block_until_ready()
+
+
+def test_default_timestep_resolves_single_collisions():
+    """Without a step the trace takes min(1e-8 s, 0.15 / nu_max) with single collisions, 1e-8 s with another gas model."""
+    def step(species, **kwargs):
+        return Tracing(field=UniformField(), particles=electrons(2, 1.0), species=species, model="FullOrbitCollisions",
+                       maxtime=1e-10, times_to_trace=2, progress=False, **kwargs).timestep
+    dense, thin = gas(MODEL), gas(MODEL, density=1e16)
+    default = 0.15 * np.sqrt(ELECTRON_MASS) / (N_GAS * dense.monte_carlo[0].max_rate())
+    assert step(dense) == pytest.approx(default, rel=1e-12) and default < 1e-8
+    assert step(thin) == 1e-8 and step(dense, timestep=2e-12) == 2e-12
+    elastic = BackgroundSpecies(1, jnp.array([39.948]), jnp.array([0.0]), jnp.array([1e16]), jnp.array([0.026]),
+                                cross_sections=["Ar"])
+    assert step(elastic) == 1e-8
+    assert float(jax.jit(lambda: jnp.asarray(step(dense)))()) == pytest.approx(default, rel=1e-6)

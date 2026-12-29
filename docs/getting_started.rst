@@ -208,7 +208,11 @@ matters. The largest collision rate is ``nu_max = n * table.max_rate() / sqrt(m)
 with the electron mass ``m`` and ``table`` the result of ``read_lxcat``. In a gas
 with a constant cross section the mean energy is 1.2 % too high at
 ``timestep = 0.8 / nu_max`` and 3.1 % at ``1.6 / nu_max``; ``Tracing`` rejects a
-``timestep`` above ``2 / nu_max``. Collisions are discrete events, so gradients
+``timestep`` above ``2 / nu_max``. Without a ``timestep`` it takes 1e-8 s or
+``0.15 / nu_max``, whichever is smaller. In argon at 113 Td, measured at 1e22 m^-3,
+the drift is about 2 % too high at ``0.6 / nu_max``, about 0.6 % at ``0.3 / nu_max``
+and about 0.2 % at ``0.15 / nu_max``. The error is of second order in the step.
+Collisions are discrete events, so gradients
 through a trace (reverse mode only) miss the change of the collision probabilities.
 
 The neutral operator is a Fokker-Planck model that matches the momentum-transfer

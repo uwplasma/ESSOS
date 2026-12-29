@@ -14,7 +14,7 @@ flag or events.
 |---|---|---|
 | `rtol` | `1e-8` | scalar, or one entry per state component |
 | `atol` | `rtol` | same units as the state component |
-| `timestep` | `1e-8` | in the units of `maxtime` (s, or m/T, m or rad for field lines); first trial step of adaptive models, step of fixed-step models |
+| `timestep` | `1e-8` | in the units of `maxtime` (s, or m/T, m or rad for field lines); first trial step of adaptive models, step of fixed-step models. With single collisions in a gas (`read_lxcat`, `electron_collisions`) the default is at most 0.15 / nu_max, with nu_max the largest collision rate |
 | `maxtime` | `1e-7` | |
 | `max_steps` | `1_000_000` | adaptive solves that reach it are `failed` |
 | `solver` | `diffrax.Dopri8()` | used by every non-stochastic model, fixed or adaptive |
