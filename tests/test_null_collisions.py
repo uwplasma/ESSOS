@@ -1,4 +1,6 @@
 """Monte Carlo null-collision electrons in a neutral gas (Vahedi & Surendra 1995, Comput. Phys. Commun. 87, 179)."""
+import copy
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -237,8 +239,9 @@ def test_default_timestep_resolves_single_collisions():
     assert float(jax.jit(lambda: jnp.asarray(step(dense)))()) == pytest.approx(default, rel=1e-6)
 
     def traced_density(density, **kwargs):
-        thin.density = density
-        return jnp.asarray(step(thin, **kwargs))
+        species = copy.copy(thin)
+        species.density = density
+        return jnp.asarray(step(species, **kwargs))
     with pytest.raises(ValueError, match="give timestep"):
         jax.jit(traced_density)(jnp.array([1e16]))
     assert float(jax.jit(lambda n: traced_density(n, timestep=1e-11))(jnp.array([1e16]))) == pytest.approx(1e-11, rel=1e-6)

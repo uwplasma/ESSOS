@@ -1823,8 +1823,8 @@ class Tracing():
             for gas, table in getattr(species, "monte_carlo", {}).items():
                 limit = 1.0 / (species.density[gas] * table.max_rate() / jnp.sqrt(self.particles.mass))
                 if timestep is None:  # NumPy, so that the step is also a number inside jit
-                    if any(isinstance(x, jax.core.Tracer) for x in (species.density, self.particles.mass)):
-                        raise ValueError("give timestep: the gas density or the electron mass is traced")
+                    if isinstance(species.density, jax.core.Tracer):
+                        raise ValueError("give timestep: the gas density is traced")
                     rate = float(np.asarray(species.density)[gas] * table.max_rate() / np.sqrt(self.particles.mass))
                     if not 0 <= rate < np.inf:
                         raise ValueError(f"the collision rate of gas {gas} must be finite and >= 0, got {rate}")
