@@ -415,9 +415,8 @@ class SurfaceRZFourier:
 
     @classmethod
     def from_wout_file(cls, file, s=1, ntheta=30, nphi=30, close=True, range_torus='full torus'):
-        from essos.fields import _radial_interp
-        from netCDF4 import Dataset
-        with Dataset(file) as nc:
+        from essos.fields import _radial_interp, open_wout_dataset
+        with open_wout_dataset(file) as nc:
             nfp = int(nc.variables["nfp"][0])
             xm = jnp.array(nc.variables["xm"][:])
             xn = jnp.array(nc.variables["xn"][:])

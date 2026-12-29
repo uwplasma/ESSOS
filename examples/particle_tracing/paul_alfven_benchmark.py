@@ -24,13 +24,11 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-from netCDF4 import Dataset
-
 from essos.boozer import BoozerField, trace_boozer
 from essos.constants import (ALPHA_PARTICLE_CHARGE, ALPHA_PARTICLE_MASS, FUSION_ALPHA_PARTICLE_ENERGY,
                              NEUTRON_MASS, PROTON_MASS)
 from essos.dynamics import Particles, Tracing
-from essos.fields import VMEC_WOUT_ARRAYS, Vmec
+from essos.fields import VMEC_WOUT_ARRAYS, Vmec, open_wout_dataset, wout_nc_path
 from essos.perturbations import AnalyticalAlfvenMode, MappedBoozerPerturbation, VmecBoozerMap
 
 M, N, OMEGA, EDGE_ALPHA = 15, 7, 399000., 1e-3
@@ -46,10 +44,11 @@ def load(wout):
     from booz_xform_jax import Booz_xform
 
     booz = Booz_xform(verbose=0, mboz=16, nboz=16)
-    booz.read_wout(str(wout), flux=False)
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
     booz.run()
     xm, xn, bmnc = np.asarray(booz.xm_b), np.asarray(booz.xn_b), np.asarray(booz.bmnc_b)
-    with Dataset(wout) as nc:
+    with open_wout_dataset(wout) as nc:
         tables = {key: np.asarray(nc.variables[key][:]) for key in VMEC_WOUT_ARRAYS}
         nfp, ns, phi = int(nc.variables["nfp"][...]), int(nc.variables["ns"][...]), float(nc.variables["phi"][-1])
         b, a = 5.86/bmnc[(xm == 0) & (xn == 0), 0].item(), 1.7/float(nc.variables["Aminor_p"][...])

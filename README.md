@@ -54,7 +54,7 @@ optimization, or both. Units are in the key names, every key has a default, and
 **Alpha particles in a VMEC equilibrium.** 64 alphas of 3.52 MeV born at random
 on the surface `s = 0.25` and traced for 1 ms; an orbit that crosses the
 boundary is lost. Save as `alphas.toml` next to
-[`wout_LandremanPaul2021_QA_reactorScale_lowres.nc`](examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc)
+[`wout_LandremanPaul2021_QA_reactorScale_lowres.nc.xz`](examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc.xz)
 and run `essos alphas.toml`:
 
 ```toml

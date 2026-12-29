@@ -9,22 +9,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from netCDF4 import Dataset
-
 from essos.background_species import BackgroundSpecies
 from essos.boozer import collision_kick
 from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
 from essos.dynamics import Particles, Tracing
-from essos.fields import Vmec
+from essos.fields import Vmec, open_wout_dataset, wout_nc_path
 
-WOUTS = sorted((Path(__file__).parents[1] / "examples" / "input_files").glob("wout_*.nc"))
+WOUTS = sorted((Path(__file__).parents[1] / "examples" / "input_files").glob("wout_*.nc.xz"))
 QA, QH = (next(w for w in WOUTS if key in w.name) for key in ("QA_reactorScale", "QH_simple_scaled"))
 
 
 @pytest.mark.parametrize("wout", WOUTS, ids=lambda w: w.stem)
 def test_wout_flux_profiles_follow_the_vmec_conventions(wout):
     """phi and chi are fluxes (not per radian), phips = signgs phipf / 2 pi, chi' = signgs iota phi'."""
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         keys = ("signgs", "phi", "phipf", "phips", "chi", "iotaf")
         signgs, phi, phipf, phips, chi, iotaf = (np.asarray(d[k][:]) for k in keys)
     s = np.linspace(0, 1, phi.size)
@@ -45,7 +43,7 @@ def test_cross_section_flux_equals_the_wout_edge_flux(wout):
     jac = jax.vmap(jax.jacfwd(vmec.to_xyz))(points)  # at phi = 0, R = x and Z = z
     area = jac[:, 0, 0] * jac[:, 2, 1] - jac[:, 0, 1] * jac[:, 2, 0]
     flux = float(jnp.sum(jax.vmap(vmec.B)(points)[:, 1] * area)) * 2 * np.pi / n**2
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         assert flux == pytest.approx(float(d["phi"][-1]), rel=3e-6)
 
 
@@ -73,7 +71,7 @@ def test_iota_from_the_geometric_winding_of_a_field_line(wout):
     axis = jax.vmap(vmec.to_xyz)(jnp.stack([0 * phi, 0 * phi, phi], axis=1))
     angle = np.unwrap(np.arctan2(np.asarray(line[:, 2] - axis[:, 2]),
                                  np.asarray(jnp.hypot(line[:, 0], line[:, 1]) - jnp.hypot(axis[:, 0], axis[:, 1]))))
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         iotaf = np.asarray(d["iotaf"][:])
     iota = np.interp(s0, np.linspace(0, 1, iotaf.size), iotaf)
     assert (angle[-1] - angle[0]) / float(phi[-1]) == pytest.approx(iota, rel=2e-2)
@@ -84,8 +82,9 @@ def test_booz_xform_keeps_phi_as_a_flux_and_phip_per_radian_with_signgs():
     """booz_xform issue #24: phi as in the wout, phip = phips = signgs phi' / 2 pi."""
     booz_xform_jax = pytest.importorskip("booz_xform_jax")
     booz = booz_xform_jax.Booz_xform(verbose=0)
-    booz.read_wout(str(QH), flux=True)
-    with Dataset(QH) as d:
+    with wout_nc_path(QH) as qh_nc:
+        booz.read_wout(str(qh_nc), flux=True)
+    with open_wout_dataset(QH) as d:
         np.testing.assert_allclose(np.asarray(booz.phi)[-1], float(d["phi"][-1]), rtol=1e-12)
         np.testing.assert_allclose(np.asarray(booz.phip)[-1], -float(d["phi"][-1]) / (2 * np.pi), rtol=1e-10)
 

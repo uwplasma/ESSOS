@@ -1547,3 +1547,51 @@ def test_boundary_distance_outside_corrugated_section():
     radius = 1 + 0.02 * jnp.cos(13 * theta)
     sample = jnp.hypot(point[0] - 3. - radius * jnp.cos(theta), point[2] - radius * jnp.sin(theta))
     assert jnp.hypot(point[0] - 3., point[2]) - 1.02 <= distance <= sample
+
+
+def test_vmec_and_surface_read_xz_wout_and_nc_fallback_bit_for_bit(tmp_path):
+    import lzma
+    from essos.fields import VMEC_WOUT_ARRAYS, open_wout_dataset, wout_nc_path
+    from essos.surfaces import SurfaceRZFourier
+
+    source_xz = Path(f"{WOUT_QA}.xz") if not Path(WOUT_QA).exists() else None
+    raw = lzma.decompress(source_xz.read_bytes()) if source_xz is not None else Path(WOUT_QA).read_bytes()
+    plain_dir = tmp_path / "plain"
+    xz_dir = tmp_path / "compressed"
+    plain_dir.mkdir()
+    xz_dir.mkdir()
+    plain_path = plain_dir / "wout_case.nc"
+    xz_path = xz_dir / "wout_case.nc.xz"
+    fallback_path = xz_dir / "wout_case.nc"
+    plain_path.write_bytes(raw)
+    xz_path.write_bytes(lzma.compress(raw, preset=1))
+
+    ref = Vmec(plain_path, ntheta=8, nphi=8)
+    explicit = Vmec(xz_path, ntheta=8, nphi=8)
+    fallback = Vmec(fallback_path, ntheta=8, nphi=8)
+    try:
+        point = jnp.array([0.4, 0.7, 0.2])
+        for loaded in (explicit, fallback):
+            assert loaded.nfp == ref.nfp and loaded.ns == ref.ns
+            assert loaded.volavgB == ref.volavgB
+            for name in VMEC_WOUT_ARRAYS:
+                np.testing.assert_array_equal(np.asarray(getattr(loaded, name)), np.asarray(getattr(ref, name)))
+            np.testing.assert_array_equal(np.asarray(loaded.B(point)), np.asarray(ref.B(point)))
+            np.testing.assert_array_equal(np.asarray(loaded.AbsB(point)), np.asarray(ref.AbsB(point)))
+
+        ref_surface = SurfaceRZFourier.from_wout_file(plain_path, ntheta=8, nphi=8)
+        for path in (xz_path, fallback_path):
+            loaded_surface = SurfaceRZFourier.from_wout_file(path, ntheta=8, nphi=8)
+            np.testing.assert_array_equal(np.asarray(loaded_surface.gamma), np.asarray(ref_surface.gamma))
+
+        with wout_nc_path(fallback_path) as unpacked:
+            assert unpacked.is_file() and unpacked.suffix == ".nc"
+            assert unpacked.read_bytes() == raw
+        assert not unpacked.exists()
+
+        with pytest.raises((FileNotFoundError, OSError)):
+            open_wout_dataset(tmp_path / "does_not_exist.nc")
+    finally:
+        for field in (ref, explicit, fallback):
+            if field.nc is not None and field.nc.isopen():
+                field.nc.close()

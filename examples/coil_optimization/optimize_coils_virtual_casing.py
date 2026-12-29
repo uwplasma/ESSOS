@@ -15,7 +15,7 @@ from vmex.core.wout import read_wout
 from vmex.core.virtual_casing import surface_field_data_from_wout
 
 from essos.coils import Coils, CreateEquallySpacedCurves
-from essos.fields import BiotSavart
+from essos.fields import BiotSavart, wout_nc_path
 from essos.surfaces import SurfaceRZFourier
 from essos.losses import custom_loss
 from essos.objective_functions import coil_separation, loss_coil_separation, loss_coil_surface_distance, loss_linkingnumber
@@ -33,7 +33,8 @@ LENGTH_TARGET = 30.; CURVATURE_TARGET = 1.0; MIN_COIL_DISTANCE = 0.8; MIN_SURFAC
 FIELD_WEIGHT = 1e3; LENGTH_WEIGHT = 1e1; CURVATURE_WEIGHT = 1e2; DISTANCE_WEIGHT = 1e2
 
 """ Field the coils must produce on the boundary: B_external = B_total - B_plasma """
-wout = read_wout(vmec_file)
+with wout_nc_path(vmec_file) as nc_path:
+    wout = read_wout(str(nc_path))
 NFP = int(wout.nfp)
 t_start = time()
 data = surface_field_data_from_wout(wout, nphi=NPHI, ntheta=NTHETA)  # one field period, (3, nphi, ntheta)

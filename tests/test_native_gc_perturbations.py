@@ -232,11 +232,12 @@ def test_unsupported_models_and_fixed_energy_shortcut_are_rejected():
 @pytest.fixture(scope="module")
 def transformed():
     Booz_xform = pytest.importorskip("booz_xform_jax").Booz_xform
-    from netCDF4 import Dataset
+    from essos.fields import open_wout_dataset, wout_nc_path
     booz = Booz_xform(verbose=0, mboz=16, nboz=16)
-    booz.read_wout(str(WOUT), flux=False)
+    with wout_nc_path(WOUT) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
     booz.run()
-    with Dataset(WOUT) as nc:
+    with open_wout_dataset(WOUT) as nc:
         dpsi_ds = float(nc.variables["phi"][-1]) / (2*np.pi)
     return booz, VmecBoozerMap.from_booz_xform(booz), BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds, angle_grid=None)
 

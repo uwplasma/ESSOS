@@ -27,12 +27,12 @@ except ModuleNotFoundError:
 import jax.numpy as jnp
 import numpy as np
 import regcoil
-from netCDF4 import Dataset
 from quadcoil import quadcoil
 
 from essos.constants import mu_0
 from essos._winding_surface import extend_via_normal_dofs
 from essos.current_potential import current_potential_operators, solve_current_potential
+from essos.fields import open_wout_dataset, wout_nc_path
 from essos.surfaces import SurfaceRZFourier
 
 CASE_FILE = Path(__file__).with_suffix(".toml")
@@ -47,7 +47,7 @@ nphi_per_period = case["nphi_per_period"]
 plasma = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=2 * nphi_per_period, close=False)
 winding = SurfaceRZFourier.from_wout_file(wout, s=1, ntheta=ntheta, nphi=2 * nphi_per_period, close=False)
 winding.dofs = extend_via_normal_dofs(winding, jnp.sqrt(plasma.mean_cross_sectional_area() / jnp.pi))  # normals point inward
-with Dataset(wout) as dataset:  # net poloidal current linking the plasma, from the covariant B_phi at the edge
+with open_wout_dataset(wout) as dataset:  # net poloidal current linking the plasma, from the covariant B_phi at the edge
     bvco = dataset.variables["bvco"][:]
 net_current = float(2 * jnp.pi / mu_0 * (1.5 * bvco[-1] - 0.5 * bvco[-2]))
 
@@ -57,8 +57,10 @@ coefficients = solve_current_potential(A, b, C, d, LAMBDA)
 results = {"ESSOS": (float(jnp.sum((A @ coefficients + b) ** 2)), float(jnp.sum((C @ coefficients + d) ** 2)), clock() - start)}
 
 start = clock()
+with wout_nc_path(wout) as nc_path:
+    regcoil_plasma = regcoil.PlasmaSurface.from_wout(str(nc_path), ntheta=ntheta, nzeta=nphi_per_period)
 regcoil_problem = regcoil.Regcoil(
-    regcoil.PlasmaSurface.from_wout(wout, ntheta=ntheta, nzeta=nphi_per_period),
+    regcoil_plasma,
     regcoil.CoilSurface(np.asarray(winding.xm, int), np.asarray(winding.xn, int), np.asarray(winding.rc), np.asarray(winding.zs),
                         nfp=winding.nfp, ntheta=ntheta, nzeta=nphi_per_period),
     mpol_potential=MPOL, ntor_potential=NTOR, net_poloidal_current=net_current)

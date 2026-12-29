@@ -251,8 +251,8 @@ def _file_hash(path):
 
 def load_response(path, wout):
     """Host-only input audit; no file operations occur in the native evaluator."""
-    from netCDF4 import Dataset
-    path, wout = Path(path), Path(wout)
+    from essos.fields import open_wout_dataset, resolve_wout_path
+    path, wout = Path(path), resolve_wout_path(wout)
     bundle = json.loads(path.read_text())
     coefficients, metadata = bundle["coefficients"], bundle["metadata"]
     missing = set(_REQUIRED_METADATA)-metadata.keys()
@@ -264,7 +264,7 @@ def load_response(path, wout):
         raise ValueError("Coefficient equilibrium hash does not match the supplied WOUT")
     if coefficients["boundary_kappa_m_s"] is None:
         coefficients["boundary_kappa_m_s"] = numpy.inf
-    with Dataset(wout) as data:
+    with open_wout_dataset(wout) as data:
         minor_radius = float(numpy.asarray(data.variables["Aminor_p"][:]).squeeze())
     outer_radius = float(coefficients["radial_edges_m"][-1])
     if not numpy.isfinite(minor_radius) or minor_radius <= 0 or outer_radius > minor_radius*(1+1.e-10):

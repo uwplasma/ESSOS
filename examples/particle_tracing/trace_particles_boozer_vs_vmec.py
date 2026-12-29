@@ -8,7 +8,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from booz_xform_jax import Booz_xform
 from essos.boozer import BoozerField, trace_boozer
-from essos.fields import Vmec
+from essos.fields import Vmec, wout_nc_path
 from essos.constants import ALPHA_PARTICLE_MASS, ALPHA_PARTICLE_CHARGE, FUSION_ALPHA_PARTICLE_ENERGY
 from essos.dynamics import Tracing, Particles
 
@@ -35,7 +35,8 @@ wout_file = os.path.join(os.path.dirname(__file__), "../input_files", "wout_n3ar
 vmec = Vmec(wout_file)
 vmec.nc.set_auto_mask(False)
 booz = Booz_xform(verbose=0, mboz=32, nboz=32)
-booz.read_wout(wout_file, flux=False)
+with wout_nc_path(wout_file) as nc_path:
+    booz.read_wout(str(nc_path), flux=False)
 booz.run()
 boozer_field = BoozerField.from_booz_xform(booz, dpsi_ds=float(vmec.nc.variables["phi"][-1]) / (2 * np.pi))
 

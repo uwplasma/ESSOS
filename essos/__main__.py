@@ -317,9 +317,12 @@ def check(parameters, folder="."):
         raise ValueError("needs a [field] table with wout and/or coils")
     if not parameters.keys() & {"optimize", "qfm", "dipoles", "cyclotron", "trace"}:
         raise ValueError("needs an [optimize], [qfm], [dipoles], [cyclotron] or [trace] table")
+    from essos.fields import resolve_wout_path
     for key, path in field.items():
-        if SCHEMA["field"][key].kind == "path" and not (Path(folder) / path).is_file():
-            raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
+        if SCHEMA["field"][key].kind == "path":
+            candidate = resolve_wout_path(Path(folder) / path) if key == "wout" else Path(folder) / path
+            if not candidate.is_file():
+                raise ValueError(f"[field] {key}: no file {Path(folder) / path}")
     if "wout" not in field and "coils" not in field:
         raise ValueError("[field] needs wout and/or coils")
     if "optimize" in parameters and ("wout" not in field or "coils" in field):
@@ -877,10 +880,10 @@ def trace_in_boozer_coordinates(o, vmec, out, wave, wout):
     ``essos.boozer.trace_boozer`` with the wave of ``[perturbation]``, if any. States are (s, theta, zeta, v_par, v)
     in Boozer angles. Returns a message naming the failed orbits, or None."""
     import numpy as np
-    from netCDF4 import Dataset
 
     from essos import constants
     from essos.boozer import BoozerField, trace_boozer
+    from essos.fields import open_wout_dataset, wout_nc_path
 
     try:
         from booz_xform_jax import Booz_xform
@@ -889,11 +892,12 @@ def trace_in_boozer_coordinates(o, vmec, out, wave, wout):
     n, rng = o["particles"], np.random.default_rng(o["seed"])
     print(f"Transforming the wout to Boozer coordinates ({o['boozer_modes']} x {o['boozer_modes']} harmonics).")
     booz = Booz_xform(verbose=0, mboz=o["boozer_modes"], nboz=o["boozer_modes"])
-    booz.read_wout(wout, flux=False)
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
     booz.run()
     scale = out.summary.get("aries_cs_scaling", {})  # the field of the scaled equilibrium: B times b, lengths times a
     b, a = scale.get("b_scale", 1.0), scale.get("r_scale", 1.0)
-    with Dataset(wout) as nc:
+    with open_wout_dataset(wout) as nc:
         dpsi_ds = float(nc.variables["phi"][-1]) / (2 * np.pi) * a * a * b
         signgs = int(nc.variables["signgs"][:]) if "signgs" in nc.variables else -1
     sine = getattr(booz, "bmns_b", None)

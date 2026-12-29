@@ -1056,9 +1056,9 @@ def _bundled_wout_field():
     scale of a real device, which is all the loss bookkeeping needs.
     """
     from pathlib import Path
-    from netCDF4 import Dataset
+    from essos.fields import open_wout_dataset
     wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_n3are_R7.75B5.7.nc"
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         v = {k: np.asarray(d.variables[k][:]) for k in
              ("bmnc", "xm_nyq", "xn_nyq", "iotas", "bvco", "buco", "phi", "nfp")}
     ns = v["iotas"].size
@@ -1075,13 +1075,15 @@ def test_unrun_booz_xform_takes_the_batched_pass_and_matches_the_host_run():
     from pathlib import Path
     from booz_xform_jax import Booz_xform
 
+    from essos.fields import wout_nc_path
     wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
     fields = []
-    for run in (lambda booz: booz.run(), lambda booz: None):
-        booz = Booz_xform(verbose=0, mboz=8, nboz=8)
-        booz.read_wout(str(wout), flux=False)
-        run(booz)
-        fields.append(BoozerField.from_booz_xform(booz, dpsi_ds=-PSI0, angle_grid=None))
+    with wout_nc_path(wout) as nc_path:
+        for run in (lambda booz: booz.run(), lambda booz: None):
+            booz = Booz_xform(verbose=0, mboz=8, nboz=8)
+            booz.read_wout(str(nc_path), flux=False)
+            run(booz)
+            fields.append(BoozerField.from_booz_xform(booz, dpsi_ds=-PSI0, angle_grid=None))
     host, batched = fields
     assert batched.xm.shape == host.xm.shape and np.array_equal(batched.xn, host.xn)
     for point in ((0.3, 0.7, 0.2), (0.9, 2.0, 1.1)):
@@ -1094,13 +1096,14 @@ def test_from_arrays_equals_the_field_from_the_wout_file():
     pytest.importorskip("booz_xform_jax")
     from pathlib import Path
     from booz_xform_jax import Booz_xform
-    from netCDF4 import Dataset
+    from essos.fields import open_wout_dataset, wout_nc_path
 
     wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         phi_edge = float(d.variables["phi"][-1])
     booz = Booz_xform(verbose=0, mboz=8, nboz=8)
-    booz.read_wout(str(wout), flux=False)
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
     booz.run()
     host = BoozerField.from_booz_xform(booz, dpsi_ds=phi_edge / (2 * np.pi), mode_tolerance=0.0, angle_grid=None)
     live = BoozerField.from_arrays(booz.s_b, booz.bmnc_b, booz.xm_b, booz.xn_b, booz.iota, booz.Boozer_G,
@@ -1136,9 +1139,11 @@ def test_unrun_booz_xform_takes_the_magnetic_only_pass(monkeypatch):
         return run_jax(self, **kw)
 
     monkeypatch.setattr(Booz_xform, "run_jax", spy)
+    from essos.fields import wout_nc_path
     batched, host = (Booz_xform(verbose=0, mboz=8, nboz=8) for _ in range(2))
-    for booz in (batched, host):
-        booz.read_wout(str(wout), flux=False)
+    with wout_nc_path(wout) as nc_path:
+        for booz in (batched, host):
+            booz.read_wout(str(nc_path), flux=False)
     host.run()
     magnetic = BoozerField.from_booz_xform(batched, dpsi_ds=-PSI0, angle_grid=None)
     assert calls == [{"magnetic_only": True}]
@@ -1226,12 +1231,13 @@ def test_axis_patch_reproduces_an_analytic_field_inside_the_first_surface():
 def _qa_boozer_field():
     """QA reactor wout through booz_xform_jax (mboz = nboz = 32); 207 modes above 1e-6, so the angle table is used."""
     from pathlib import Path
-    from netCDF4 import Dataset
+    from essos.fields import open_wout_dataset, wout_nc_path
     booz_xform_jax = pytest.importorskip("booz_xform_jax")
     wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
     booz = booz_xform_jax.Booz_xform(verbose=0, mboz=32, nboz=32)
-    booz.read_wout(str(wout), flux=False)
-    with Dataset(wout) as d:
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
+    with open_wout_dataset(wout) as d:
         dpsi_ds = float(d.variables["phi"][-1]) / (2 * np.pi)
     return BoozerField.from_booz_xform(booz, dpsi_ds=dpsi_ds)
 
@@ -1391,13 +1397,14 @@ SIMSOPT_GC_NOK = [0.327461, 0.282655, 0.246292, 0.341323, 0.337739, 0.321620]
 def test_orbits_match_simsopt_boozer_guiding_centre_at_finite_beta(with_K, reference):
     pytest.importorskip("booz_xform_jax")
     from pathlib import Path
-    from netCDF4 import Dataset
     from booz_xform_jax import Booz_xform
+    from essos.fields import open_wout_dataset, wout_nc_path
 
     wout = str(Path(__file__).parents[1] / "examples" / "input_files" / "wout_QH_simple_finite_scaled.nc")
     booz = Booz_xform(verbose=0, mboz=8, nboz=8)
-    booz.read_wout(wout, flux=False)
-    with Dataset(wout) as d:
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
+    with open_wout_dataset(wout) as d:
         field = BoozerField.from_booz_xform(booz, dpsi_ds=float(d["phi"][-1]) / (2 * np.pi), with_K=with_K)
     assert (field.K is not None) == with_K
     mass = 6.69509884346e-27  # SIMSOPT's alpha mass, 0.75% above essos.constants
@@ -1413,16 +1420,17 @@ def test_finite_beta_K_satisfies_the_magnetic_differential_equation():
     + G' + iota I', gives K_mn = mu0 p' (G + iota I) (1/B^2)_mn / (iota m - n): K from geometry must match."""
     pytest.importorskip("booz_xform_jax")
     from pathlib import Path
-    from netCDF4 import Dataset
     from booz_xform_jax import Booz_xform
     from scipy.interpolate import CubicSpline
     from essos.boozer import k_harmonics
+    from essos.fields import open_wout_dataset, wout_nc_path
 
     wout = str(Path(__file__).parents[1] / "examples" / "input_files" / "wout_QH_simple_finite_scaled.nc")
     booz = Booz_xform(verbose=0, mboz=8, nboz=8)
-    booz.read_wout(wout, flux=False)
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
     booz.run()
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         psi0, presf = -float(d["phi"][-1]) / (2 * np.pi), np.asarray(d["presf"][:])
     kc, ks = k_harmonics(booz, psi0)
     s, xm, xn = np.asarray(booz.s_b), np.asarray(booz.xm_b), np.asarray(booz.xn_b)
@@ -1527,13 +1535,14 @@ def test_aries_cs_alpha_losses_match_vmex():
     pytest.importorskip("booz_xform_jax")
     from pathlib import Path
     from booz_xform_jax import Booz_xform
-    from netCDF4 import Dataset
     from essos.dynamics import sample_births
+    from essos.fields import open_wout_dataset, wout_nc_path
 
     wout = Path(__file__).parents[1] / "examples" / "input_files" / "wout_n3are_R7.75B5.7.nc"
     booz = Booz_xform(verbose=0, mboz=32, nboz=32)
-    booz.read_wout(str(wout), flux=False)
-    with Dataset(wout) as d:
+    with wout_nc_path(wout) as nc_path:
+        booz.read_wout(str(nc_path), flux=False)
+    with open_wout_dataset(wout) as d:
         field = BoozerField.from_booz_xform(booz, dpsi_ds=float(d["phi"][-1]) / (2 * np.pi))
     n, speed = 1000, np.sqrt(2 * 3.5e6 * ELEMENTARY_CHARGE / M)
     births = np.asarray(sample_births(field, n, jax.random.key(0), s=0.25))

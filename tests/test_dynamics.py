@@ -2820,12 +2820,12 @@ def test_dt_reactivity_matches_bosch_hale_table(T_keV, table):
 
 def test_volume_births_follow_the_fusion_source():
     """The radial marginal is n^2 <sigma v>(T) dV/ds with dV/ds from the wout (KS, 1% critical value)."""
-    from netCDF4 import Dataset
     from essos.dynamics import dt_reactivity, sample_births
+    from essos.fields import open_wout_dataset
     wout = Path(__file__).parents[1] / "examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
     vmec, n = Vmec(str(wout)), 400
     births = np.asarray(sample_births(vmec, n, jax.random.key(0)))
-    with Dataset(wout) as d:
+    with open_wout_dataset(wout) as d:
         vp, ns = d["vp"][1:].data, int(d["ns"][:])
     s = np.linspace(0, 1, 2001)
     p = (1 - s**5) ** 2 * np.asarray(dt_reactivity(11.5 * (1 - s))) * np.interp(s, (np.arange(1, ns) - 0.5) / (ns - 1), vp)

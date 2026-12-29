@@ -12,9 +12,8 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import matplotlib.pyplot as plt
-from netCDF4 import Dataset
 from essos.coils import Coils
-from essos.fields import BiotSavart
+from essos.fields import BiotSavart, open_wout_dataset
 from essos.rotational_transform import magnetic_axis, rotational_transform
 
 here = os.path.join(os.path.dirname(__file__), '..', 'input_files')
@@ -33,7 +32,7 @@ S = [4, 8, 16, 32, 64]
 ref_S = iota(R0, 256, 256, True)
 err_s = np.array([np.abs(iota(R0, 256, s, True) - ref_S) for s in S])
 
-wout = Dataset(os.path.join(here, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc'))
+wout = open_wout_dataset(os.path.join(here, 'wout_LandremanPaul2021_QA_reactorScale_lowres.nc'))
 Rv = np.asarray(wout['rmnc'][:]).sum(axis=1)  # R(s, theta=0, phi=0)
 Rv *= float(axis[0]) / Rv[0]  # the coils are the equilibrium scaled down; match axes
 Rp = jnp.linspace(axis[0] + 0.005, Rv[-1], 25)

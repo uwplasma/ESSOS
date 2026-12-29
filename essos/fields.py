@@ -1,5 +1,9 @@
+from contextlib import contextmanager
+import lzma
 import os
+from pathlib import Path
 import sys
+import tempfile
 import jax
 jax.config.update("jax_enable_x64", True)
 from essos.coils import Curves
@@ -472,6 +476,39 @@ VMEC_WOUT_PARTNERS = {'rmnc': 'rmns', 'zmns': 'zmnc', 'bmnc': 'bmns', 'gmnc': 'g
                       'bsubsmns': 'bsubsmnc', 'bsubumnc': 'bsubumns', 'bsubvmnc': 'bsubvmns',
                       'bsupumnc': 'bsupumns', 'bsupvmnc': 'bsupvmns'}
 
+def resolve_wout_path(path):
+    """Return ``path`` or its ``.xz`` twin when ``path`` is missing."""
+    resolved = Path(path)
+    if not resolved.exists() and not str(resolved).endswith(".xz"):
+        compressed = Path(f"{resolved}.xz")
+        if compressed.is_file():
+            return compressed
+    return resolved
+
+
+def open_wout_dataset(path):
+    """Open a VMEC ``wout`` NetCDF file, transparently decompressing ``.nc.xz``."""
+    from netCDF4 import Dataset
+
+    resolved = resolve_wout_path(path)
+    if str(resolved).endswith(".xz"):
+        return Dataset(str(resolved), memory=lzma.decompress(resolved.read_bytes()))
+    return Dataset(path if resolved == Path(path) else resolved)
+
+
+@contextmanager
+def wout_nc_path(path):
+    """Yield a filesystem path to an uncompressed ``.nc`` file for external readers."""
+    resolved = resolve_wout_path(path)
+    if not str(resolved).endswith(".xz"):
+        yield resolved
+        return
+    with tempfile.TemporaryDirectory() as tmpdir:
+        unpacked = Path(tmpdir) / resolved.name[:-3]
+        unpacked.write_bytes(lzma.decompress(resolved.read_bytes()))
+        yield unpacked
+
+
 class Vmec():
     """VMEC equilibrium, including asymmetric Fourier partners, from a wout file, an
     in-memory wout object with the wout variable names (e.g. a VMEX ``WoutData``;
@@ -518,8 +555,7 @@ class Vmec():
                                                   **kwargs).__dict__)
             return
         self.wout_filename = wout_filename
-        from netCDF4 import Dataset
-        self.nc = None if str(wout_filename).endswith('.dat') else Dataset(self.wout_filename)
+        self.nc = None if str(wout_filename).endswith('.dat') else open_wout_dataset(self.wout_filename)
         if self.nc is None or '__class__' in self.nc.variables:  # a GVEC state or a DESC output
             from essos import equilibria
             if self.nc is not None:
