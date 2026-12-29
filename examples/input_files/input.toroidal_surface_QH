@@ -1,0 +1,12 @@
+!----- Runtime Parameters -----
+&INDATA
+  LASYM = F
+  NFP = 0004
+  MPOL = 002
+  NTOR = 002
+!----- Boundary (n,m): circular torus, A = 8, helical-axis seed 0.4 + 5% rotating ellipse (Landreman & Paul 2022 QH start) -----
+  RBC( 000,000) =    10.0     ZBS( 000,000) =    0.
+  RBC( 001,000) =    0.4      ZBS( 001,000) =    0.4
+  RBC( 000,001) =    1.25     ZBS( 000,001) =    1.25
+  RBC( 001,001) =    0.1      ZBS( 001,001) =   -0.1
+/
