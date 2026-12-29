@@ -2,7 +2,11 @@
 :mod:`essos.background_species`.
 
 The electron table agrees with Biagi's argon set in Magboltz 11.17 to +-6% over 0.01-12 eV, the range in
-which it is supported.
+which it is supported. That set is by S. F. Biagi, "ARGON ISOTROPIC 2014" in the Fortran program MAGBOLTZ,
+version 11.17 (2023), https://magboltz.web.cern.ch/magboltz/, retrieved 22 December 2026.
+
+Cross sections for excitation and ionisation are not included: :func:`read_lxcat` and :func:`electron_collisions`
+take a set the user provides and cites.
 """
 import re
 from pathlib import Path
