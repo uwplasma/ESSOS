@@ -18,6 +18,7 @@ from essos.plot import (
     evaluate_boozer_surface,
     fix_matplotlib_3d,
     interpolate_reference_trajectory,
+    is_interactive_backend,
     maxwellian_velocity_references,
     maybe_show,
     pitch_invariant_drift,
@@ -112,6 +113,7 @@ def test_collision_velocity_diagnostics_outputs(tmp_path):
         "dist_pitch.pdf",
         "dist_vpar.pdf",
         "dist_vperp.pdf",
+        "dist_vperp_color.pdf",
     ):
         assert (out_ind / name).stat().st_size > 0
 
@@ -269,6 +271,36 @@ def test_fix_matplotlib_3d_save_quantized_and_maybe_show(tmp_path):
     plt.close(fig)
 
 
+def test_is_interactive_backend_and_show_before_close_order(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+
+    for gui_backend in ("QtAgg", "TkAgg", "MacOSX", "WebAgg"):
+        assert is_interactive_backend(gui_backend) is True
+    for headless_backend in ("Agg", "agg", "pdf", "svg", "ps", "cairo", "module://matplotlib_inline.backend_inline"):
+        assert is_interactive_backend(headless_backend) is False
+
+    events = []
+    real_close = plt.close
+    monkeypatch.setattr(plt, "get_backend", lambda: "QtAgg")
+    monkeypatch.setattr(plt, "show", lambda: events.append("show"))
+    monkeypatch.setattr(plt, "close", lambda arg=None: (events.append("close"), real_close(arg)))
+
+    out_pdf = tmp_path / "show_order.pdf"
+    plot_single_bars(["a", "b"], [1e-3, 1e-4], ylabel="err", save_path=out_pdf, show=True, close=True)
+    assert out_pdf.stat().st_size > 0
+    assert events == ["show", "close"]
+
+    events.clear()
+    plot_single_bars(["a", "b"], [1e-3, 1e-4], ylabel="err", save_path=out_pdf, show=False, close=False)
+    maybe_show(close_all=True)
+    assert events == ["show", "close"]
+
+    events.clear()
+    monkeypatch.setattr(plt, "get_backend", lambda: "Agg")
+    plot_single_bars(["a", "b"], [1e-3, 1e-4], ylabel="err", save_path=out_pdf, show=True, close=True)
+    assert events == ["close"]
+
+
 def test_benchmark_diagnostic_and_record_helpers(tmp_path):
     speed = 1.0e7
     pitch0 = np.array([[0.5], [-0.3]])
@@ -294,3 +326,100 @@ def test_benchmark_diagnostic_and_record_helpers(tmp_path):
     rec_file = tmp_path / "bench.json"
     record_benchmark_json(rec_file, "QA", {"host": benchmark_host_metadata(4), "codes": {"ESSOS": entry}})
     assert rec_file.exists()
+
+
+def test_benchmark_worker_runs_without_essos_or_jax():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    bench_path = Path(__file__).resolve().parents[1] / "examples" / "cross_code_benchmark" / "benchmark.py"
+    code = f"""
+import importlib.util, os, sys
+import numpy as np
+
+class _BlockEssosAndJax:
+    def find_spec(self, fullname, path, target=None):
+        root = fullname.split(".")[0]
+        if root in ("essos", "jax"):
+            raise ModuleNotFoundError(f"blocked {{fullname}}")
+        return None
+
+sys.meta_path.insert(0, _BlockEssosAndJax())
+os.environ["BENCHMARK_WORKER"] = "library"
+spec = importlib.util.spec_from_file_location("standalone_benchmark", {str(bench_path)!r})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+assert "essos" not in sys.modules
+assert "jax" not in sys.modules
+assert mod._pitch_drift(np.array([[0.5, 0.5]]), 1.0, np.array([[1.0, 1.0]]), np.array([[0.5]])) < 1e-14
+loss, failed, inside = mod._desc_fates(
+    np.zeros((1, 2, 3)), np.ones((1, 2, 1)), np.array([0.0, 1.0]), np.array([True]), np.array([False])
+)
+assert np.isinf(loss[0]) and not failed[0] and inside.all()
+"""
+    env = dict(os.environ)
+    env.pop("BENCHMARK_WORKER", None)
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)
+
+
+def test_benchmark_firm3d_initializes_mpi4py_before_firm3d():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    bench_path = Path(__file__).resolve().parents[1] / "examples" / "cross_code_benchmark" / "benchmark.py"
+    code = f"""
+import importlib.abc, importlib.machinery, importlib.util, os, sys, types
+
+order = []
+
+class _StubLoader(importlib.abc.Loader):
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        name = module.__name__
+        order.append(name)
+        if name == "mpi4py":
+            module.MPI = types.SimpleNamespace(COMM_WORLD="comm")
+        elif name == "firm3d.field.boozermagneticfield":
+            assert "mpi4py" in order, f"mpi4py must load before firm3d, got {{order}}"
+            class _Field:
+                @classmethod
+                def from_booz_xform(cls, *args, **kwargs):
+                    return "stub_field"
+            module.InterpolatedBoozerField = _Field
+        elif name == "firm3d.field.tracing":
+            assert "mpi4py" in order, f"mpi4py must load before firm3d, got {{order}}"
+            module.MaxToroidalFluxStoppingCriterion = object
+            module.trace_particles_boozer = object
+
+class _StubFinder(importlib.abc.MetaPathFinder):
+    _PACKAGES = {{"mpi4py", "firm3d", "firm3d.field"}}
+    _MODULES = {{"mpi4py", "firm3d", "firm3d.field", "firm3d.field.boozermagneticfield", "firm3d.field.tracing"}}
+    def find_spec(self, fullname, path, target=None):
+        root = fullname.split(".")[0]
+        if root in ("essos", "jax"):
+            raise ModuleNotFoundError(f"blocked {{fullname}}")
+        if fullname in self._MODULES:
+            return importlib.machinery.ModuleSpec(
+                fullname, _StubLoader(), is_package=fullname in self._PACKAGES
+            )
+        return None
+
+sys.meta_path.insert(0, _StubFinder())
+os.environ["BENCHMARK_WORKER"] = "library"
+spec = importlib.util.spec_from_file_location("standalone_benchmark", {str(bench_path)!r})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod._boozer_field("firm3d")
+assert order.index("mpi4py") < order.index("firm3d.field.boozermagneticfield"), order
+assert mod._FIELD["field"] == "stub_field"
+assert "essos" not in sys.modules and "jax" not in sys.modules
+"""
+    env = dict(os.environ)
+    env.pop("BENCHMARK_WORKER", None)
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)

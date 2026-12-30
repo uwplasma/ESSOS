@@ -101,6 +101,7 @@ plot_single_bars(
     ylim=(1e-14, 1e-10),
     transparent=True,
     save_path=os.path.join(output_dir, "comparisons_surfaces_error.pdf"),
+    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -111,5 +112,6 @@ plot_grouped_bars(
     transparent=True,
     legend_fontsize=12,
     save_path=os.path.join(output_dir, "comparisons_surfaces_time.pdf"),
+    close=False,
 )
-maybe_show()
+maybe_show(close_all=True)

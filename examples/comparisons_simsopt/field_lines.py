@@ -112,6 +112,7 @@ plot_grouped_bars(
     ylabel="Computation time (s)",
     ylim=(1e0, 1e2),
     save_path=os.path.join(output_dir, "comparisons_fl_times.pdf"),
+    close=False,
 )
 avg_xyz_errors, _ = plot_trajectory_error_comparison(
     times_essos_array,
@@ -121,6 +122,7 @@ avg_xyz_errors, _ = plot_trajectory_error_comparison(
     time_scale=1.0,
     time_xlabel="Time (a.u.)",
     save_xyz_path=os.path.join(output_dir, "comparisons_fl_error_xyz.pdf"),
+    close=False,
 )
 plot_single_bars(
     labels,
@@ -130,5 +132,6 @@ plot_single_bars(
     bar_width=0.4,
     legend_label=r"x,y,z",
     save_path=os.path.join(output_dir, "comparisons_fl_error.pdf"),
+    close=False,
 )
-maybe_show()
+maybe_show(close_all=True)

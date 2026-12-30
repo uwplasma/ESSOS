@@ -165,6 +165,7 @@ plot_energy_error_comparison(
     relative_energy_error_SIMSOPT_array,
     trace_tolerance_array,
     save_path=os.path.join(output_dir, f"{prefix}_error_energy.pdf"),
+    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -173,6 +174,7 @@ plot_grouped_bars(
     ylabel="Computation time (s)",
     ylim=(1e0, 1e3) if method == "Dopri5" else (1e-1, 1e3),
     save_path=os.path.join(output_dir, f"{prefix}_times.pdf"),
+    close=False,
 )
 avg_xyz_errors, avg_v_errors = plot_trajectory_error_comparison(
     times_essos_array,
@@ -182,6 +184,7 @@ avg_xyz_errors, avg_v_errors = plot_trajectory_error_comparison(
     velocity_ylabel=r"Relative $v_x,v_y,v_z$ Error",
     save_xyz_path=os.path.join(output_dir, f"{prefix}_error_xyz.pdf"),
     save_v_path=os.path.join(output_dir, f"{prefix}_error_v.pdf"),
+    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -192,5 +195,6 @@ plot_grouped_bars(
     ylabel="Time-averaged relative error",
     ylim=(1e-8, 1e-1) if method == "Dopri5" else (1e-4, 1e0),
     save_path=os.path.join(output_dir, f"{prefix}_errors.pdf"),
+    close=False,
 )
-maybe_show()
+maybe_show(close_all=True)

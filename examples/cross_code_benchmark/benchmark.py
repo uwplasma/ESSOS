@@ -26,24 +26,39 @@ from pathlib import Path
 
 import numpy as np
 
-from essos.plot import (
-    benchmark_host_metadata as _host,
-)
-from essos.plot import (
-    boozer_to_vmec_angles as vmec_angles,
-)
-from essos.plot import (
-    desc_fates as _desc_fates,
-)
-from essos.plot import (
-    pitch_invariant_drift as _pitch_drift,
-)
-from essos.plot import (
-    plot_cross_code_benchmark,
-    record_benchmark_json,
-    scale_wout,
-    summarize_loss_record,
-)
+
+def _pitch_drift(vpar, speed, field, pitch0):
+    """Max absolute drift of (1 - v_parallel^2/v_birth^2) B_birth/B."""
+    invariant = (1 - (vpar / speed) ** 2) * field[..., :1] / field
+    return float(np.max(np.abs(invariant - (1 - pitch0**2))))
+
+
+def _desc_fates(x, v, times, completed, lcfs_event):
+    """Return loss-time upper bounds, unresolved markers and valid interior samples."""
+    finite = np.isfinite(x).all(axis=-1) & np.isfinite(v).all(axis=-1)
+    crossed = finite & (x[..., 0] >= 1)
+    stop = crossed | ~finite
+    first = np.argmax(stop, axis=1)
+    rows = np.arange(len(x))
+    observed = stop.any(axis=1)
+    lost = (observed & crossed[rows, first]) | lcfs_event
+    failed = ~lost & (observed | ~completed)
+    upper = np.where(observed, times[first], times[-1])
+    return np.where(lost, upper, np.inf), failed, ~np.maximum.accumulate(stop, axis=1)
+
+
+def scale_wout(src, dst, like):
+    """Copy ``src`` to ``dst`` with the minor radius and volume-averaged ``|B|`` of ``like``."""
+    from essos.plot import scale_wout as _scale_wout
+
+    return _scale_wout(src, dst, like)
+
+
+def vmec_angles(wout, bx, j, s, theta_b, zeta_b):
+    """VMEC ``(theta, phi)`` of Boozer ``(theta_b, zeta_b)`` on half-grid surface ``j``."""
+    from essos.plot import boozer_to_vmec_angles
+
+    return boozer_to_vmec_angles(wout, bx, j, s, theta_b, zeta_b)
 
 HERE = Path(__file__).resolve().parent
 INPUTS = HERE.parent / "input_files"
@@ -164,17 +179,18 @@ def _boozer_chunk(args):
 
 def _boozer_field(code):
     if code == "firm3d":
+        from mpi4py import MPI  # noqa: F401  (firm3d needs MPI initialised first)
+
+        _FIELD["extra"] = {"dt_save": 1e-6}
         from firm3d.field.boozermagneticfield import InterpolatedBoozerField
         from firm3d.field.tracing import (
             MaxToroidalFluxStoppingCriterion,
             trace_particles_boozer,
         )
-        from mpi4py import MPI  # noqa: F401  (firm3d needs MPI initialised first)
 
         field = InterpolatedBoozerField.from_booz_xform(
             str(WOUT), mpol=MBOOZ, ntor=MBOOZ, degree=3, ns=NINTERP, ntheta=NINTERP, nzeta=NINTERP
         )
-        _FIELD["extra"] = {"dt_save": 1e-6}
     else:
         from types import SimpleNamespace
 
@@ -395,6 +411,13 @@ elif MODE == "alphas":
     import netCDF4
 
     from essos import constants as c
+    from essos.plot import (
+        benchmark_host_metadata as _host,
+    )
+    from essos.plot import (
+        record_benchmark_json,
+        summarize_loss_record,
+    )
 
     consts = (c.ALPHA_PARTICLE_MASS, c.ALPHA_PARTICLE_CHARGE, 3.5e6 * c.ONE_EV)
     speed = float(np.sqrt(2 * consts[2] / consts[0]))
@@ -453,6 +476,7 @@ elif MODE == "anchors":
     from essos.boozer import trace_boozer
     from essos.dynamics import sample_births
     from essos.objective_functions import alpha_loss_objective
+    from essos.plot import benchmark_host_metadata as _host
 
     jax.config.update("jax_enable_x64", True)
     speed = float(np.sqrt(2 * 3.5e6 * c.ONE_EV / c.ALPHA_PARTICLE_MASS))
@@ -496,4 +520,6 @@ elif MODE == "anchors":
         data.setdefault("anchors", {}).setdefault(label, {}).update(rows)
         RECORD.write_text(json.dumps(data, indent=1) + "\n")
 elif MODE == "figure":
+    from essos.plot import plot_cross_code_benchmark
+
     plot_cross_code_benchmark(json.loads(RECORD.read_text()), HERE)

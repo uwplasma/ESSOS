@@ -37,12 +37,54 @@ def fix_matplotlib_3d(ax):
     ax.set_zlim3d([z_middle - plot_radius, z_middle + plot_radius])
 
 
-def maybe_show():
-    """Call ``plt.show()`` only when an interactive Matplotlib backend is active."""
+_NON_INTERACTIVE_BACKENDS = frozenset({
+    "agg",
+    "cairo",
+    "pdf",
+    "pgf",
+    "ps",
+    "svg",
+    "template",
+})
+
+
+def is_interactive_backend(backend=None):
+    """Return True when the active (or specified) Matplotlib backend is interactive."""
     import matplotlib.pyplot as plt
 
-    if "agg" not in plt.get_backend().lower():
+    name = (plt.get_backend() if backend is None else str(backend)).strip().lower()
+    if name.startswith("module://"):
+        return False
+    return name not in _NON_INTERACTIVE_BACKENDS
+
+
+def maybe_show(*, close_all=False):
+    """Call ``plt.show()`` when an interactive Matplotlib backend is active, then optionally close figures."""
+    import matplotlib.pyplot as plt
+
+    if is_interactive_backend():
         plt.show()
+    if close_all:
+        plt.close("all")
+
+
+def _finalize_figure(fig, *, save_path=None, dpi=None, transparent=False, show=False, close=True):
+    """Save, optionally display (before closing), and optionally close a Matplotlib figure."""
+    import matplotlib.pyplot as plt
+
+    if save_path is not None:
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        save_kw = {}
+        if dpi is not None:
+            save_kw["dpi"] = dpi
+        if transparent:
+            save_kw["transparent"] = True
+        fig.savefig(save_path, **save_kw)
+    if show:
+        maybe_show()
+    if close:
+        plt.close(fig)
+    return fig
 
 
 def _finite(values):
@@ -266,6 +308,7 @@ def plot_velocity_histograms(
             ("pitch", "g", "r", "Pitch Distribution", "Pitch", "dist_pitch.pdf"),
             ("vpar", "#FA7000", "b", r"$v_{\parallel}/c$ Distribution", r"$v_{\parallel}/c$", "dist_vpar.pdf"),
             ("vperp", "m", "b", r"$v_{\perp}/c$ Distribution", r"$v_{\perp}/c$", "dist_vperp.pdf"),
+            ("vperp", "#FA7000", "b", r"$v_{\perp}/c$ Distribution", r"$v_{\perp}/c$", "dist_vperp_color.pdf"),
         )
         for key, bar_color, line_color, title, xlabel, filename in specs:
             init_vals = _finite(stats[key][:, 0])
@@ -387,6 +430,8 @@ def plot_energy_error_comparison(
     ref_label="SIMSOPT",
     colors=None,
     dpi=150,
+    show=False,
+    close=True,
 ):
     """Plot ESSOS (solid) vs reference (dashed) mean relative energy error across tolerances."""
     import matplotlib.pyplot as plt
@@ -396,7 +441,7 @@ def plot_energy_error_comparison(
     labels = tolerance_labels(tolerances)
 
     fig, ax = plt.subplots(figsize=(9, 6))
-    for idx, label in enumerate(labels):
+    for idx, _label in enumerate(labels):
         color = palette[idx % len(palette)]
         times_arr = np.asarray(times_list[idx], dtype=np.float64)
         interp_ref = np.stack([
@@ -412,11 +457,7 @@ def plot_energy_error_comparison(
     ax.set_xlabel("Time (ms)")
     ax.set_ylabel("Average relative energy error")
     fig.tight_layout()
-    if save_path is not None:
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=dpi)
-        plt.close(fig)
-    return fig
+    return _finalize_figure(fig, save_path=save_path, dpi=dpi, show=show, close=close)
 
 
 def plot_single_bars(
@@ -432,6 +473,8 @@ def plot_single_bars(
     transparent=False,
     dpi=150,
     legend_fontsize=14,
+    show=False,
+    close=True,
 ):
     """Plot a single-series log-scale bar chart."""
     import matplotlib.pyplot as plt
@@ -449,11 +492,7 @@ def plot_single_bars(
     if legend_label is not None:
         ax.legend(fontsize=legend_fontsize)
     fig.tight_layout()
-    if save_path is not None:
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=dpi, transparent=transparent)
-        plt.close(fig)
-    return fig
+    return _finalize_figure(fig, save_path=save_path, dpi=dpi, transparent=transparent, show=show, close=close)
 
 
 def plot_grouped_bars(
@@ -469,6 +508,8 @@ def plot_grouped_bars(
     transparent=False,
     legend_fontsize=14,
     dpi=150,
+    show=False,
+    close=True,
 ):
     """Plot a paired log-scale bar chart comparing two series."""
     import matplotlib.pyplot as plt
@@ -487,11 +528,7 @@ def plot_grouped_bars(
     ax.grid(axis="y", which="both", linestyle="--", linewidth=0.6)
     ax.legend(fontsize=legend_fontsize)
     fig.tight_layout()
-    if save_path is not None:
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=dpi, transparent=transparent)
-        plt.close(fig)
-    return fig
+    return _finalize_figure(fig, save_path=save_path, dpi=dpi, transparent=transparent, show=show, close=close)
 
 
 def plot_trajectory_error_comparison(
@@ -506,6 +543,8 @@ def plot_trajectory_error_comparison(
     save_xyz_path=None,
     save_v_path=None,
     dpi=150,
+    show=False,
+    close=True,
 ):
     """Compare ESSOS and reference trajectories in position (and optional velocity) over time."""
     import matplotlib.pyplot as plt
@@ -547,10 +586,7 @@ def plot_trajectory_error_comparison(
     xyz_ax.set_ylabel(r"Relative $x,y,z$ Error")
     xyz_ax.set_yscale("log")
     xyz_fig.tight_layout()
-    if save_xyz_path is not None:
-        Path(save_xyz_path).parent.mkdir(parents=True, exist_ok=True)
-        xyz_fig.savefig(save_xyz_path, dpi=dpi)
-        plt.close(xyz_fig)
+    _finalize_figure(xyz_fig, save_path=save_xyz_path, dpi=dpi, show=False, close=False)
 
     if v_ax is not None:
         v_ax.legend()
@@ -558,9 +594,13 @@ def plot_trajectory_error_comparison(
         v_ax.set_ylabel(velocity_ylabel)
         v_ax.set_yscale("log")
         v_fig.tight_layout()
-        if save_v_path is not None:
-            Path(save_v_path).parent.mkdir(parents=True, exist_ok=True)
-            v_fig.savefig(save_v_path, dpi=dpi)
+        _finalize_figure(v_fig, save_path=save_v_path, dpi=dpi, show=False, close=False)
+
+    if show:
+        maybe_show()
+    if close:
+        plt.close(xyz_fig)
+        if v_fig is not None:
             plt.close(v_fig)
 
     return avg_xyz_errors, avg_v_errors
