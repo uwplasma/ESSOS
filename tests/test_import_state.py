@@ -8,10 +8,12 @@ import pytest
 
 CODE = """
 import json, os, jax, jaxlib.version
+{setup}
 jaxlib.version.__version__ = {version!r}  # after jax's own version check, before ESSOS reads it
 before = dict(os.environ)
 import essos, essos.dynamics
 print(json.dumps(dict(x64=jax.config.jax_enable_x64, cache=jax.config.jax_compilation_cache_dir,
+                      limit=jax.config.jax_persistent_cache_min_compile_time_secs,
                       devices=jax.config.jax_num_cpu_devices, environ=dict(os.environ) == before)))
 """
 DEFAULT = "default"  # essos/xla in the user cache directory of a fresh home
@@ -26,8 +28,8 @@ def _user_cache(home):
                         f"cpus-{_cpus()}")
 
 
-def _import_state(env, version="0.12.1"):
-    out = subprocess.run([sys.executable, "-c", CODE.format(version=version)], env=env, capture_output=True,
+def _import_state(env, version="0.12.1", setup=""):
+    out = subprocess.run([sys.executable, "-c", CODE.format(version=version, setup=setup)], env=env, capture_output=True,
                          text=True, timeout=300)
     assert out.returncode == 0, out.stderr[-2000:]
     return json.loads(out.stdout.strip().splitlines()[-1]), out.stderr
@@ -37,7 +39,8 @@ def _clean_env(tmp_path):
     """The test's environment without cache settings, with a fresh home: JAX_COMPILATION_CACHE_DIR (as CI sets) is
     one a user would have chosen, and is left as it is by ESSOS, so it is removed here."""
     env = {k: v for k, v in os.environ.items()
-           if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS", "JAX_COMPILATION_CACHE_DIR", "XDG_CACHE_HOME")}
+           if k not in ("ESSOS_XLA_CACHE", "XLA_FLAGS", "JAX_COMPILATION_CACHE_DIR", "XDG_CACHE_HOME",
+                        "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS")}
     env.update(JAX_PLATFORMS="cpu", ESSOS_CPU_DEVICES="2", HOME=str(tmp_path / "home"))
     (tmp_path / "home").mkdir(exist_ok=True)
     return env
@@ -58,7 +61,24 @@ def test_import_sets_float64_and_gates_the_compile_cache_on_jaxlib(version, sett
         env["ESSOS_XLA_CACHE"] = named if setting == "named" else setting
     state, _ = _import_state(env, version)
     expected = {"named": named, DEFAULT: _user_cache(env["HOME"])}.get(cache, cache)
-    assert state == dict(x64=True, cache=expected, devices=2, environ=True)
+    assert state == dict(x64=True, cache=expected, limit=0.0 if expected else 1.0, devices=2, environ=True)
+
+
+@pytest.mark.parametrize("own, cache, limit", [
+    ({"JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "1"}, "named", 1.0),  # JAX's default, but asked for
+    ({"JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "5"}, "named", 5.0),
+    ({"JAX_COMPILATION_CACHE_DIR": "own"}, "own", 1.0),  # a cache that ESSOS did not set up
+])
+def test_the_users_own_cache_settings_are_kept(own, cache, limit, tmp_path):
+    env = _clean_env(tmp_path) | {"ESSOS_XLA_CACHE": "named"} | own
+    state, _ = _import_state(env)
+    assert (state["cache"], state["limit"]) == (cache, limit)
+
+
+def test_a_cache_limit_set_in_python_is_kept(tmp_path):
+    setup = "jax.config.update('jax_persistent_cache_min_compile_time_secs', 2.0)"
+    state, _ = _import_state(_clean_env(tmp_path) | {"ESSOS_XLA_CACHE": "named"}, setup=setup)
+    assert (state["cache"], state["limit"]) == ("named", 2.0)
 
 
 @pytest.mark.skipif(sys.platform == "darwin" or os.name == "nt", reason="XDG_CACHE_HOME is the Linux convention")
