@@ -4,6 +4,7 @@ from time import time
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+from _comparison_plots import plot_grouped_bars, plot_single_bars
 from jax import block_until_ready
 from simsopt import load
 from simsopt.configs import get_giuliani_data, get_hsx_data, get_ncsx_data, get_w7x_data
@@ -13,7 +14,6 @@ from simsopt.geo import CurveXYZFourier
 
 from essos.coils import Coils, Curves
 from essos.fields import BiotSavart as BiotSavart_essos
-from essos.plot import plot_grouped_bars, plot_single_bars
 
 n_segments = 100
 

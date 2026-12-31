@@ -17,8 +17,9 @@ from essos.plot import (
 config.update("jax_enable_x64", True)
 
 # Input parameters
+model = "GuidingCenterCollisionsMuFixed"  # or "GuidingCenterCollisionsMuAdaptative"
 tmax = 1.0e-4
-dt = 1.0e-14
+dt = 1.0e-14 if model.endswith("Adaptative") else 1.0e-8  # time step, the first one if adaptive
 times_to_trace = 1000
 nparticles = 10
 s = 0.25
@@ -52,7 +53,7 @@ species = BackgroundSpecies(
 time0 = time()
 tracing = Tracing(
     field=vmec,
-    model="GuidingCenterCollisionsMuAdaptative",
+    model=model,
     particles=particles,
     maxtime=tmax,
     timestep=dt,

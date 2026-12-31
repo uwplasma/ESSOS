@@ -4,6 +4,7 @@ from time import perf_counter as time
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+from _comparison_plots import plot_grouped_bars, plot_single_bars
 from jax import block_until_ready
 from simsopt.field import BiotSavart as BiotSavart_simsopt
 from simsopt.geo import SurfaceRZFourier as SurfaceRZFourier_SIMSOPT
@@ -11,7 +12,6 @@ from simsopt.objectives import SquaredFlux as SquaredFlux_SIMSOPT
 
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart, Vmec
-from essos.plot import maybe_show, plot_grouped_bars, plot_single_bars
 from essos.surfaces import B_on_surface
 from essos.surfaces import SquaredFlux as SquaredFlux_ESSOS
 from essos.surfaces import SurfaceRZFourier as SurfaceRZFourier_ESSOS
@@ -101,7 +101,6 @@ plot_single_bars(
     ylim=(1e-14, 1e-10),
     transparent=True,
     save_path=os.path.join(output_dir, "comparisons_surfaces_error.pdf"),
-    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -112,6 +111,5 @@ plot_grouped_bars(
     transparent=True,
     legend_fontsize=12,
     save_path=os.path.join(output_dir, "comparisons_surfaces_time.pdf"),
-    close=False,
 )
-maybe_show(close_all=True)
+plt.show()

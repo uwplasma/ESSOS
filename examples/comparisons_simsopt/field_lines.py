@@ -4,6 +4,12 @@ from time import time
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+from _comparison_plots import (
+    plot_grouped_bars,
+    plot_single_bars,
+    plot_trajectory_error_comparison,
+    tolerance_labels,
+)
 from diffrax import Dopri5
 from jax import block_until_ready
 from simsopt import load
@@ -12,13 +18,6 @@ from simsopt.field import compute_fieldlines
 from essos.coils import Coils
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart as BiotSavart_essos
-from essos.plot import (
-    maybe_show,
-    plot_grouped_bars,
-    plot_single_bars,
-    plot_trajectory_error_comparison,
-    tolerance_labels,
-)
 
 plt.rcParams.update({"font.size": 18})
 
@@ -112,7 +111,6 @@ plot_grouped_bars(
     ylabel="Computation time (s)",
     ylim=(1e0, 1e2),
     save_path=os.path.join(output_dir, "comparisons_fl_times.pdf"),
-    close=False,
 )
 avg_xyz_errors, _ = plot_trajectory_error_comparison(
     times_essos_array,
@@ -122,7 +120,6 @@ avg_xyz_errors, _ = plot_trajectory_error_comparison(
     time_scale=1.0,
     time_xlabel="Time (a.u.)",
     save_xyz_path=os.path.join(output_dir, "comparisons_fl_error_xyz.pdf"),
-    close=False,
 )
 plot_single_bars(
     labels,
@@ -132,6 +129,5 @@ plot_single_bars(
     bar_width=0.4,
     legend_label=r"x,y,z",
     save_path=os.path.join(output_dir, "comparisons_fl_error.pdf"),
-    close=False,
 )
-maybe_show(close_all=True)
+plt.show()

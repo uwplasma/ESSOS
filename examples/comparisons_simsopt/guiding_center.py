@@ -4,6 +4,12 @@ from time import time
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+from _comparison_plots import (
+    plot_energy_error_comparison,
+    plot_grouped_bars,
+    plot_trajectory_error_comparison,
+    tolerance_labels,
+)
 from diffrax import Dopri5
 from jax import block_until_ready, random
 from simsopt import load
@@ -13,13 +19,6 @@ from essos.coils import Coils
 from essos.constants import ELEMENTARY_CHARGE, ONE_EV, PROTON_MASS
 from essos.dynamics import Particles, Tracing
 from essos.fields import BiotSavart as BiotSavart_essos
-from essos.plot import (
-    maybe_show,
-    plot_energy_error_comparison,
-    plot_grouped_bars,
-    plot_trajectory_error_comparison,
-    tolerance_labels,
-)
 
 plt.rcParams.update({"font.size": 18})
 
@@ -147,7 +146,6 @@ plot_energy_error_comparison(
     relative_energy_error_SIMSOPT_array,
     trace_tolerance_array,
     save_path=os.path.join(output_dir, "comparisons_gc_error_energy.pdf"),
-    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -156,7 +154,6 @@ plot_grouped_bars(
     ylabel="Computation time (s)",
     ylim=(1e0, 1e2),
     save_path=os.path.join(output_dir, "comparisons_gc_times.pdf"),
-    close=False,
 )
 avg_xyz_errors, avg_vpar_errors = plot_trajectory_error_comparison(
     times_essos_array,
@@ -166,7 +163,6 @@ avg_xyz_errors, avg_vpar_errors = plot_trajectory_error_comparison(
     velocity_ylabel=r"Relative $v_\parallel$ Error",
     save_xyz_path=os.path.join(output_dir, "comparisons_gc_error_xyz.pdf"),
     save_v_path=os.path.join(output_dir, "comparisons_gc_error_vpar.pdf"),
-    close=False,
 )
 plot_grouped_bars(
     labels,
@@ -177,6 +173,5 @@ plot_grouped_bars(
     ylabel="Time-averaged relative error",
     ylim=(1e-6, 1e-1),
     save_path=os.path.join(output_dir, "comparisons_gc_error.pdf"),
-    close=False,
 )
-maybe_show(close_all=True)
+plt.show()
