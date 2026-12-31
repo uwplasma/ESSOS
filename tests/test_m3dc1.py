@@ -210,6 +210,42 @@ def test_a_table_takes_one_bound_as_an_array(tmp_path, bound):
     np.testing.assert_array_equal(limits, given)
 
 
+def test_the_grid_is_refined_and_lists_every_triangle():
+    """A fan of 40 thin triangles shares one corner: the cells away from it hold few, and none misses its triangle."""
+    n = 40
+    w = np.pi / n
+    fan = np.array([[np.sin(w), np.sin(w), np.cos(w), 2 * w * k, 2., 0.] for k in range(n)])
+    fan[:, 4:] -= np.sin(w) * np.c_[np.cos(fan[:, 3]), np.sin(fan[:, 3])]
+    origin, step, shape, first, members = m3dc1._cells(fan, max_cells=2**14)
+    coarse = m3dc1._cells(fan, most=n)[1]
+    assert step < coarse and 4 * shape.prod() > 2**14
+    weights = np.random.default_rng(0).dirichlet(np.ones(3), 200)
+    for k, corners in enumerate(m3dc1._vertices(fan)):
+        i, j = np.floor((weights @ corners - origin) / step).astype(int).T
+        assert all(k in members[first[c]:first[c + 1]] for c in j * shape[0] + i)
+
+
+def test_straight_runs_and_an_unread_electric_field(tmp_path):
+    """itor = 0 has no toroidal angle: b_cyl gives B along the axis as F, and the Cartesian field and table refuse."""
+    path, (R, Z) = equilibrium_run(tmp_path, itor=0, rzero=2.), inside()
+    run = M3DC1(path)
+    np.testing.assert_allclose(run.b_cyl(R, 0.4, Z)[1], I(R, Z), rtol=1e-10)
+    for refused in (lambda: run.B(jnp.array([R[0], 0., Z[0]])), lambda: m3dc1.field(path)):
+        with pytest.raises(ValueError, match="straight cylinder"):
+            refused()
+    with pytest.raises(ValueError, match="electric=True"):
+        run.E(jnp.array([R[0], 0., Z[0]]))
+
+
+def test_guiding_centre_quantities(tmp_path):
+    """One Jacobian gives what the generic methods of the field give one by one."""
+    run = M3DC1(equilibrium_run(tmp_path))
+    x = jnp.array([v[0] for v in (inside()[0], [0.], inside()[1])])
+    for got, expected in zip(run.gc_quantities(x), super(M3DC1, run).gc_quantities(x)):
+        np.testing.assert_allclose(got, expected, rtol=1e-10, atol=1e-10)
+    np.testing.assert_array_equal(run.to_xyz(x), x)
+
+
 @pytest.mark.parametrize("kind", ["complex", "3d"])
 def test_stored_f_gives_its_phi_derivative(tmp_path, kind):
     """Files before version 35 hold f: f' = d f / d phi enters B_R and B_Z."""
