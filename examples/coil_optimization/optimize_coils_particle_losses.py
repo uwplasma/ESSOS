@@ -94,9 +94,10 @@ initial = terms(coils.dofs)
 options = dict(jac=True, method="L-BFGS-B", options={"maxfun": MAX_EVALUATIONS})
 # The control continues from the same coils without the particle term: what it changes is not due to that term.
 control = minimize(jax.jit(jax.value_and_grad(fit)), coils.dofs, **options)
-# The particle loss is divided by its initial size, so that one LOSS_WEIGHT serves them all.
+# The particle loss is divided by its initial size, so that one LOSS_WEIGHT serves them all. A loss that starts at zero,
+# such as an iota target already met, is not scaled.
 result = minimize(jax.jit(jax.value_and_grad(loss)), coils.dofs,
-                  args=(LOSS_WEIGHT / abs(float(initial[1])),), **options)
+                  args=(LOSS_WEIGHT / (abs(float(initial[1])) or 1.0),), **options)
 without, final = (terms(jnp.asarray(r.x)) for r in (control, result))
 print(f"{control.nfev} + {result.nfev} evaluations, {time() - start:.1f} s")
 print(f"  {'':<16s}{'initial':>12s}{'without term':>14s}{'with term':>12s}")
