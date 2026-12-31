@@ -68,13 +68,11 @@ symmetries, so the pair penalties are computed for pairs that contain a base
 coil and weighted to give the sum over all pairs $i < j$. This is done in
 `loss_coil_separation` and `loss_linkingnumber`; when $n_{fp}(1 + \text{stellsym}) \le 2$
 every pair $i < j$ is used with weight 1, and a supplied `candidates` set is used
-as given. `loss_coil_surface_distance` has no such weight and no surface-area
-weight: it sums over the base coils only, each against all points of the surface
-it is given, as a plain mean over the surface grid, so it is not the sum over all
-coils. For a boundary that covers the full torus the symmetry makes this a
-approximately a constant multiple of the sum over all coils; for a partial surface a base coil
-can be nearest to a part of the boundary that is not sampled, and the penalty
-misses it. The surface-distance and separation terms have units m$^3$ and m$^4$ before the
+as given. `loss_coil_surface_distance` sums over the base coils, each against the
+whole torus. A half-period surface is repeated by its field periods and
+stellarator symmetry, and its mean is over the points of the half period, so the
+value is about $2n_{fp}$ times that of a full-torus surface.
+The surface-distance and separation terms have units m$^3$ and m$^4$ before the
 case-file normalization below. The block arguments bound memory for large coil
 sets.
 

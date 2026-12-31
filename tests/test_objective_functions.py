@@ -872,6 +872,8 @@ def test_alpha_loss_objective_closed_form():
         np.log10((np.exp(-0.2) + np.exp(-0.3)) / 99 + 1 / 25000) + 1 - np.log10(0.02 + 1 / 25000))
     # one of 50 lost at tmax without decay: L(tmax) = M, where both branches give -log10(tmax)
     assert float(alpha_loss_objective(np.r_[0.1, -np.ones(49)], tau=1e9)) == pytest.approx(1.0)
+    at, below = (float(alpha_loss_objective([0.05], target=np.exp(-0.5) + d)) for d in (0, 1e-12))
+    assert (at, below) == pytest.approx((-np.log10(0.05), 1.0))  # the forms differ at equality unless t_M = tmax
     g = jax.grad(alpha_loss_objective)(jnp.asarray(t))
     assert float(g[2]) == pytest.approx(-1 / (0.03 * np.log(10)))
 
@@ -905,6 +907,32 @@ def test_net_force_between_coaxial_loops_matches_the_elliptic_integral_formula()
     np.testing.assert_allclose(force[0], [0, 0, exact], atol=1e-9 * exact)
     np.testing.assert_allclose(force[1], [0, 0, -exact], atol=1e-9 * exact)
     np.testing.assert_allclose(torque, 0, atol=1e-9 * exact)
+
+
+@pytest.mark.parametrize("stellsym", [True, False])
+@pytest.mark.parametrize("range_torus", ["half period", "full torus"])
+def test_coil_surface_loss_sees_the_images_of_a_coil_across_the_symmetry_plane(range_torus, stellsym):
+    """A tilted, off-midplane base coil at phi = -30 degrees is farther than the limit from the half period
+    0 < phi < 90 degrees, but one image is not: the loss is the explicit sum over all images."""
+    from essos.coils import Coils, Curves
+    from essos.surfaces import SurfaceRZFourier
+    surface = SurfaceRZFourier(jnp.array([1.0, 0.2]), jnp.array([0.0, 0.2]), nfp=2, mpol=1, ntor=0, ntheta=24, nphi=24,
+                               range_torus=range_torus)
+    c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
+    dofs = jnp.array([[[c, 0.0, 0.42 * c], [-s, 0.0, -0.42 * s], [0.03, 0.42, 0.05]]])
+    coils = lambda d: Coils(Curves(d, 40, 2, stellsym), jnp.ones(1))
+    base, speed = np.asarray(coils(dofs).gamma[0]), np.linalg.norm(coils(dofs).gamma_dash[0], axis=-1)
+    images = [base * [a, a * b, b] for a in (1, -1) for b in (1, -1)]
+    points = np.asarray(surface.gamma).reshape(-1, 3)
+    distances = np.linalg.norm(np.array(images)[:, :, None] - points, axis=-1)
+    assert distances.min() < 0.25 and (range_torus == "full torus" or distances[0].min() > 0.3)
+    used = distances if range_torus == "half period" else distances[:1]
+    expected = np.sum(np.mean(np.maximum(0.3 - used, 0) ** 2 * speed[:, None], axis=(1, 2)))
+    loss = jax.jit(lambda d: objf.loss_coil_surface_distance(coils(d), surface, 0.3))
+    assert expected > 0
+    np.testing.assert_allclose(loss(dofs), expected, rtol=1e-12)
+    step = 1e-6 * jnp.cos(jnp.arange(dofs.size)).reshape(dofs.shape)
+    np.testing.assert_allclose(jnp.vdot(jax.grad(loss)(dofs), step), (loss(dofs + step) - loss(dofs - step)) / 2, rtol=1e-6)
 
 
 def test_coil_surface_distance_is_the_closest_point_distance():

@@ -188,6 +188,8 @@ def _make_curves_like(curves: Curves, dofs_new, nfp: int, stellsym: bool):
 def perturb_curves(curves, sampler:GaussianSampler, key=None, perturbation_type="systematic"):
     """
     Apply a perturbation to curves or coils and return the perturbed object.
+    Fourier coils are refitted at their own order, so the amplitude they keep can be below ``sampler.sigma``,
+    most of all at low order and short ``length_scale``.
 
     Args:
         curves: Curves, Coils, or DiscretizedCoils to be perturbed.
