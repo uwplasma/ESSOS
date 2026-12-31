@@ -371,6 +371,23 @@ def test_the_optimization_function_is_what_the_case_file_runs(tmp_path, monkeypa
     assert optimize_coils_for_wout(str(WOUT), **keys)[1]["loss_final"] == again["loss_final"]
 
 
+def test_more_fourier_modes_do_not_raise_the_normal_field():
+    """Raising the order from the coils of the order below never raises the objective, and at orders 4, 6 and 8 the
+    mean |B.n|/|B| on the boundary does not rise either."""
+    from essos.objective_functions import optimize_coils_for_wout
+
+    keys = dict(coils_per_half_period=2, segments=48, start_order=4)
+    summaries = [optimize_coils_for_wout(str(WOUT), order=n, **keys)[1] for n in (4, 6, 8)]
+    normal_field = [s["mean_abs_B_dot_n_over_B"] for s in summaries]
+    assert all(s["success"] for s in summaries)
+    assert normal_field[0] >= normal_field[1] >= normal_field[2]
+    history = summaries[2]["history"].sum(axis=1)
+    assert np.all(np.diff(history) <= 0) and len(history) == summaries[2]["iterations"] + 1
+    np.testing.assert_allclose(history[:summaries[0]["iterations"] + 1][-1], summaries[0]["loss_final"], rtol=1e-6)
+    with pytest.raises(ValueError, match="start_order"):
+        optimize_coils_for_wout(str(WOUT), order=3, start_order=4)
+
+
 def test_the_force_arclength_and_net_load_penalties_enter_the_objective_and_the_summary(capsys):
     """Each optional penalty is a finite, positive term of the objective, the summary reports the loads, and
     print_coil_summary writes one line per figure of merit."""

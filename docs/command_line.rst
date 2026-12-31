@@ -326,9 +326,9 @@ scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size
 
 ``[optimize]``
 
-=======================  =======================  ====  =========================================================================================================
+=======================  =======================  ====  =======================================================================================================================
 key                      default                  unit  meaning
-=======================  =======================  ====  =========================================================================================================
+=======================  =======================  ====  =======================================================================================================================
 coils_per_half_period    4                              coils optimized for the wout boundary, per half field period
 order                    5                              Fourier modes of each coil coordinate
 segments                 100                            points along each coil
@@ -350,8 +350,9 @@ arclength_weight         0                              weight of the variance o
 force_weight             0                              weight of the force per unit length penalty
 net_force_weight         0                              weight of the net force penalty
 net_torque_weight        0                              weight of the net torque penalty
-max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search can end past it
-=======================  =======================  ====  =========================================================================================================
+max_evaluations          2000                           L-BFGS-B evaluations of the objective and its gradient at each order; a soft limit, since a line search can end past it
+start_order              none                           optimize at this order first, then raise it by two up to order, each from the coils of the order below
+=======================  =======================  ====  =======================================================================================================================
 
 ``[trace]``
 

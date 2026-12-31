@@ -812,7 +812,8 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                             max_net_force_N=None, max_net_torque_N_m=None, conductor_radius_m=None,
                             length_weight=1.0, curvature_weight=1.0, coil_distance_weight=1.0,
                             surface_distance_weight=1.0, arclength_weight=0.0, force_weight=0.0,
-                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=200, progress=None):
+                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=2000, start_order=None,
+                            progress=None):
     """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
 
     ``wout`` is a wout file or a ``Vmec``. ``coils_per_half_period`` base coils of ``order`` Fourier modes and
@@ -824,10 +825,13 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     radius ``conductor_radius_m``) and the net force and torque on a coil above ``max_net_force_N`` and
     ``max_net_torque_N_m`` are penalized, each dimensionless and zero once met and weighted by its
     ``*_weight`` (0 turns it off); each penalty acts 5% inside its limit, since a quadratic penalty leaves a small
-    violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its
-    gradient. Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2,
-    length 3 pi times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and
-    with the magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
+    violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its gradient at each order,
+    and the default lets it stop by itself. ``start_order`` optimizes at that order first and then raises the order by two
+    up to ``order``, each time from the coils of the order below, so that more Fourier modes cannot end with a higher
+    objective. By default the circles are optimized at ``order`` directly. Unset sizes follow the major radius R and
+    the on-axis field B of the equilibrium: minor radius R / 2, length 3 pi times the minor radius, curvature 5 / R,
+    distances R / 10 and 3 R / 10, conductor radius R / 20, and with the magnetic pressure P = B^2 / (2 mu_0) force P R,
+    net force P R^2 and net torque P R^3 / 10.
 
     If provided, ``progress(iteration, evaluations, loss)`` receives the initial point (iteration zero) and
     each accepted step. Evaluations include line search trials. The summary records the optimizer's
@@ -844,7 +848,6 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
 
     from essos.coils import Coils, CreateEquallySpacedCurves
     from essos.fields import Vmec
-    from essos.losses import custom_loss
     from essos.surfaces import SurfaceRZFourier
 
     vmec = Vmec(wout) if isinstance(wout, (str, os.PathLike)) else wout
@@ -863,7 +866,10 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     major = R if major_radius_m is None else major_radius_m
     surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
     torus = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30 * vmec.nfp)
-    curves = CreateEquallySpacedCurves(coils_per_half_period, order, major, minor, n_segments=segments,
+    if start_order is not None and not 1 <= start_order <= order:
+        raise ValueError(f"start_order must be between 1 and order = {order}, got {start_order}")
+    orders = [order] if start_order is None else [*range(start_order, order, 2), order]
+    curves = CreateEquallySpacedCurves(coils_per_half_period, orders[0], major, minor, n_segments=segments,
                                        nfp=vmec.nfp, stellsym=True)
 
     # A quadratic penalty leaves a small violation at its optimum: each acts 5% inside its limit so the limit holds.
@@ -892,15 +898,6 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
             out[-2], out[-1] = net_force_weight * hinge(F, F0), net_torque_weight * hinge(T, T0)
         return jnp.stack(out)
 
-    loss = custom_loss(lambda field, surface, torus: jnp.sum(terms(field, surface, torus)), "field", surface=surface,
-                       torus=torus)
-    loss.dependencies = {"field": BiotSavart(Coils(curves=curves, currents=[1.0] * coils_per_half_period))}
-
-    def total(x):
-        t = terms(loss.dofs_to_pytree(x)["field"], surface, torus)
-        return jnp.sum(t), t
-
-    value_and_grad = jax.jit(jax.value_and_grad(total, has_aux=True))
     history, evaluations = [], 0
     last = None
 
@@ -909,20 +906,33 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
         if progress is not None:
             progress(len(history) - 1, evaluations, float(history[-1].sum()))
 
-    def fun(x):
-        nonlocal evaluations, last
-        (value, last), grad = value_and_grad(jnp.asarray(x))
-        evaluations += 1
-        if evaluations == 1:
-            record(x)
-        return float(value), np.asarray(grad)
+    coils = Coils(curves=curves, currents=[1.0] * coils_per_half_period)
+    for n in orders:
+        coils.curves.order = n  # pads the coils of the order below with zeros
+        coils = Coils(curves=coils.curves, currents=coils.dofs_currents_raw)
 
-    result = minimize(fun, loss.starting_dofs, jac=True, method="L-BFGS-B", options={"maxfun": max_evaluations},
-                      callback=record)
-    if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
-        raise RuntimeError(f"coil optimization failed after {result.nfev} evaluations: loss {result.fun}, "
-                           f"{result.message}")
-    coils = currents_for_wout(loss.dofs_to_pytree(result.x)["field"].coils, vmec)
+        @jax.jit
+        def value_and_grad(x, coils=coils):
+            def total(x):
+                t = terms(BiotSavart(coils.with_dofs(x)), surface, torus)
+                return jnp.sum(t), t
+            return jax.value_and_grad(total, has_aux=True)(x)
+
+        def fun(x):
+            nonlocal evaluations, last
+            (value, last), grad = value_and_grad(jnp.asarray(x))
+            evaluations += 1
+            if evaluations == 1:
+                record(x)
+            return float(value), np.asarray(grad)
+
+        result = minimize(fun, np.asarray(coils.dofs), jac=True, method="L-BFGS-B",
+                          options={"maxfun": max_evaluations}, callback=record)
+        if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
+            raise RuntimeError(f"coil optimization failed after {evaluations} evaluations: loss {result.fun}, "
+                               f"{result.message}")
+        coils = coils.with_dofs(jnp.asarray(result.x))
+    coils = currents_for_wout(coils, vmec)
     history = np.asarray(history)
     names = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance",
              "arclength variation", "force", "net force", "net torque")
@@ -936,8 +946,8 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                    "coil_distance_weight": coil_distance_weight, "surface_distance_weight": surface_distance_weight,
                    "arclength_weight": arclength_weight, "force_weight": force_weight,
                    "net_force_weight": net_force_weight, "net_torque_weight": net_torque_weight,
-                   "max_evaluations": max_evaluations},
+                   "max_evaluations": max_evaluations, "start_order": start_order},
         "success": bool(result.success), "message": str(result.message),
-        "evaluations": int(result.nfev), "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
+        "evaluations": evaluations, "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
         "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
         **coil_summary(coils, vmec, radius), "history": history}

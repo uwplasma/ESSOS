@@ -168,8 +168,10 @@ guiding-centre model unless a full-orbit `model` is passed.
 `coils_per_half_period` (default 4) circles of $n$ Fourier modes (`order`,
 default 5) sampled at `segments` (default 100) points, with major radius
 $R$ and minor radius $R/2$ unless set, repeated by the field periods and
-stellarator symmetry. It runs L-BFGS-B for at most `max_evaluations` (default
-200) evaluations of the objective and its gradient on
+stellarator symmetry. With `start_order` it optimizes at that order first and
+raises the order by two up to `order`, each time from the coils of the order
+below. At each order it runs L-BFGS-B for at most `max_evaluations` (default
+2000, which lets it stop by itself) evaluations of the objective and its gradient on
 
 $$
 J = \Big\langle\frac{|\mathbf B\cdot\mathbf n|}{|\mathbf B|}\Big\rangle + \sum_k w_k\,\mathcal P_k,

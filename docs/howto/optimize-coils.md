@@ -60,6 +60,20 @@ same report: ``|B.n|/|B|``, lengths, curvature, exact coil-coil distance,
 coil-plasma distance, linking number and forces.
 The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
+### Use more Fourier modes
+
+From circles, a high order can stop in a poorer minimum than a low one. Set
+`start_order` to optimize at a low order first and start each higher order from
+those coils, so the objective cannot rise with the order:
+
+```python
+coils, summary = optimize_coils_for_wout(wout, order=8, start_order=4, max_length_m=47.0)
+```
+
+Once the modes suffice, the coil length sets the remaining normal field.
+`optimize_coils_fourier_order.py` in `examples/coil_optimization` compares this
+with a start from circles, with the length as an input.
+
 ### Select coil variables
 
 Use `coils.free_dofs` to vary a subset of the names in `coils.dof_names`.

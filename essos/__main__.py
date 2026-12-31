@@ -148,8 +148,11 @@ SCHEMA = {
         "net_torque_weight": Key("weight", Library("optimize_coils_for_wout", "net_torque_weight"), "",
                                  "weight of the net torque penalty"),
         "max_evaluations": Key("count", Library("optimize_coils_for_wout", "max_evaluations"), "",
-                               "L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search "
-                               "can end past it"),
+                               "L-BFGS-B evaluations of the objective and its gradient at each order; a soft limit, since a "
+                               "line search can end past it"),
+        "start_order": Key("count", Library("optimize_coils_for_wout", "start_order"), "",
+                           "optimize at this order first, then raise it by two up to order, each from the coils of the "
+                           "order below"),
     },
     "trace": {
         "s": Key("s", 0.25, "", "start surface s = psi / psi_edge: 0 axis, 1 boundary; a list is dealt to the particles "
