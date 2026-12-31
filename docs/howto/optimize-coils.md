@@ -64,9 +64,10 @@ The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
 From circles, a high order can stop in a poorer minimum than a low one.
 `optimize_coils_for_wout` therefore optimizes at order 4 first and raises the
-order by two up to `order`, each time from the coils of the order below. The
-objective then cannot rise with the order, which does not mean that it always
-falls.
+order by two up to `order`, each time from the coils of the order below. Within
+one run the objective then cannot rise from one order to the next, which does
+not mean that it always falls. Runs with different `order` can take different
+paths (4, 5 for order 5 and 4, 6 for order 6), so this does not hold between them.
 
 ```python
 coils, summary = optimize_coils_for_wout(wout, order=8, max_length_m=47.0)                 # orders 4, 6, 8

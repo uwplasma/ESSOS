@@ -2,7 +2,8 @@
 
 An optimization started from circles at a high order can stop in a poorer minimum than one at a lower order.
 ``optimize_coils_for_wout`` therefore optimizes at ``start_order`` first and starts each higher order from those coils, so
-the objective cannot rise with the order. It takes more evaluations, and a start from circles can still do as well.
+the objective cannot rise from one order to the next within this run. A run to another ORDER can take another path.
+It takes more evaluations, and a start from circles can still do as well.
 Once the coils have enough modes their length sets how small B.n/|B| gets: change MAX_LENGTH to see it.
 The order-by-order run as a case file: ``examples/input_files/optimize_coils_fourier_order.toml``.
 """

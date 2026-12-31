@@ -287,8 +287,8 @@ file calls. The trace defaults are 500 particles, 10 ms and the start surface ``
 major radius ``R`` of the boundary in the wout: coils of minor radius
 ``R / 2``, curvature below ``5 / R``, coil-coil distance above ``R / 10`` and coil-boundary distance above
 ``3 R / 10``. Coils are penalized above 1.5 times the length of the initial circles: on the reactor-scale QA case
-the mean ``|B.n|/|B|`` after 200 evaluations is 1.0e-2 with the length of the circles as the limit, 7.5e-4 with 1.5
-times it and 3.2e-4 without a limit, where the coils grow to 53-59 m. These suit an aspect ratio of about 6; for
+the mean ``|B.n|/|B|`` with the other defaults is 1.4e-2 with the length of the circles as the limit, 1.07e-3 with 1.5
+times it and 6.9e-5 without a limit, where the coils grow to 68-73 m and the run ends at the evaluation limit. These suit an aspect ratio of about 6; for
 compact (aspect ratio below 4) or very elongated configurations set the radii and distances explicitly. After the
 optimization the currents are scaled so that the mean ``|B|`` on the magnetic axis is that of the wout.
 

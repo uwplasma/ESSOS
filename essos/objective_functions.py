@@ -829,8 +829,9 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     ``*_weight`` (0 turns it off); each penalty acts 5% inside its limit, since a quadratic penalty leaves a small
     violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its gradient at each order,
     and stops once 50 steps together lower the objective by less than 0.1%. ``start_order`` optimizes at that order
-    first and then raises the order by two up to ``order``, each time from the coils of the order below, so that more
-    Fourier modes cannot end with a higher objective. ``start_order=order`` optimizes the circles at ``order`` directly.
+    first and then raises the order by two up to ``order``, each time from the coils of the order below, so that the
+    objective cannot rise from one order to the next within a run. Runs with different ``order`` can take different
+    paths, such as 4, 5 and 4, 6, and are not bound by this. ``start_order=order`` optimizes the circles at ``order`` directly.
     For a quick run lower ``max_evaluations`` (such as 200) or ``order``.
     Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2, length 3 pi
     times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and with the
