@@ -157,3 +157,4 @@ for nfp, curves_stel, currents_stel, name in configs:
         legend_fontsize=12,
         save_path=os.path.join(output_dir, f"comparisons_coils_time_{name}.pdf"),
     )
+    plt.close("all")

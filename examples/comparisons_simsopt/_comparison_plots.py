@@ -1,4 +1,4 @@
-"""Comparison plots shared by the SIMSOPT scripts in this folder. Figures stay open for ``plt.show()``."""
+"""Comparison plots shared by the SIMSOPT scripts in this folder. Each script shows or closes the figures."""
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
