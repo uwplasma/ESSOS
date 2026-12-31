@@ -1,5 +1,6 @@
 """The M3D-C1 reader on a generated two-element output: the reduced quintic holds any quartic exactly."""
 import math
+from types import SimpleNamespace
 
 import h5py
 import jax
@@ -7,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from essos import m3dc1
 from essos.m3dc1 import M3DC1, monomials
 
 psi = lambda R, Z: (R**2 - 4)**2 / 8 + 0.3 * R**2 * Z**2 - 0.1 * Z**3 * R  # quartic, as is F = I
@@ -181,6 +183,55 @@ def test_field_table_matches_the_run(tmp_path):
                                              for xi, eta in ((-b, 0 * a), (a, 0 * a), (0 * a, c))]))
     for run, (R, Z) in ((M3DC1(path), (R, Z)), (M3DC1(stellarator_run(tmp_path)), MAP(R, Z))):
         np.testing.assert_allclose(_extent(run), [[R.min(), R.max()], [Z.min(), Z.max()]], atol=1e-12)
+
+
+def equilibrium_run(tmp_path, **attrs):
+    return write_run(tmp_path / "C1.h5", attrs, {"equilibrium": dict(psi=fit(psi), I=fit(I))})
+
+
+def test_text_attributes_are_ignored(tmp_path):
+    assert M3DC1(equilibrium_run(tmp_path, title="example")).itor == 1
+
+
+def test_an_integer_unit_scale_is_no_scale(tmp_path):
+    path = equilibrium_run(tmp_path)
+    R, Z = inside()
+    np.testing.assert_array_equal(M3DC1(path, scale=1, phase=0).b_cyl(R, 0., Z), M3DC1(path).b_cyl(R, 0., Z))
+    with pytest.raises(ValueError, match="linear time slice"):
+        jax.grad(lambda s: M3DC1(path, scale=s).b_cyl(R[0], 0., Z[0])[0])(1.)
+
+
+@pytest.mark.parametrize("bound", ["R", "Z"])
+def test_a_table_takes_one_bound_as_an_array(tmp_path, bound):
+    R, Z = inside()
+    given = np.array([R.min(), R.max()] if bound == "R" else [Z.min(), Z.max()])
+    table = m3dc1.field(equilibrium_run(tmp_path), nr=4, nz=4, nphi=4, **{bound: given})
+    limits = (table.rmin, table.rmax) if bound == "R" else (table.zmin, table.zmax)
+    np.testing.assert_array_equal(limits, given)
+
+
+def test_a_table_needs_nodes_inside_and_finite_values(tmp_path):
+    path = equilibrium_run(tmp_path)
+    with pytest.raises(ValueError, match="inside the mesh of"):
+        m3dc1.field(path, R=(8., 9.), Z=(8., 9.), nr=4, nz=4, nphi=4)
+    for name in ("psi", "I"):  # B_R and B_Z, or B_phi alone
+        with h5py.File(path, "r+") as f:
+            good = f[f"equilibrium/fields/{name}"][:]
+            f[f"equilibrium/fields/{name}"][:] = np.nan
+        with pytest.raises(ValueError, match="not finite"):
+            m3dc1.field(path, nr=8, nz=8, nphi=4)
+        with h5py.File(path, "r+") as f:
+            f[f"equilibrium/fields/{name}"][:] = good
+
+
+def test_a_table_is_filled_across_the_toroidal_seam(monkeypatch):
+    """Planes 0 and 1 of 8 are outside: plane 7 is the nearest of plane 0, and plane 2 that of plane 1."""
+    def b_cyl(R, phi, Z):
+        plane = np.round(phi * 8 / (2 * np.pi))
+        return (np.where(plane < 2, np.nan, plane),) * 3
+    monkeypatch.setattr(m3dc1, "M3DC1", lambda *args: SimpleNamespace(itor=1, nfp=1, b_cyl=b_cyl))
+    table = m3dc1.field("", R=(1., 2.), Z=(-1., 1.), nr=4, nz=4, nphi=8).table
+    np.testing.assert_allclose(table[:, 1, 1, 0], [7, 2, 2, 3, 4, 5, 6, 7], atol=1e-12)
 
 
 def test_linear_run_adds_the_steady_equilibrium(tmp_path):

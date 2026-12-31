@@ -84,7 +84,7 @@ class M3DC1(MagneticField):
     def __init__(self, path, time=-1, use_f=None, scale=1., phase=0., perturbation_only=False, electric=False):
         import h5py
         with h5py.File(path, "r") as f:
-            p = {k: v.item() for k, v in f.attrs.items() if np.size(v) == 1}
+            p = {k: np.asarray(v).item() for k, v in f.attrs.items() if np.size(v) == 1}
             version, self.itor = p.get("version", 0), int(p.get("itor", 1))
             self.is3d, self.stell = bool(p.get("3d", 0)), bool(p.get("igeometry", 0))
             self.B0, self.L0 = p.get("b0_norm", 1e4) / 1e4, p.get("l0_norm", 100.) / 100.
@@ -92,7 +92,8 @@ class M3DC1(MagneticField):
                 raise ValueError(f"{path}: 3D outputs older than version 1 are not read")
             slice_, eq = f["equilibrium" if time < 0 else f"time_{time:03d}"], f["equilibrium"]
             linear = bool(p.get("linear", 0) or p.get("icomplex", 0)) and time >= 0
-            if not linear and not (isinstance(scale, float) and scale == 1. and phase == 0.):
+            traced = isinstance(scale, jax.core.Tracer) or isinstance(phase, jax.core.Tracer)
+            if not linear and (traced or scale != 1 or phase != 0):
                 raise ValueError("scale and phase act on the perturbation of a linear time slice")
             self.complex, ntor = linear and bool(p.get("icomplex", 0)) and not self.is3d, p.get("ntor", 0)
             self.use_f = bool((self.is3d or self.complex) and (time >= 0 or self.stell) if use_f is None else use_f)
@@ -139,7 +140,7 @@ class M3DC1(MagneticField):
         self.shape, self.most = tuple(int(s) for s in shape), int(np.diff(first).max())
         self.arrays = tree_util.tree_map(jnp.asarray, dict(
             mesh=np.c_[mesh, np.cos(mesh[:, 3]), np.sin(mesh[:, 3])], planes=planes, own=own, base=base, maps=maps,
-            scale=scale, phase=phase, origin=origin, step=step, first=first.astype(np.int32),
+            scale=jnp.asarray(scale, float), phase=jnp.asarray(phase, float), origin=origin, step=step, first=first.astype(np.int32),
             members=members.astype(np.int32), start=None))
         if self.stell:  # the element whose mapped centroid is nearest, on a grid of (phi, R, Z)
             phi = (np.arange(2 * nplanes) + 0.5) * self.period / (2 * nplanes)
@@ -320,12 +321,20 @@ def field(path, time=-1, R=None, Z=None, nr=64, nz=64, nphi=32, **kwargs):
         raise ValueError("A run with itor = 0 is a straight cylinder: use M3DC1.b_cyl")
     if R is None or Z is None:
         lim = _extent(run)
-        R, Z = R or lim[0], Z or lim[1]
+        R, Z = lim[0] if R is None else R, lim[1] if Z is None else Z
     phi, z, r = np.meshgrid(np.arange(nphi) * 2 * np.pi / (run.nfp * nphi), np.linspace(*Z, nz),
                             np.linspace(*R, nr), indexing="ij")
     table = np.stack(run.b_cyl(r, phi, z), -1)
-    out = np.isnan(table[..., 0])
-    table = table[tuple(ndimage.distance_transform_edt(out, return_distances=False, return_indices=True))]
+    out = np.isnan(table).all(-1)
+    if out.all():
+        raise ValueError(f"No node of the box R = {tuple(R)}, Z = {tuple(Z)} m is inside the mesh of {path}")
+    if not np.isfinite(table[~out]).all():
+        raise ValueError(f"{path}: B is not finite at nodes inside the mesh")
+    # The nearest node inside can lie across the toroidal seam.
+    nearest = ndimage.distance_transform_edt(np.tile(out, (3, 1, 1)), return_distances=False, return_indices=True)
+    nearest = nearest[:, nphi:2 * nphi]
+    nearest[0] %= nphi
+    table = table[tuple(nearest)]
     return InterpolatedField(R=R, Z=Z, nfp=run.nfp, table=table)
 
 
