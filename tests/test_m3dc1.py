@@ -469,3 +469,13 @@ def test_stellarator_map_derivatives(tmp_path):
     assert float(f(R)) == pytest.approx(x * y / R, rel=1e-11)
     assert float(jax.grad(f)(R)) == pytest.approx(slope(f), rel=1e-6)
     assert float(jax.grad(jax.grad(f))(R)) == pytest.approx(slope(jax.grad(f)), rel=1e-5)
+
+
+def test_the_axial_position_of_a_straight_run_is_in_metres(tmp_path):
+    """itor = 0 stores the axial coordinate in units of l0_norm, as R and Z: here 2 m."""
+    zeros = np.zeros((4, 4, 20))
+    path = write_run(tmp_path / "C1.h5", {"3d": 1, "itor": 0, "l0_norm": 200.},
+                     {"equilibrium": dict(psi=hermite(fit(quad)), I=zeros)}, PLANES, nplanes=2)
+    (R, Z), z = inside(), 1.2
+    BR = M3DC1(path).b_cyl(2 * R, 2 * z, 2 * Z)[0]
+    np.testing.assert_allclose(BR, -H(z) * derivatives(quad, R, Z)[1], rtol=1e-7, atol=1e-8)
