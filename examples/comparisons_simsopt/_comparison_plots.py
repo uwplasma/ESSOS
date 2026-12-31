@@ -55,24 +55,26 @@ def _finish_bars(fig, ax, labels, ylabel, ylim, save_path, transparent):
 
 def plot_single_bars(labels, values, *, ylabel, ylim=None, bar_width=0.6, legend_label=None, save_path=None,
                      transparent=False):
-    """Plot a single-series log-scale bar chart."""
+    """Plot a single-series log-scale bar chart and return the figure."""
     fig, ax = plt.subplots(figsize=(9, 6))
     ax.bar(np.arange(len(labels)), np.asarray(values, dtype=np.float64), bar_width, label=legend_label,
            color="darkorange", edgecolor="black")
     if legend_label is not None:
         ax.legend(fontsize=14)
     _finish_bars(fig, ax, labels, ylabel, ylim, save_path, transparent)
+    return fig
 
 
 def plot_grouped_bars(labels, values_a, values_b, *, label_a="ESSOS", label_b="SIMSOPT", ylabel, ylim=None,
                       save_path=None, transparent=False, legend_fontsize=14):
-    """Plot a paired log-scale bar chart comparing two series."""
+    """Plot a paired log-scale bar chart comparing two series and return the figure."""
     x = np.arange(len(labels))
     fig, ax = plt.subplots(figsize=(9, 6))
     for offset, values, label, color in ((-0.175, values_a, label_a, "red"), (0.175, values_b, label_b, "blue")):
         ax.bar(x + offset, np.asarray(values, dtype=np.float64), 0.35, label=label, color=color, edgecolor="black")
     ax.legend(fontsize=legend_fontsize)
     _finish_bars(fig, ax, labels, ylabel, ylim, save_path, transparent)
+    return fig
 
 
 def plot_trajectory_error_comparison(times_list, essos_trajectories, ref_trajectories, tolerances, *,

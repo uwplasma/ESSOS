@@ -139,7 +139,7 @@ for nfp, curves_stel, currents_stel, name in configs:
         dB_err += float(jnp.abs(jnp.linalg.norm(res_de) - jnp.linalg.norm(jnp.array(res_ds))))
 
     labels = [r"$B$", r"$B'$", r"$\Gamma$", r"$\Gamma'$", r"$\Gamma''$", r"$\kappa$"]
-    plot_single_bars(
+    single_figure = plot_single_bars(
         labels,
         [abs(B_err), abs(dB_err), abs(gamma_err), abs(gammadash_err), abs(gammadashdash_err), abs(curv_err)],
         ylabel="Absolute error",
@@ -147,7 +147,7 @@ for nfp, curves_stel, currents_stel, name in configs:
         transparent=True,
         save_path=os.path.join(output_dir, f"comparisons_coils_error_{name}.pdf"),
     )
-    plot_grouped_bars(
+    grouped_figure = plot_grouped_bars(
         labels,
         [t_B_e, t_dB_e, t_gamma_e, t_gd_e, t_gdd_e, t_curv_e],
         [t_B_s, t_dB_s, t_gamma_s, t_gd_s, t_gdd_s, t_curv_s],
@@ -157,4 +157,5 @@ for nfp, curves_stel, currents_stel, name in configs:
         legend_fontsize=12,
         save_path=os.path.join(output_dir, f"comparisons_coils_time_{name}.pdf"),
     )
-    plt.close("all")
+    plt.close(single_figure)
+    plt.close(grouped_figure)

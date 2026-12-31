@@ -102,7 +102,7 @@ for nfp, curves_stel, currents_stel, name in configs:
     print(f"Separation loss SIMSOPT: {sep_s}, ESSOS: {sep_e} (rel err {sep_err:.2e})")
 
     labels = [r"$L_\ell$", r"$L_\kappa$", r"$L_\text{sep}$"]
-    plot_single_bars(
+    single_figure = plot_single_bars(
         labels,
         [abs(len_err), abs(curv_err), abs(sep_err)],
         ylabel="Relative error",
@@ -110,7 +110,7 @@ for nfp, curves_stel, currents_stel, name in configs:
         transparent=True,
         save_path=os.path.join(output_dir, f"comparisons_losses_error_{name}.pdf"),
     )
-    plot_grouped_bars(
+    grouped_figure = plot_grouped_bars(
         labels,
         [t_len_e, t_curv_e, t_sep_e],
         [t_len_s, t_curv_s, t_sep_s],
@@ -120,4 +120,5 @@ for nfp, curves_stel, currents_stel, name in configs:
         legend_fontsize=12,
         save_path=os.path.join(output_dir, f"comparisons_losses_time_{name}.pdf"),
     )
-    plt.close("all")
+    plt.close(single_figure)
+    plt.close(grouped_figure)
