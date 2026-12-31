@@ -1,4 +1,7 @@
-"""Compare ESSOS and SIMSOPT field-line tracing in the Landreman-Paul QA coil field, in run time."""
+"""Compare ESSOS and SIMSOPT field-line tracing in the Landreman-Paul QA coil field, in run time.
+
+A related case for the command line: ``essos ../input_files/poincare_coils.toml``.
+"""
 import os
 from time import time
 

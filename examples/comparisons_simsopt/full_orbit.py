@@ -1,4 +1,7 @@
-"""Compare ESSOS and SIMSOPT full-orbit proton tracing in the Landreman-Paul QA coils, in time and energy error."""
+"""Compare ESSOS and SIMSOPT full-orbit proton tracing in the Landreman-Paul QA coils, in time and energy error.
+
+A related case for the command line: ``essos ../input_files/full_orbit_protons.toml``.
+"""
 import os
 from time import time
 

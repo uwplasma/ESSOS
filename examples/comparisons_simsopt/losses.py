@@ -1,4 +1,7 @@
-"""Compare ESSOS and SIMSOPT coil curvature, length and separation losses for several stellarators."""
+"""Compare ESSOS and SIMSOPT coil curvature, length and separation losses for several stellarators.
+
+A related case for the command line: ``essos ../input_files/optimize_coils_2_distances.toml``.
+"""
 import os
 from time import perf_counter as time
 

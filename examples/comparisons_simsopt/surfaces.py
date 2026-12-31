@@ -1,4 +1,7 @@
-"""Compare ESSOS and SIMSOPT VMEC surface geometry, B.n and squared flux for a set of coils, in error and run time."""
+"""Compare ESSOS and SIMSOPT VMEC surface geometry, B.n and squared flux for a set of coils, in error and run time.
+
+A related case for the command line: ``essos ../input_files/optimize_coils_1_normal_field.toml``.
+"""
 import os
 from time import perf_counter as time
 

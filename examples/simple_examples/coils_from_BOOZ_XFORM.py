@@ -1,4 +1,7 @@
-"""Build coils from the Boozer-coordinate surface of a VMEC equilibrium, trace field lines and plot Poincare sections."""
+"""Build coils from the Boozer-coordinate surface of a VMEC equilibrium, trace field lines and plot Poincare sections.
+
+A related case for the command line: ``essos ../input_files/poincare_coils.toml``.
+"""
 import os
 from time import time
 

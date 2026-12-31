@@ -1,4 +1,7 @@
-"""Trace collisional guiding-center protons from s = 0.25 of a VMEC equilibrium and plot speed and pitch statistics."""
+"""Trace collisional guiding-center protons from s = 0.25 of a VMEC equilibrium and plot speed and pitch statistics.
+
+A related case for the command line: ``essos ../input_files/slowing_down_alphas.toml``.
+"""
 import os
 from time import time
 

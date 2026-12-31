@@ -1,4 +1,7 @@
-"""Trace collisional 3.5 MeV guiding-center alphas from s = 0.25 of a VMEC equilibrium; plot velocity statistics."""
+"""Trace collisional 3.5 MeV guiding-center alphas from s = 0.25 of a VMEC equilibrium; plot velocity statistics.
+
+A related case for the command line: ``essos ../input_files/slowing_down_alphas.toml``.
+"""
 import os
 from time import time
 

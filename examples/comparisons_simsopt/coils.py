@@ -1,4 +1,7 @@
-"""Compare ESSOS and SIMSOPT coil geometry and Biot-Savart fields for several stellarators, in error and run time."""
+"""Compare ESSOS and SIMSOPT coil geometry and Biot-Savart fields for several stellarators, in error and run time.
+
+A related case for the command line: ``essos ../input_files/poincare_coils.toml``.
+"""
 import os
 from time import time
 
