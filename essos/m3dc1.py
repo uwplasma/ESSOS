@@ -35,6 +35,17 @@ def monomials(xi, eta, d=(0, 0)):
     return power(xi, MI, d[0]) * power(eta, NI, d[1])
 
 
+def _read(group, name, path):
+    """An entry of ``group``, or an error that names it and the M3D-C1 setting that writes it."""
+    setting = {"f": "ifout = 1", "fp": "ifout = 1", "E_R": "iwrite_aux_vars = 1", "E_PHI": "iwrite_aux_vars = 1",
+               "E_Z": "iwrite_aux_vars = 1"}.get(name.removesuffix("_i"))
+    try:
+        return group[name]
+    except (KeyError, OSError):
+        raise ValueError(f"{path}: {name} is missing, or a file that it links to"
+                         + f" (M3D-C1 writes it with {setting})" * (setting is not None)) from None
+
+
 def _vertices(mesh):
     """The three (x, y) corners of the triangles (a, b, c, theta, x, z), counterclockwise, shape (n, 3, 2)."""
     a, b, c, theta, x, z = mesh.T
@@ -90,7 +101,8 @@ class M3DC1(MagneticField):
             self.B0, self.L0 = p.get("b0_norm", 1e4) / 1e4, p.get("l0_norm", 100.) / 100.
             if self.is3d and version < 1:
                 raise ValueError(f"{path}: 3D outputs older than version 1 are not read")
-            slice_, eq = f["equilibrium" if time < 0 else f"time_{time:03d}"], f["equilibrium"]
+            slice_ = _read(f, "equilibrium" if time < 0 else f"time_{time:03d}", path)
+            eq = _read(f, "equilibrium", path)
             linear = bool(p.get("linear", 0) or p.get("icomplex", 0)) and time >= 0
             traced = isinstance(scale, jax.core.Tracer) or isinstance(phase, jax.core.Tracer)
             if not linear and (traced or scale != 1 or phase != 0):
@@ -107,11 +119,9 @@ class M3DC1(MagneticField):
             nplanes = int(slice_["mesh"].attrs.get("nplanes", 1)) if self.is3d else 1
 
             def load(group, name, imaginary=False):
-                data = np.asarray(group["fields"][name], float)
+                data = np.asarray(_read(group["fields"], name, path), float)
                 if imaginary:
-                    if name + "_i" not in group["fields"]:
-                        raise ValueError(f"{path}: the imaginary part of {name} is not stored")
-                    data = data + 1j * np.asarray(group["fields"][name + "_i"], float)
+                    data = data + 1j * np.asarray(_read(group["fields"], name + "_i", path), float)
                 if not np.isfinite(data).all():
                     raise ValueError(f"{path}: {name} has coefficients that are not finite")
                 return data.reshape(len(mesh), 4 if self.is3d else 1, 20)
@@ -141,9 +151,10 @@ class M3DC1(MagneticField):
         origin, step, shape, first, members = _cells(mesh)
         self.shape, self.most = tuple(int(s) for s in shape), int(np.diff(first).max())
         self.arrays = tree_util.tree_map(jnp.asarray, dict(
-            mesh=np.c_[mesh, np.cos(mesh[:, 3]), np.sin(mesh[:, 3])], planes=planes, own=own, base=base, maps=maps,
-            scale=jnp.asarray(scale, float), phase=jnp.asarray(phase, float), origin=origin, step=step, first=first.astype(np.int32),
-            members=members.astype(np.int32), start=None))
+            mesh=np.c_[mesh, np.cos(mesh[:, 3]), np.sin(mesh[:, 3])], planes=planes, own=own.real,
+            own_i=own.imag if self.complex else None, base=base, maps=maps,
+            scale=jnp.asarray(scale, float), phase=jnp.asarray(phase, float), origin=origin, step=step,
+            first=first.astype(np.int32), members=members.astype(np.int32), start=None))
         if self.stell:  # the element whose mapped centroid is nearest, on a grid of (phi, R, Z)
             phi = (np.arange(2 * nplanes) + 0.5) * self.period / (2 * nplanes)
             centroid = jax.vmap(lambda t, p: self._map(t, self._corner(t).mean(0), p)[0], (0, None))
@@ -192,7 +203,8 @@ class M3DC1(MagneticField):
         q = self.arrays
         c = self._planar(q["own"], tri, phi - q["phase"])
         if self.complex:
-            c = jnp.real(c * jnp.exp(1j * self.k_phi * (phi - q["phase"])))
+            angle = self.k_phi * (phi - q["phase"])
+            c = c * jnp.cos(angle) - self._planar(q["own_i"], tri, phi) * jnp.sin(angle)
         c = q["scale"] * c
         return c if q["base"] is None else c + self._planar(q["base"], tri, phi)
 

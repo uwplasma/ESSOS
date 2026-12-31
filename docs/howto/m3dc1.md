@@ -69,5 +69,5 @@ tracing = Tracing(field=table, electric_field=run.electric_field(), particles=pa
 `examples/particle_tracing/trace_particles_m3dc1.py` is a complete script.
 E is NaN outside the mesh, so keep the orbits inside it when you use E.
 Runs with `itor = 0` are straight cylinders, and only `b_cyl` reads them.
-M3D-C1 stores the potential of the velocity as `phi`, and no electrostatic potential.
+M3D-C1 writes E when `iwrite_aux_vars = 1`. ESSOS does not read the electrostatic potential, `potential`, that some runs store.
 E in volts per metre uses the units `b0_norm`, `n0_norm` and `ion_mass` of the run.

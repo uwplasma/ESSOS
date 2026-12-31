@@ -210,6 +210,53 @@ def test_a_table_takes_one_bound_as_an_array(tmp_path, bound):
     np.testing.assert_array_equal(limits, given)
 
 
+@pytest.mark.parametrize("kind", ["complex", "3d"])
+def test_stored_f_gives_its_phi_derivative(tmp_path, kind):
+    """Files before version 35 hold f: f' = d f / d phi enters B_R and B_Z."""
+    zeros, phi, (R, Z) = np.zeros((2, 20)), 0.7, inside()
+    fR, fZ = derivatives(f_prime, R, Z)
+    if kind == "complex":
+        path = write_run(tmp_path / "C1.h5", dict(version=30, icomplex=1, ntor=2), {"equilibrium": {}, "time_000": {
+            **dict.fromkeys(("psi", "psi_i", "I", "I_i"), zeros), "f": fit(f_prime), "f_i": fit(f_prime)}})
+        slope = -2 * (np.sin(2 * phi) + np.cos(2 * phi))  # of Re[(1 + i) exp(2 i phi)]
+    else:
+        zeros3 = np.zeros((4, 4, 20))
+        path = write_run(tmp_path / "C1.h5", {"3d": 1, "version": 30}, {"equilibrium": {}, "time_000": dict(
+            psi=zeros3, I=zeros3, f=hermite(fit(f_prime)))}, PLANES, nplanes=2)
+        slope = H.deriv()(phi)
+    run = M3DC1(path, 0)
+    assert not any(jnp.iscomplexobj(leaf) for leaf in jax.tree_util.tree_leaves(run))  # Diffrax warns of complex leaves
+    BR, Bphi, BZ = run.b_cyl(R, phi, Z)
+    np.testing.assert_allclose(BR, -slope * fR, rtol=1e-7, atol=1e-9)
+    np.testing.assert_allclose(BZ, -slope * fZ, rtol=1e-7, atol=1e-9)
+    np.testing.assert_allclose(Bphi, 0., atol=1e-12)
+
+
+@pytest.mark.parametrize("version, factor", [(7, 3.), (8, 1.)])
+def test_the_external_field_is_added_before_version_8(tmp_path, version, factor):
+    """The external part is twice the plasma part here, and later versions store the sum."""
+    names = ("psi", "I", "f")
+    part = {k: fit(g) for k, g in zip(names, (psi, I, f_prime))}
+    own = {**part, **{k + "_i": np.zeros((2, 20)) for k in names}}
+    fields = {**own, **{k.replace("_i", "") + "_ext" + "_i" * k.endswith("_i"): 2 * v for k, v in own.items()}}
+    path = write_run(tmp_path / "C1.h5", dict(version=version, extsubtract=1, icomplex=1, ntor=1),
+                     {"equilibrium": {}, "time_000": fields})
+    (R, Z), c, s = inside(), np.cos(0.7), -np.sin(0.7)
+    (pR, pZ), (fR, fZ) = derivatives(psi, R, Z), derivatives(f_prime, R, Z)
+    expected = factor * np.array([-c * pZ / R - s * fR, c * I(R, Z) / R, c * pR / R - s * fZ])
+    np.testing.assert_allclose(M3DC1(path, 0).b_cyl(R, 0.7, Z), expected, rtol=1e-7, atol=1e-8)
+
+
+@pytest.mark.parametrize("time, options, message", [
+    (3, {}, "time_003 is missing"), (0, {}, "psi_i is missing"),
+    (-1, {"use_f": True}, "fp is missing.*ifout = 1"), (-1, {"electric": True}, "E_R is missing.*iwrite_aux_vars = 1")])
+def test_missing_data_is_named(tmp_path, time, options, message):
+    path = write_run(tmp_path / "C1.h5", dict(icomplex=1, ntor=1),
+                     {k: dict(psi=fit(psi), I=fit(I)) for k in ("equilibrium", "time_000")})
+    with pytest.raises(ValueError, match=f"C1.h5: {message}"):
+        M3DC1(path, time, **options)
+
+
 def test_a_damaged_file_is_refused(tmp_path):
     """One NaN triangle in both psi and I would look like a place outside the mesh."""
     path = equilibrium_run(tmp_path)
