@@ -479,3 +479,17 @@ def test_the_axial_position_of_a_straight_run_is_in_metres(tmp_path):
     (R, Z), z = inside(), 1.2
     BR = M3DC1(path).b_cyl(2 * R, 2 * z, 2 * Z)[0]
     np.testing.assert_allclose(BR, -H(z) * derivatives(quad, R, Z)[1], rtol=1e-7, atol=1e-8)
+
+
+@pytest.mark.parametrize("itor", [1, 0])
+def test_the_phase_of_a_linear_run_is_an_angle(tmp_path, itor):
+    """Re[(psi + i quad) exp(i n (angle - phase))], the angle being phi, or z / R0 in a straight run (here 2 m units)."""
+    zeros, R0, n, phase = np.zeros((2, 20)), 2.5, 2, 0.4
+    path = write_run(tmp_path / "C1.h5", dict(icomplex=1, ntor=n, itor=itor, rzero=R0, l0_norm=200.),
+                     {"equilibrium": {}, "time_000": dict(psi=fit(psi), psi_i=fit(quad), I=fit(I), I_i=zeros,
+                                                          fp=zeros, fp_i=zeros)})
+    (R, Z), angle = inside(), 0.7
+    BR = M3DC1(path, 0, phase=phase).b_cyl(2 * R, angle if itor else 2 * R0 * angle, 2 * Z)[0]
+    c, s = np.cos(n * (angle - phase)), np.sin(n * (angle - phase))
+    expected = -(c * derivatives(psi, R, Z)[1] - s * derivatives(quad, R, Z)[1]) / (R if itor else 1)
+    np.testing.assert_allclose(BR, expected, rtol=1e-7, atol=1e-8)
