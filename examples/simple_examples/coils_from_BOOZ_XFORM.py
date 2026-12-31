@@ -7,6 +7,7 @@ import numpy as np
 from jax import block_until_ready
 from simsopt.mhd import Boozer, Vmec
 
+from essos._example_inputs import read_example_inputs
 from essos.coils import Coils, Curves, fit_dofs_from_coils
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart
@@ -17,36 +18,37 @@ from essos.plot import (
 )
 
 # Input parameters
-number_of_processors_to_use = 6  # Parallelization, this should divide nfieldlines
-file_to_use = "LandremanPaul2021_QA_reactorScale_lowres"
-ntheta = 41
-ncoils = 6
-tmax = 1100
-nfieldlines_per_core = 1
-trace_tolerance = 1e-9
-num_steps = 22000
-order_Fourier_coils = 4
-current_on_each_coil = 2e8
-refine_nphi_for_surface_plot = 4
-radial_extension_of_the_surface = 0.0
+settings = read_example_inputs(__file__)
+number_of_processors_to_use = settings["number_of_processors_to_use"]
+file_to_use = settings["file_to_use"]
+ntheta = settings["ntheta"]
+ncoils = settings["ncoils"]
+tmax = settings["tmax"]
+nfieldlines_per_core = settings["nfieldlines_per_core"]
+trace_tolerance = settings["trace_tolerance"]
+num_steps = settings["num_steps"]
+order_Fourier_coils = settings["order_Fourier_coils"]
+current_on_each_coil = settings["current_on_each_coil"]
+refine_nphi_for_surface_plot = settings["refine_nphi_for_surface_plot"]
+radial_extension_of_the_surface = settings["radial_extension_of_the_surface"]
 Poincare_plot_phi = jnp.array([0])
 shift_surface_plot_for_phi = jnp.pi
-plot_fieldlines_constant_phi = False
-show_coils_fitted_to_Fourier = False
+plot_fieldlines_constant_phi = settings["plot_fieldlines_constant_phi"]
+show_coils_fitted_to_Fourier = settings["show_coils_fitted_to_Fourier"]
 
 input_dir = os.path.join(os.path.dirname(__file__), "..", "input_files")
 output_dir = os.path.join(os.path.dirname(__file__), "output_files")
 os.makedirs(output_dir, exist_ok=True)
 
 wout_filename = os.path.join(input_dir, f"wout_{file_to_use}.nc")
-print(f"Computing Boozer harmonics for {wout_filename}", flush=True)
+print(f"Computing Boozer harmonics for {wout_filename}")
 vmec = Vmec(wout_filename, verbose=False)
 boozer = Boozer(vmec, mpol=64, ntor=64, verbose=True)
 time0 = time()
 boozer.register([1])
 boozer.run()
 b = boozer.bx
-print(f"Computing Boozer harmonics took {time() - time0:.2f} seconds", flush=True)
+print(f"Computing Boozer harmonics took {time() - time0:.2f} seconds")
 
 current_on_each_coil = current_on_each_coil / ncoils * vmec.wout.Aminor_p**2 / 1.7**2
 nfieldlines = number_of_processors_to_use * nfieldlines_per_core
@@ -73,12 +75,12 @@ X, Y = R * np.cos(phi), R * np.sin(phi)
 coils_gamma = np.stack([X[:, :ncoils].T, Y[:, :ncoils].T, Z[:, :ncoils].T], axis=-1)
 
 time0 = time()
-print("Fitting Fourier coefficients to the Boozer-space coils.", flush=True)
+print("Fitting Fourier coefficients to the Boozer-space coils.")
 dofs, _ = fit_dofs_from_coils(coils_gamma, order=order_Fourier_coils, n_segments=ntheta, assume_uniform=True)
 curves = Curves(dofs=dofs, n_segments=ntheta, nfp=b.nfp, stellsym=True)
 coils = Coils(curves=curves, currents=[-current_on_each_coil] * ncoils)
 field_coils_DOFS = BiotSavart(coils)
-print(f"Fitting coils took {time() - time0:.2f} seconds", flush=True)
+print(f"Fitting coils took {time() - time0:.2f} seconds")
 
 extra_coils = []
 if show_coils_fitted_to_Fourier:
@@ -101,7 +103,7 @@ tracing_coils_DOFS = block_until_ready(
         rtol=trace_tolerance,
     )
 )
-print(f"ESSOS tracing coils_DOFS took {time() - time0:.2f} seconds", flush=True)
+print(f"ESSOS tracing coils_DOFS took {time() - time0:.2f} seconds")
 
 fieldlines_list = [(tracing_coils_DOFS.trajectories, "black", "Fieldline constant Boozer coils")]
 if plot_fieldlines_constant_phi:
@@ -130,7 +132,7 @@ if plot_fieldlines_constant_phi:
             rtol=trace_tolerance,
         )
     )
-    print(f"ESSOS tracing coils_phi took {time() - time0:.2f} seconds", flush=True)
+    print(f"ESSOS tracing coils_phi took {time() - time0:.2f} seconds")
     fieldlines_list.append((tracing_coils_phi.trajectories, "blue", "Fieldline constant phi coils"))
 
 plot_boozer_coils_and_fieldlines(

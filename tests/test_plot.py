@@ -13,6 +13,9 @@ matplotlib.use("Agg")
 from essos.constants import ONE_EV, PROTON_MASS, SPEED_OF_LIGHT
 from essos.plot import (
     benchmark_host_metadata,
+    boozer_to_vmec_angles,
+    plot_boozer_coils_and_fieldlines,
+    scale_wout,
     cross_code_fate_agreement,
     desc_fates,
     evaluate_boozer_surface,
@@ -205,7 +208,8 @@ def test_cross_code_benchmark_plotting_and_agreement(tmp_path):
     assert bars_png.stat().st_size > 0
 
 
-def test_boozer_surface_evaluation_and_plots(tmp_path):
+@pytest.mark.parametrize("extra", [False, True])
+def test_boozer_surface_evaluation_and_plots(tmp_path, extra):
     booz = SimpleNamespace(
         mnboz=2,
         xm_b=np.array([0, 1]),
@@ -236,6 +240,7 @@ def test_boozer_surface_evaluation_and_plots(tmp_path):
     modb_path = tmp_path / "modB.png"
     fig_p, _ = plot_boozer_poincare_and_modb(
         tracing_main=_mock_tracing(n_particles=2, n_times=4),
+        tracing_extra=_mock_tracing(n_particles=2, n_times=4) if extra else None,
         booz=booz,
         vmec=vmec,
         theta1D=theta1D,
@@ -249,6 +254,8 @@ def test_boozer_surface_evaluation_and_plots(tmp_path):
         shift_surface_phi=0.0,
         modb_path=modb_path,
     )
+    labels = fig_p.axes[0].get_legend_handles_labels()[1]
+    assert ("Fieldlines (constant phi)" in labels) == extra
     assert modb_path.stat().st_size > 0
     import matplotlib.pyplot as plt
 
@@ -423,3 +430,85 @@ assert "essos" not in sys.modules and "jax" not in sys.modules
     env = dict(os.environ)
     env.pop("BENCHMARK_WORKER", None)
     subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)
+
+
+def test_boozer_coil_and_fieldline_coordinates(monkeypatch):
+    go = pytest.importorskip("plotly.graph_objects")
+    shown = []
+    monkeypatch.setattr(go.Figure, "show", lambda self: shown.append(self))
+    xyz = np.arange(18).reshape(3, 3, 2)
+    trajectory = xyz[:, :, 0].T
+    fig = plot_boozer_coils_and_fieldlines(
+        Xsurf=xyz[0], Ysurf=xyz[1], Zsurf=xyz[2], coils_xyz=xyz,
+        extra_coils=[(xyz + 1, "green", 2, "fitted")],
+        fieldlines_list=[([trajectory], "blue", "trace")],
+    )
+    assert shown == [fig]
+    assert [trace.type for trace in fig.data] == ["surface"] + ["scatter3d"] * 5
+    np.testing.assert_array_equal(fig.data[2].x, xyz[0, :, 1])
+    np.testing.assert_array_equal(fig.data[3].y, xyz[1, :, 0] + 1)
+    np.testing.assert_array_equal(fig.data[-1].z, trajectory[:, 2])
+
+
+def test_scale_wout_and_invert_boozer_angles(tmp_path):
+    import netCDF4
+
+    source, ref, scaled = (tmp_path / name for name in ("source.nc", "ref.nc", "scaled.nc"))
+    for path, radius, field in [(source, 1, 2), (ref, 2, 6)]:
+        with netCDF4.Dataset(path, "w") as ds:
+            ds.createVariable("Aminor_p", "f8")[:] = radius
+            ds.createVariable("volavgB", "f8")[:] = field
+    with netCDF4.Dataset(source, "a") as ds:
+        ds.createDimension("radius", 3)
+        ds.createDimension("mode", 1)
+        ds.createVariable("phi", "f8", ("radius",))[:] = [0, 1, 2]
+        ds.createVariable("phipf", "f8", ("radius",))[:] = 2
+        ds.createVariable("iotaf", "f8", ("radius",))[:] = [0, 0.5, 1]
+        ds.createVariable("xm", "i4", ("mode",))[:] = 1
+        ds.createVariable("xn", "i4", ("mode",))[:] = 0
+        ds.createVariable("lmns", "f8", ("radius", "mode"))[:] = [[0], [0.1], [0.2]]
+
+    scale_wout(source, scaled, ref)
+    with netCDF4.Dataset(scaled) as ds:
+        np.testing.assert_allclose(ds["phi"][:], [0, 12, 24])
+        np.testing.assert_allclose(ds["chi"][:], [0, 3, 12])
+        np.testing.assert_allclose(ds["chipf"][:], [0, 12, 24])
+    with netCDF4.Dataset(source) as ds:
+        assert "chi" not in ds.variables
+    bx = SimpleNamespace(xm_b=[1], xn_b=[0], numns_b=[[0.2]], iota=[0.5])
+    t, z = np.array([0.3, 0.8]), np.array([0.1, 0.4])
+    theta, phi = boozer_to_vmec_angles(scaled, bx, 0, 0.25, t, z)
+    np.testing.assert_allclose(phi, z - 0.2 * np.sin(t))
+    np.testing.assert_allclose(theta + 0.1 * np.sin(theta), t - 0.1 * np.sin(t))
+
+
+def test_example_decks_resolve_relative_to_script(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from essos._example_inputs import read_example_inputs
+
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    monkeypatch.chdir(tmp_path)
+    for name in ("coils", "losses"):
+        assert read_example_inputs(examples / f"comparisons_simsopt/{name}.py")["n_segments"] == 100
+    for name in ("field_lines", "full_orbit", "guiding_center"):
+        deck = read_example_inputs(examples / f"comparisons_simsopt/{name}.py")
+        assert deck["trace_tolerance_array"] == [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]
+    assert read_example_inputs(examples / "comparisons_simsopt/surfaces.py")["ntheta"] == 36
+    assert read_example_inputs(examples / "simple_examples/coils_from_BOOZ_XFORM.py")["current_on_each_coil"] == 2e8
+    collision = examples / "particle_tracing_collisions"
+    for method, dt in [("Adaptative", 1e-14), ("Fixed", 1e-8)]:
+        assert read_example_inputs(collision / f"statistics_collisions_velocity_distributions_mu_{method}.py")["dt"] == dt
+    assert read_example_inputs(collision / "statistics_collisions_velocity_distributions_mu_time.py")["nparticles"] == 100
+
+
+@pytest.mark.parametrize("velocity", [None, "Relative velocity error"])
+def test_trajectory_errors_for_field_lines_and_full_orbits(velocity):
+    times = np.linspace(0, 1, 5)
+    state = np.ones((5, 3 if velocity is None else 6))
+    reference = np.column_stack((times, state))
+    position, speed = plot_trajectory_error_comparison(
+        [times], [[state * 1.1]], [[reference]], [1e-5], velocity_ylabel=velocity, show=True,
+    )
+    assert position == pytest.approx([0.1])
+    assert speed == pytest.approx([] if velocity is None else [0.1])

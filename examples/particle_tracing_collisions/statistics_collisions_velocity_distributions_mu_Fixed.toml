@@ -1,0 +1,9 @@
+# Run with statistics_collisions_velocity_distributions_mu_Fixed.py
+tmax = 1.0e-4
+dt = 1.0e-8
+times_to_trace = 1000
+nparticles = 10
+s = 0.25
+T_test = 3000.0
+T0 = 1.0e3  # eV
+n0 = 1.0e20  # m^-3

@@ -15,6 +15,7 @@ from simsopt.geo import (
     LpCurveCurvature,
 )
 
+from essos._example_inputs import read_example_inputs
 from essos.coils import Coils
 from essos.objective_functions import (
     compute_candidates,
@@ -24,12 +25,14 @@ from essos.objective_functions import (
 )
 from essos.plot import plot_grouped_bars, plot_single_bars
 
+settings = read_example_inputs(__file__)
+n_segments = settings["n_segments"]
+
 plt.rcParams.update({"font.size": 18})
 
 output_dir = os.path.join(os.path.dirname(__file__), "../output")
 os.makedirs(output_dir, exist_ok=True)
 
-n_segments = 100
 LandremanPaulQA_json_file = os.path.join(
     os.path.dirname(__file__), "../../examples/", "input_files", "SIMSOPT_biot_savart_LandremanPaulQA.json"
 )

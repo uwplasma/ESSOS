@@ -5,6 +5,7 @@ from time import time
 import jax.numpy as jnp
 import numpy as np
 
+from essos._example_inputs import read_example_inputs
 from essos.background_species import BackgroundSpecies
 from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, ONE_EV, PROTON_MASS
 from essos.dynamics import Particles, Tracing
@@ -17,15 +18,16 @@ from essos.plot import (
 )
 
 # Input parameters
-tmax = 1.0e-4
-dt = 1.0e-8
-nparticles = 100
-s = 0.25
-times_to_trace = 1000
+settings = read_example_inputs(__file__)
+tmax = settings["tmax"]
+dt = settings["dt"]
+nparticles = settings["nparticles"]
+s = settings["s"]
+times_to_trace = settings["times_to_trace"]
 mass = PROTON_MASS
 energy = 3.5e6 * ONE_EV
-T_b = 20.0e3  # eV (background electrons)
-n_0 = 1.0e25  # m^-3
+T_b = settings["T_b"]
+n_0 = settings["n_0"]
 
 # Load VMEC field and initialize particles
 wout_file = os.path.join(os.path.dirname(__file__), "..", "input_files", "wout_LandremanPaul2021_QA_reactorScale_lowres.nc")

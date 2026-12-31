@@ -1,0 +1,8 @@
+# Run with surfaces.py
+order_Fourier_series_coils = 4
+number_coil_points = 50
+number_coils_per_half_field_period = 3
+ntheta = 36
+nphi = 32
+current_on_each_coil = 1
+definition = "local"
