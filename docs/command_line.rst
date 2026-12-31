@@ -257,6 +257,8 @@ The case files are in ``examples/input_files``.
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
     force per unit length; then the net force and torque on each coil.
+``optimize_coils_fourier_order.toml``
+    Coils of 12 Fourier modes, optimized from order 4 in steps of two orders.
 ``poincare_coils.toml``
     Field lines of a coil set and their Poincare section.
 ``optimize_coils_and_trace_alphas.toml``
@@ -326,9 +328,9 @@ scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size
 
 ``[optimize]``
 
-=======================  =======================  ====  =======================================================================================================================
+=======================  =======================  ====  =========================================================================================================================================================
 key                      default                  unit  meaning
-=======================  =======================  ====  =======================================================================================================================
+=======================  =======================  ====  =========================================================================================================================================================
 coils_per_half_period    4                              coils optimized for the wout boundary, per half field period
 order                    5                              Fourier modes of each coil coordinate
 segments                 100                            points along each coil
@@ -350,9 +352,9 @@ arclength_weight         0                              weight of the variance o
 force_weight             0                              weight of the force per unit length penalty
 net_force_weight         0                              weight of the net force penalty
 net_torque_weight        0                              weight of the net torque penalty
-max_evaluations          2000                           L-BFGS-B evaluations of the objective and its gradient at each order; a soft limit, since a line search can end past it
-start_order              none                           optimize at this order first, then raise it by two up to order, each from the coils of the order below
-=======================  =======================  ====  =======================================================================================================================
+max_evaluations          2000                           L-BFGS-B evaluations of the objective and its gradient at each order. A line search can end slightly past it. Lower it for a quick run
+start_order              4                              optimize at this order first, then raise it by two up to order, each from the coils of the order below. A value of order or more starts at order directly
+=======================  =======================  ====  =========================================================================================================================================================
 
 ``[trace]``
 

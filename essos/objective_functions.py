@@ -795,6 +795,8 @@ def coil_summary(coils, vmec, conductor_radius):
 def print_coil_summary(summary):
     """The figures of merit of :func:`coil_summary`, one per line."""
     s, M = summary, 1e6
+    if s.get("orders_at_limit"):
+        print(f"optimization {s['message']}")
     print(f"|B.n|/|B| on the boundary: mean {s['mean_abs_B_dot_n_over_B']:.2e}, max {s['max_abs_B_dot_n_over_B']:.2e}")
     print(f"coil lengths: {', '.join(f'{x:.2f}' for x in s['lengths_m'])} m")
     print(f"max curvature: {max(s['max_curvatures_per_m']):.3f} 1/m")
@@ -812,7 +814,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                             max_net_force_N=None, max_net_torque_N_m=None, conductor_radius_m=None,
                             length_weight=1.0, curvature_weight=1.0, coil_distance_weight=1.0,
                             surface_distance_weight=1.0, arclength_weight=0.0, force_weight=0.0,
-                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=2000, start_order=None,
+                            net_force_weight=0.0, net_torque_weight=0.0, max_evaluations=2000, start_order=4,
                             progress=None):
     """Coils that minimize the mean ``|B.n|/|B|`` on the boundary of a VMEC equilibrium: ``(coils, summary)``.
 
@@ -828,14 +830,16 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its gradient at each order,
     and stops once 50 steps together lower the objective by less than 0.1%. ``start_order`` optimizes at that order
     first and then raises the order by two up to ``order``, each time from the coils of the order below, so that more
-    Fourier modes cannot end with a higher objective. By default the circles are optimized at ``order`` directly.
+    Fourier modes cannot end with a higher objective. ``start_order=order`` optimizes the circles at ``order`` directly.
+    For a quick run lower ``max_evaluations`` (such as 200) or ``order``.
     Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2, length 3 pi
     times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and with the
     magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
 
     If provided, ``progress(iteration, evaluations, loss)`` receives the initial point (iteration zero) and
     each accepted step. Evaluations include line search trials. The summary records
-    ``success``, true when the last order converged, and the stop ``message``.
+    ``success``, true when the last order converged, the stop ``message``, and in ``orders_at_limit`` the orders that
+    ended at ``max_evaluations``.
 
     ``summary`` holds ``inputs`` with every default resolved, ``evaluations`` and ``iterations``, the objective at the
     start and end (``loss_initial``, ``loss_final``, ``loss_terms_final``), the figures of merit of
@@ -866,9 +870,9 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     major = R if major_radius_m is None else major_radius_m
     surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
     torus = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30 * vmec.nfp)
-    if start_order is not None and not 1 <= start_order <= order:
-        raise ValueError(f"start_order must be between 1 and order = {order}, got {start_order}")
-    orders = [order] if start_order is None else [*range(start_order, order, 2), order]
+    if start_order < 1:
+        raise ValueError(f"start_order must be at least 1, got {start_order}")
+    orders = [*range(start_order, order, 2), order]
     curves = CreateEquallySpacedCurves(coils_per_half_period, orders[0], major, minor, n_segments=segments,
                                        nfp=vmec.nfp, stellsym=True)
 
@@ -898,7 +902,7 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
             out[-2], out[-1] = net_force_weight * hinge(F, F0), net_torque_weight * hinge(T, T0)
         return jnp.stack(out)
 
-    history, evaluations = [], 0
+    history, evaluations, orders_at_limit = [], 0, []
     last = None
 
     def record(_):
@@ -943,6 +947,13 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
             raise RuntimeError(f"coil optimization failed after {evaluations} evaluations: loss {result.fun}, "
                                f"{result.message}")
         coils = coils.with_dofs(jnp.asarray(result.x))
+        if result.status == 1 and not settled:
+            orders_at_limit.append(n)
+    success = settled or bool(result.success)
+    message = "converged: 50 steps lowered the objective by less than 0.1%" if settled else str(result.message)
+    if orders_at_limit:
+        limit = f"the limit of {max_evaluations} evaluations ended order {' and '.join(map(str, orders_at_limit))} early"
+        message = f"{message}, but {limit}" if success else f"not converged: {limit}, raise max_evaluations to go on"
     coils = currents_for_wout(coils, vmec)
     history = np.asarray(history)
     names = ("normal field", "length", "curvature", "coil-coil distance", "coil-boundary distance",
@@ -957,9 +968,8 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                    "coil_distance_weight": coil_distance_weight, "surface_distance_weight": surface_distance_weight,
                    "arclength_weight": arclength_weight, "force_weight": force_weight,
                    "net_force_weight": net_force_weight, "net_torque_weight": net_torque_weight,
-                   "max_evaluations": max_evaluations, "start_order": start_order},
-        "success": settled or bool(result.success),
-        "message": "converged: 50 steps lowered the objective by less than 0.1%" if settled else str(result.message),
+                   "max_evaluations": max_evaluations, "start_order": orders[0]},
+        "success": success, "message": message, "orders_at_limit": orders_at_limit,
         "evaluations": evaluations, "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
         "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
         **coil_summary(coils, vmec, radius), "history": history}

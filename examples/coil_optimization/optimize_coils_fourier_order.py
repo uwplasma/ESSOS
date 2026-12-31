@@ -1,8 +1,8 @@
 """Raise the Fourier order of the coils step by step, for the reactor-scale Landreman-Paul QA.
 
 An optimization started from circles at a high order can stop in a poorer minimum than one at a lower order.
-``start_order`` optimizes at a low order first and starts each higher order from those coils, so the objective cannot
-rise with the order. It takes more evaluations, and a start from circles can still do as well.
+``optimize_coils_for_wout`` therefore optimizes at ``start_order`` first and starts each higher order from those coils, so
+the objective cannot rise with the order. It takes more evaluations, and a start from circles can still do as well.
 Once the coils have enough modes their length sets how small B.n/|B| gets: change MAX_LENGTH to see it.
 The order-by-order run as a case file: ``examples/input_files/optimize_coils_fourier_order.toml``.
 """
@@ -26,7 +26,7 @@ options = dict(coils_per_half_period=COILS_PER_HALF_PERIOD, order=ORDER, max_len
 
 fig = plt.figure(figsize=(12, 4))
 history_axis = fig.add_subplot(133)
-for i, (label, start_order) in enumerate({"from circles": None, "order by order": START_ORDER}.items()):
+for i, (label, start_order) in enumerate({"from circles": ORDER, "order by order": START_ORDER}.items()):
     start = time()
     coils, summary = optimize_coils_for_wout(vmec, start_order=start_order, **options)
     print(f"\n{label}: {summary['evaluations']} evaluations, {time() - start:.1f} s, {summary['message']}")
