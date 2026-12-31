@@ -56,6 +56,8 @@ dependencies = [
     "solvax>=0.44.1",  # DOPRI8_7, the summed Runge-Kutta update, and dense output and rolled stages for the slot pool
     "jaxkd",
     "netcdf4",
+    # The readers of E_r(rho) profiles, M3D-C1 outputs and MRX checkpoints.
+    "h5py",
     # SurfaceRZFourier.from_input_file parses VMEC input namelists.
     "f90nml",
     # Used internally by SurfaceRZFourier.to_vtk() and Coils.to_vtk().
@@ -74,10 +76,6 @@ essos = "essos.__main__:main"
 
 [project.optional-dependencies]
 booz = ["booz_xform_jax>=0.5.2"]
-# Electric_field_flux reads E_r(rho) from HDF5.
-efield = ["h5py"]
-# essos.m3dc1 reads M3D-C1 outputs.
-m3dc1 = ["h5py"]
 # MultiObjectiveOptimizer; plotly only for its interactive plot_* figures.
 multiobjective = ["optuna", "plotly"]
 # First-order near-axis equilibria (NearAxisField) and near-axis coil optimization.

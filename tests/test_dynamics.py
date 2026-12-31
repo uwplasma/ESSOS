@@ -659,7 +659,6 @@ def test_zero_valued_user_electric_field_gives_mu_state():
 
 def test_electric_field_flux_reads_er_and_maps_to_s():
     """E_s = Er a / (2 rho) at s = rho^2 (chain rule, Er = -dPhi/dr, r = a rho), using the bundled Er.h5."""
-    pytest.importorskip("h5py")
     from essos.electric_field import Electric_field_flux
     vmec = Vmec(WOUT_QA, ntheta=8, nphi=8)
     efield = Electric_field_flux(str(Path(WOUT_QA).parent / "Er.h5"), vmec)
@@ -680,7 +679,7 @@ def test_electric_field_flux_regular_limit(tmp_path, radii):
     from types import SimpleNamespace
     from essos.electric_field import Electric_field_flux
 
-    h5py = pytest.importorskip("h5py")
+    import h5py
     rho = np.array(radii)
     slope = 0. if len(rho) == 2 else -3.
     path = tmp_path / "profile.h5"
@@ -703,7 +702,7 @@ def test_electric_field_flux_rejects_duplicate_radii(tmp_path):
     from types import SimpleNamespace
     from essos.electric_field import Electric_field_flux
 
-    h5py = pytest.importorskip("h5py")
+    import h5py
     path = tmp_path / "duplicate.h5"
     with h5py.File(path, "w") as f:
         f["rho"] = [0., 0., 1.]

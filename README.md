@@ -42,8 +42,6 @@ Some features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
-pip install '.[efield]'          # radial electric field from HDF5 (h5py)
-pip install '.[m3dc1]'           # M3D-C1 fields (h5py)
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
 pip install '.[nearax]'          # https://github.com/uwplasma/NEARAX, for NearAxisField and near-axis coil examples
 pip install '.[vmex]'            # examples that build VMEX equilibria
@@ -362,6 +360,7 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   ([DESC case](examples/input_files/trace_alphas_desc.toml),
   [GVEC case](examples/input_files/trace_alphas_gvec.toml)).
 - **M3D-C1** outputs (`essos.m3dc1`,
+  [guide](docs/howto/m3dc1.md),
   [example](examples/particle_tracing/trace_particles_m3dc1.py)).
 - **Boozer** spectra (`BoozerField.from_booz_xform`), with the radial covariant
   component `K` at finite beta.

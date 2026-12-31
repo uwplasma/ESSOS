@@ -110,7 +110,7 @@ def test_mrx_loads_two_form_coefficients(monkeypatch, tmp_path, checkpoint, lega
     monkeypatch.delenv("MRX_DTYPE", raising=False)
 
     if checkpoint:
-        h5py = pytest.importorskip("h5py")
+        import h5py
         path = tmp_path / "state.h5"
         with h5py.File(path, "w") as state:
             state["B_n"] = dofs
