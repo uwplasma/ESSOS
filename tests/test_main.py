@@ -322,7 +322,6 @@ def test_births_follow_the_volume_element():
 def test_scaling_with_an_optimization_and_an_electric_field(tmp_path, monkeypatch):
     """Both use the scaled equilibrium: the coils carry its on-axis |B| (the wout's, times the factor), and Er stays in V/m
     of the scaled device, whose minor radius sets E_s."""
-    pytest.importorskip("h5py")
     from essos.electric_field import Electric_field_flux
     from essos.fields import Vmec
 
@@ -453,7 +452,6 @@ def test_collisional_and_full_orbit_examples_run(tmp_path, monkeypatch, name, mo
 
 def test_a_desc_equilibrium_is_scaled_like_its_wout(tmp_path, monkeypatch):
     """The DESC file of the reactor-scale QA has ARIES-CS size, as its wout: its tables give the factors of 1, to 1e-3."""
-    pytest.importorskip("h5py")
     monkeypatch.chdir(tmp_path)
     case = _case("trace_alphas_desc.toml")
     case["trace"].update(particles=2, time_s=1e-6)
@@ -687,8 +685,6 @@ def test_every_example_deck_runs_reduced_through_the_command_line(name, tmp_path
     if name.endswith("boozer"):
         pytest.importorskip("booz_xform_jax")
     case = tomllib.loads(deck.read_text())
-    if "electric_field" in case["field"]:
-        pytest.importorskip("h5py")  # Er files are HDF5: the efield extra
     for table, keys in REDUCED.items():
         lines = case.get(table, {}).get("model") == "field_line"
         for key, value in keys.items():

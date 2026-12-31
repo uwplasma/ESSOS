@@ -42,8 +42,6 @@ Some features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
-pip install '.[efield]'          # radial electric field from HDF5 (h5py)
-pip install '.[m3dc1]'           # M3D-C1 fields (h5py)
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
 pip install '.[nearax]'          # https://github.com/uwplasma/NEARAX, for NearAxisField and near-axis coil examples
 pip install '.[vmex]'            # examples that build VMEX equilibria

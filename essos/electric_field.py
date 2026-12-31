@@ -19,7 +19,6 @@ class Electric_field_flux():
     or by the sole positive sample for a two-point grid starting at zero.
     ``Er`` must be in V/m: the guiding-center force adds ``-q E_s`` in J to ``mu dB/ds``.
     The bundled ``examples/input_files/Er.h5`` carries no unit, so its unit is not established.
-    Needs ``h5py`` (``pip install 'essos[efield]'``).
     """
     def __init__(self, Er_filename, vmec):
         self.Er_filename = Er_filename
