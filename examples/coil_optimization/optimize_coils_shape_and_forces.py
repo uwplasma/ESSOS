@@ -29,20 +29,23 @@ SEGMENTS = 100              # quadrature points along each coil
 MAJOR_RADIUS = 10.0         # m, of the initial circular coils
 MINOR_RADIUS = 5.0          # m
 MAX_NORMAL_FIELD = 5e-3     # |B.n|/|B| allowed at each boundary point
-NORMAL_FIELD_WEIGHT = 1.0
+NORMAL_FIELD_WEIGHT = 10.0
 MAX_MEAN_SQUARED_CURVATURE = 0.05  # 1/m^2, a circle of radius 5 m has 0.04
-CURVATURE_WEIGHT = 1e3
+CURVATURE_WEIGHT = 1e4
 MAX_FORCE = 1.0e8           # N/m
-FORCE_WEIGHT = 30.0
+FORCE_WEIGHT = 300.0
 CONDUCTOR_RADIUS = 0.5      # m, of the winding pack
 TARGET_LENGTH = 47.0        # m, per coil
 LENGTH_WEIGHT = 1e-2
 MIN_COIL_DISTANCE = 1.2     # m, wider than two conductor radii
 COIL_DISTANCE_WEIGHT = 1.0
 MAX_EVALUATIONS = 300
+GRID = 60                   # poloidal and toroidal points on a half period of the boundary
+# A quadratic penalty leaves a small violation, and |B.n| can peak between grid points: each acts 5% inside its limit.
+INSIDE = 0.95
 
 vmec = Vmec(WOUT)
-surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=30, nphi=30, range_torus="half period")
+surface = SurfaceRZFourier.from_vmec(vmec, s=1, ntheta=GRID, nphi=GRID, range_torus="half period")
 coils = Coils(curves=CreateEquallySpacedCurves(COILS_PER_HALF_PERIOD, ORDER, MAJOR_RADIUS, MINOR_RADIUS,
                                                n_segments=SEGMENTS, nfp=vmec.nfp, stellsym=True),
               currents=[1.0] * COILS_PER_HALF_PERIOD)
@@ -51,12 +54,12 @@ coils = Coils(curves=CreateEquallySpacedCurves(COILS_PER_HALF_PERIOD, ORDER, MAJ
 def terms(dofs):
     c = coils.with_dofs(dofs)
     physical = currents_for_wout(c, vmec)  # forces need the currents that give the on-axis |B| of the equilibrium
-    normal_field = loss_BdotN_constraint(BiotSavart(c), surface, target_tol=MAX_NORMAL_FIELD**2)
-    curvature = loss_mean_squared_curvature(c, MAX_MEAN_SQUARED_CURVATURE)
-    force = loss_lorentz_force_coils(physical, p=2, threshold=MAX_FORCE, conductor_radius=CONDUCTOR_RADIUS)
+    normal_field = loss_BdotN_constraint(BiotSavart(c), surface, target_tol=(INSIDE * MAX_NORMAL_FIELD)**2)
+    curvature = loss_mean_squared_curvature(c, INSIDE * MAX_MEAN_SQUARED_CURVATURE)
+    force = loss_lorentz_force_coils(physical, p=2, threshold=INSIDE * MAX_FORCE, conductor_radius=CONDUCTOR_RADIUS)
     return jnp.stack([NORMAL_FIELD_WEIGHT * normal_field, CURVATURE_WEIGHT * curvature,
                       FORCE_WEIGHT * force / MAX_FORCE**2, LENGTH_WEIGHT * loss_coil_length(c, TARGET_LENGTH),
-                      COIL_DISTANCE_WEIGHT * loss_coil_separation(c, MIN_COIL_DISTANCE)])
+                      COIL_DISTANCE_WEIGHT * loss_coil_separation(c, MIN_COIL_DISTANCE / INSIDE)])
 
 
 start = time()
@@ -69,7 +72,9 @@ for name, before, after in zip(("normal field", "mean squared curvature", "force
 
 optimized = currents_for_wout(coils.with_dofs(jnp.asarray(result.x)), vmec)
 print_coil_summary(coil_summary(optimized, vmec, CONDUCTOR_RADIUS))
-print(f"largest mean squared curvature {jnp.max(coil_mean_squared_curvature(optimized)):.3f} 1/m^2")
+print(f"largest mean squared curvature {jnp.max(coil_mean_squared_curvature(optimized)):.4f} 1/m^2")
+print(f"limits: |B.n|/|B| {MAX_NORMAL_FIELD:.2e}, force {MAX_FORCE / 1e6:.0f} MN/m, mean squared curvature "
+      f"{MAX_MEAN_SQUARED_CURVATURE} 1/m^2, coil-coil distance {MIN_COIL_DISTANCE} m")
 
 fig = plt.figure(figsize=(10, 5))
 for i, (label, c) in enumerate({"initial": coils, "optimized": optimized}.items()):
