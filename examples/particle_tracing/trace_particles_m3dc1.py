@@ -1,3 +1,7 @@
+"""Guiding centres of protons in the field of an M3D-C1 run.
+
+The command line does not read M3D-C1. A related case for it: ``essos ../input_files/trace_alphas_vmec.toml``.
+"""
 import os
 from time import time
 import jax.numpy as jnp
