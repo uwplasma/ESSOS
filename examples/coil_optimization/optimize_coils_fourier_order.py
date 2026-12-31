@@ -4,7 +4,7 @@ An optimization started from circles at a high order can stop in a poorer minimu
 ``start_order`` optimizes at a low order first and starts each higher order from those coils, so the objective cannot
 rise with the order. It takes more evaluations, and a start from circles can still do as well.
 Once the coils have enough modes their length sets how small B.n/|B| gets: change MAX_LENGTH to see it.
-Same options in a case file: ``order``, ``start_order`` and ``max_length_m`` of the ``[optimize]`` table.
+The order-by-order run as a case file: ``examples/input_files/optimize_coils_fourier_order.toml``.
 """
 import os
 from time import time

@@ -1,0 +1,11 @@
+# The order-by-order run of examples/coil_optimization/optimize_coils_fourier_order.py: optimize at order 4, then raise
+# the order by two up to 12, each time from the coils of the order below.
+[field]
+wout = "wout_LandremanPaul2021_QA_reactorScale_lowres.nc"
+scale_to_aries_cs = true   # the default, a wout of ARIES-CS size has factors of 1
+
+[optimize]
+coils_per_half_period = 4
+order = 12
+start_order = 4
+max_length_m = 47.0        # longer coils give a smaller B.n/|B|
