@@ -87,8 +87,8 @@ class M3DC1(MagneticField):
     """The fields of time slice ``time`` (-1: the equilibrium) of an M3D-C1 run, usable in ``Tracing``.
 
     ``B(points)`` is Cartesian and ``b_cyl(R, phi, Z)`` cylindrical, both NaN outside the mesh.
-    ``scale`` and ``phase`` (radians) multiply and rotate the perturbation of a linear run, and
-    ``perturbation_only`` leaves its equilibrium out. ``electric=True`` also loads E, for :meth:`E` and
+    ``scale`` and ``phase`` (radians) multiply and rotate the perturbation of a linear run: ``phase`` shifts the
+    toroidal angle, or phi / R0 in a straight run (``itor = 0``) of period 2 pi R0. ``perturbation_only`` leaves its equilibrium out. ``electric=True`` also loads E, for :meth:`E` and
     :meth:`electric_field`. ``use_f`` chooses whether - grad_perp f' is added. It is by default in 3D and
     complex time slices and in a stellarator equilibrium, where fusion-io leaves it out."""
 
@@ -150,10 +150,11 @@ class M3DC1(MagneticField):
         mesh = mesh[:n, :6]
         origin, step, shape, first, members = _cells(mesh)
         self.shape, self.most = tuple(int(s) for s in shape), int(np.diff(first).max())
+        radius = 1. if self.itor or not linear else p["rzero"]  # a straight run repeats over 2 pi rzero
         self.arrays = tree_util.tree_map(jnp.asarray, dict(
             mesh=np.c_[mesh, np.cos(mesh[:, 3]), np.sin(mesh[:, 3])], planes=planes, own=own.real,
             own_i=own.imag if self.complex else None, base=base, maps=maps,
-            scale=jnp.asarray(scale, float), phase=jnp.asarray(phase, float), origin=origin, step=step,
+            scale=jnp.asarray(scale, float), phase=radius * jnp.asarray(phase, float), origin=origin, step=step,
             first=first.astype(np.int32), members=members.astype(np.int32), start=None))
         if self.stell:  # the element whose mapped centroid is nearest, on a grid of (phi, R, Z)
             phi = (np.arange(2 * nplanes) + 0.5) * self.period / (2 * nplanes)
@@ -273,7 +274,8 @@ class M3DC1(MagneticField):
 
     @jit
     def b_cyl(self, R, phi, Z):
-        """(B_R, B_phi, B_Z) at the points (R, phi, Z), arrays that broadcast together."""
+        """(B_R, B_phi, B_Z) at the points (R, phi, Z), arrays that broadcast together. phi is the toroidal angle in
+        radians, or the axial position in metres in a straight run (``itor = 0``)."""
         R, phi, Z = jnp.broadcast_arrays(*(jnp.asarray(v, float) for v in (R, phi, Z)))
         B = lax.map(lambda x: self._fields(*x)[0], (R.ravel(), phi.ravel(), Z.ravel()), batch_size=4096)
         return tuple(B.T.reshape((3,) + R.shape))
