@@ -1,5 +1,6 @@
 import dataclasses
 import unittest
+from collections import namedtuple
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -909,6 +910,9 @@ def test_net_force_between_coaxial_loops_matches_the_elliptic_integral_formula()
     np.testing.assert_allclose(torque, 0, atol=1e-9 * exact)
 
 
+_Points = namedtuple("_Points", "gamma")
+
+
 @pytest.mark.parametrize("stellsym", [True, False])
 @pytest.mark.parametrize("range_torus", ["half period", "full torus"])
 def test_coil_surface_loss_sees_the_images_of_a_coil_across_the_symmetry_plane(range_torus, stellsym):
@@ -941,8 +945,30 @@ def test_coil_surface_loss_refuses_a_half_period_without_stellarator_symmetry():
         jnp.array([1.0, 0.2]), jnp.array([0.0, 0.2]), nfp=2, mpol=1, ntor=0, ntheta=8, nphi=8, range_torus=range_torus,
         rs=jnp.array([0.0, 0.05]), zc=jnp.array([0.1, 0.0]))
     assert jnp.isfinite(objf.loss_coil_surface_distance(_ellipse(1.0, 1.0), surface("full torus"), 0.3))
-    with pytest.raises(ValueError, match="full torus"):
-        objf.loss_coil_surface_distance(_ellipse(1.0, 1.0), surface("half period"), 0.3)
+    for measure in (lambda *a: objf.loss_coil_surface_distance(*a, 0.3), objf.coil_surface_distance, objf.coil_surface_distances):
+        with pytest.raises(ValueError, match="full torus"):
+            measure(_ellipse(1.0, 1.0), surface("half period"))
+
+
+@pytest.mark.parametrize("stellsym", [True, False])
+@pytest.mark.parametrize("nfp", [2, 3])
+def test_half_period_clearance_equals_that_of_the_whole_torus(nfp, stellsym):
+    """Midpoint grids of the half period and of the torus have the same points, so all three measures agree."""
+    from essos.coils import Coils, Curves
+    from essos.surfaces import SurfaceRZFourier
+    half = SurfaceRZFourier(jnp.array([1.0, 0.2]), jnp.array([0.0, 0.2]), nfp=nfp, mpol=1, ntor=0, ntheta=16, nphi=12,
+                            range_torus="half period", close=False)
+    theta, phi = np.meshgrid(np.arange(16) * np.pi / 8, (np.arange(24 * nfp) + 0.5) * np.pi / (12 * nfp))
+    R = 1 + 0.2 * np.cos(theta)
+    torus = _Points(jnp.asarray(np.stack([R * np.cos(phi), R * np.sin(phi), 0.2 * np.sin(theta)], axis=-1)))
+    c, s = np.cos(np.pi / (2 * nfp)), np.sin(np.pi / (2 * nfp))
+    dofs = jnp.array([[[c, 0.0, 0.42 * c], [-s, 0.0, -0.42 * s], [0.03, 0.42, 0.05]]])
+    coils = Coils(Curves(dofs, 40, nfp, stellsym), jnp.ones(1))
+    distances = np.linalg.norm(np.asarray(coils.gamma)[:, :, None] - np.asarray(torus.gamma).reshape(-1, 3), axis=-1).min(axis=2)
+    np.testing.assert_allclose(objf.coil_surface_distances(coils, half), distances, rtol=1e-12)
+    np.testing.assert_allclose(objf.coil_surface_distance(coils, half), distances.min(), rtol=1e-12)
+    np.testing.assert_allclose(objf.loss_coil_surface_distance(coils, half, 0.3),
+                               2 * nfp * objf.loss_coil_surface_distance(coils, torus, 0.3), rtol=1e-12)
 
 
 def test_coil_surface_distance_is_the_closest_point_distance():

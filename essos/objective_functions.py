@@ -311,6 +311,17 @@ def _n_base_coils(coils):
     return max(1, coils.gamma.shape[0] // copies)
 
 
+def _full_torus_points(surface):
+    """Points of the whole torus, shape (n, 3). A half-period surface is repeated by its field periods and stellarator
+    symmetry, so any ``rs`` or ``zc`` table, even of zeros, needs a full torus. No ``range_torus`` means a full torus."""
+    points = surface.gamma
+    if getattr(surface, "range_torus", "full torus") != "full torus":
+        if getattr(surface, "rs", None) is not None or getattr(surface, "zc", None) is not None:
+            raise ValueError("A surface with rs or zc needs range_torus='full torus'")
+        points = apply_symmetries_to_gammas(points, surface.nfp, True)
+    return points.reshape(-1, 3)
+
+
 def segment_distances(a, b):
     """Distances between every segment of the closed polygon ``a`` (n, 3) and of ``b`` (m, 3), shape (n, m).
 
@@ -378,12 +389,12 @@ def coil_self_distances(coils):
 
 @jit
 def coil_surface_distances(coils, surface):
-    """Distance from each coil point (every symmetry copy) to the nearest point of ``surface.gamma``.
+    """Distance from each coil point (every symmetry copy) to the nearest surface point of the whole torus.
 
     Shape (coils, points); its minimum is the coil-surface clearance.  Points are mapped one at a time to bound
     memory, and derivatives flow to both the coils and the surface.
     """
-    targets = surface.gamma.reshape(-1, 3)
+    targets = _full_torus_points(surface)
     points = coils.gamma.reshape(-1, 3)
     distance = jax.lax.map(lambda p: jnp.sqrt(jnp.min(jnp.sum((p - targets) ** 2, axis=1)) + 1e-30), points)
     return distance.reshape(coils.gamma.shape[:2])
@@ -476,8 +487,7 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     Memory-efficient coil-surface distance loss using blockwise vmap.
 
     The base coils are compared with the whole torus: a half-period surface is first repeated by its field
-    periods and stellarator symmetry. A surface without that symmetry must be a full torus. The mean is over the
-    points of ``surface`` as given, so a half period gives about ``2 * nfp`` times the full-torus value.
+    periods and stellarator symmetry. The mean is over the points of ``surface`` as given, so a half period gives about ``2 * nfp`` times the full-torus value.
     Args:
         coils: Coils object
         surface: Surface object with ``gamma``. Without ``range_torus`` it is taken as a full torus
@@ -486,12 +496,7 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     Returns:
         Scalar loss (sum over the base coils)
     """
-    surface_points = surface.gamma
-    if getattr(surface, "range_torus", "full torus") != "full torus":
-        if getattr(surface, "rs", None) is not None or getattr(surface, "zc", None) is not None:
-            raise ValueError("A surface without stellarator symmetry needs range_torus='full torus'")
-        surface_points = apply_symmetries_to_gammas(surface_points, surface.nfp, True)
-    surface_points = surface_points.reshape(-1, 3)
+    surface_points = _full_torus_points(surface)
     n_points_surface = surface_points.shape[0]
 
     def single_coil_loss(idx):
@@ -666,8 +671,8 @@ def loss_mean_squared_curvature(coils, threshold=0.0):
 
 
 def coil_surface_distance(coils, surface):
-    """Minimum distance (m) between the coil quadrature points and the surface points."""
-    points = surface.gamma.reshape(-1, 3)
+    """Minimum distance (m) between the coil quadrature points and the surface points of the whole torus."""
+    points = _full_torus_points(surface)
     d2 = jax.lax.map(lambda c: jnp.min(jnp.sum((c[:, None] - points[None]) ** 2, axis=-1)), coils.gamma)
     return jnp.sqrt(jnp.min(d2))
 
