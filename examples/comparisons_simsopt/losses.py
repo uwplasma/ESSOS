@@ -15,18 +15,15 @@ from simsopt.geo import (
     LpCurveCurvature,
 )
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils
 from essos.objective_functions import (
-    compute_candidates,
     loss_coil_curvature,
     loss_coil_length,
     loss_coil_separation,
 )
 from essos.plot import plot_grouped_bars, plot_single_bars
 
-settings = read_example_inputs(__file__)
-n_segments = settings["n_segments"]
+n_segments = 100
 
 plt.rcParams.update({"font.size": 18})
 
@@ -96,7 +93,6 @@ for nfp, curves_stel, currents_stel, name in configs:
         lambda cs=curves_simsopt: CurveCurveDistance(cs, 0.5).J(),
         lambda ce=coils_essos: loss_coil_separation(ce, 0.5),
     )
-    _ = loss_coil_separation(coils_essos, 0.5, candidates=compute_candidates(coils_essos, 0.5))
 
     print(f"Length loss SIMSOPT: {l_s}, ESSOS: {l_e} (rel err {len_err:.2e})")
     print(f"Curvature rel err: {curv_err:.2e}")

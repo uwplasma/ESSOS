@@ -9,7 +9,6 @@ from jax import block_until_ready
 from simsopt import load
 from simsopt.field import compute_fieldlines
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart as BiotSavart_essos
@@ -25,12 +24,11 @@ plt.rcParams.update({"font.size": 18})
 
 # Input parameters
 nfp = 2
-settings = read_example_inputs(__file__)
-tmax_fl = settings["tmax_fl"]
-nfieldlines = settings["nfieldlines"]
-axis_shift = settings["axis_shift"]
+tmax_fl = 2000
+nfieldlines = 5
+axis_shift = 0.02
 R0 = jnp.linspace(1.2125346 + axis_shift, 1.295 - axis_shift, nfieldlines)
-trace_tolerance_array = settings["trace_tolerance_array"]
+trace_tolerance_array = [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]
 
 output_dir = os.path.join(os.path.dirname(__file__), "../output")
 os.makedirs(output_dir, exist_ok=True)

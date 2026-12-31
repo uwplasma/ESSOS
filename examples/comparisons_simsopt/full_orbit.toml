@@ -1,6 +1,0 @@
-# Run with full_orbit.py
-method = "Boris"  # "Boris" or "Dopri5"
-tmax = 5e-5
-nparticles = 5
-axis_shift = 0.02
-trace_tolerance_array = [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]

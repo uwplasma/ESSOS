@@ -14,8 +14,6 @@ from essos.constants import ONE_EV, PROTON_MASS, SPEED_OF_LIGHT
 from essos.plot import (
     benchmark_host_metadata,
     boozer_to_vmec_angles,
-    plot_boozer_coils_and_fieldlines,
-    scale_wout,
     cross_code_fate_agreement,
     desc_fates,
     evaluate_boozer_surface,
@@ -25,6 +23,7 @@ from essos.plot import (
     maxwellian_velocity_references,
     maybe_show,
     pitch_invariant_drift,
+    plot_boozer_coils_and_fieldlines,
     plot_boozer_poincare_and_modb,
     plot_collision_velocity_diagnostics,
     plot_cross_code_benchmark,
@@ -34,6 +33,7 @@ from essos.plot import (
     plot_trajectory_error_comparison,
     record_benchmark_json,
     save_quantized_png,
+    scale_wout,
     slowing_down_times,
     summarize_loss_record,
     tolerance_labels,
@@ -281,9 +281,10 @@ def test_fix_matplotlib_3d_save_quantized_and_maybe_show(tmp_path):
 def test_is_interactive_backend_and_show_before_close_order(tmp_path, monkeypatch):
     import matplotlib.pyplot as plt
 
-    for gui_backend in ("QtAgg", "TkAgg", "MacOSX", "WebAgg"):
+    for gui_backend in ("QtAgg", "TkAgg", "MacOSX", "WebAgg", "module://matplotlib_inline.backend_inline",
+                        "module://ipympl.backend_nbagg", "module://backend_interagg"):
         assert is_interactive_backend(gui_backend) is True
-    for headless_backend in ("Agg", "agg", "pdf", "svg", "ps", "cairo", "module://matplotlib_inline.backend_inline"):
+    for headless_backend in ("Agg", "agg", "pdf", "svg", "ps", "cairo"):
         assert is_interactive_backend(headless_backend) is False
 
     events = []
@@ -480,26 +481,6 @@ def test_scale_wout_and_invert_boozer_angles(tmp_path):
     theta, phi = boozer_to_vmec_angles(scaled, bx, 0, 0.25, t, z)
     np.testing.assert_allclose(phi, z - 0.2 * np.sin(t))
     np.testing.assert_allclose(theta + 0.1 * np.sin(theta), t - 0.1 * np.sin(t))
-
-
-def test_example_decks_resolve_relative_to_script(monkeypatch, tmp_path):
-    from pathlib import Path
-
-    from essos._example_inputs import read_example_inputs
-
-    examples = Path(__file__).resolve().parents[1] / "examples"
-    monkeypatch.chdir(tmp_path)
-    for name in ("coils", "losses"):
-        assert read_example_inputs(examples / f"comparisons_simsopt/{name}.py")["n_segments"] == 100
-    for name in ("field_lines", "full_orbit", "guiding_center"):
-        deck = read_example_inputs(examples / f"comparisons_simsopt/{name}.py")
-        assert deck["trace_tolerance_array"] == [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]
-    assert read_example_inputs(examples / "comparisons_simsopt/surfaces.py")["ntheta"] == 36
-    assert read_example_inputs(examples / "simple_examples/coils_from_BOOZ_XFORM.py")["current_on_each_coil"] == 2e8
-    collision = examples / "particle_tracing_collisions"
-    for method, dt in [("Adaptative", 1e-14), ("Fixed", 1e-8)]:
-        assert read_example_inputs(collision / f"statistics_collisions_velocity_distributions_mu_{method}.py")["dt"] == dt
-    assert read_example_inputs(collision / "statistics_collisions_velocity_distributions_mu_time.py")["nparticles"] == 100
 
 
 @pytest.mark.parametrize("velocity", [None, "Relative velocity error"])

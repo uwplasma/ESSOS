@@ -1,8 +1,0 @@
-# Run with statistics_collisions_velocity_distributions_mu_time.py
-tmax = 1.0e-4
-dt = 1.0e-8
-nparticles = 100
-s = 0.25
-times_to_trace = 1000
-T_b = 20.0e3  # eV (background electrons)
-n_0 = 1.0e25  # m^-3

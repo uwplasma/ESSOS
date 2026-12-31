@@ -1,5 +1,0 @@
-# Run with field_lines.py
-tmax_fl = 2000
-nfieldlines = 5
-axis_shift = 0.02
-trace_tolerance_array = [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]

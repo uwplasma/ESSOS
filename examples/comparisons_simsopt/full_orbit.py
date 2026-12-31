@@ -9,7 +9,6 @@ from jax import block_until_ready, random
 from simsopt import load
 from simsopt.field import trace_particles
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils
 from essos.constants import ELEMENTARY_CHARGE, ONE_EV, PROTON_MASS
 from essos.dynamics import Particles, Tracing
@@ -26,13 +25,12 @@ plt.rcParams.update({"font.size": 18})
 
 # Input parameters
 nfp = 2
-settings = read_example_inputs(__file__)
-method = settings["method"]
-tmax = settings["tmax"]
-nparticles = settings["nparticles"]
-axis_shft = settings["axis_shift"]
+method = "Boris"  # "Boris" or "Dopri5"
+tmax = 5e-5
+nparticles = 5
+axis_shft = 0.02
 R0 = jnp.linspace(1.2125346 + axis_shft, 1.295 - axis_shft, nparticles)
-trace_tolerance_array = settings["trace_tolerance_array"]
+trace_tolerance_array = [1e-5, 1e-7, 1e-9, 1e-11, 1e-13]
 mass = PROTON_MASS
 energy = 1250 * ONE_EV  # at 5000 eV two of the five protons leave the plasma, and their orbits then say nothing about the codes
 

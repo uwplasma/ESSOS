@@ -53,8 +53,6 @@ def is_interactive_backend(backend=None):
     import matplotlib.pyplot as plt
 
     name = (plt.get_backend() if backend is None else str(backend)).strip().lower()
-    if name.startswith("module://"):
-        return False
     return name not in _NON_INTERACTIVE_BACKENDS
 
 

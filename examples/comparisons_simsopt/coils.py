@@ -11,13 +11,11 @@ from simsopt.field import BiotSavart as BiotSavart_simsopt
 from simsopt.field import coils_via_symmetries
 from simsopt.geo import CurveXYZFourier
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils, Curves
 from essos.fields import BiotSavart as BiotSavart_essos
 from essos.plot import plot_grouped_bars, plot_single_bars
 
-settings = read_example_inputs(__file__)
-n_segments = settings["n_segments"]
+n_segments = 100
 
 plt.rcParams.update({"font.size": 18})
 

@@ -7,7 +7,6 @@ import numpy as np
 from jax import block_until_ready
 from simsopt.mhd import Boozer, Vmec
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils, Curves, fit_dofs_from_coils
 from essos.dynamics import Tracing
 from essos.fields import BiotSavart
@@ -18,30 +17,28 @@ from essos.plot import (
 )
 
 # Input parameters
-settings = read_example_inputs(__file__)
-number_of_processors_to_use = settings["number_of_processors_to_use"]
-file_to_use = settings["file_to_use"]
-ntheta = settings["ntheta"]
-ncoils = settings["ncoils"]
-tmax = settings["tmax"]
-nfieldlines_per_core = settings["nfieldlines_per_core"]
-trace_tolerance = settings["trace_tolerance"]
-num_steps = settings["num_steps"]
-order_Fourier_coils = settings["order_Fourier_coils"]
-current_on_each_coil = settings["current_on_each_coil"]
-refine_nphi_for_surface_plot = settings["refine_nphi_for_surface_plot"]
-radial_extension_of_the_surface = settings["radial_extension_of_the_surface"]
+number_of_processors_to_use = 6  # Parallelization, this should divide nfieldlines
+file_to_use = "LandremanPaul2021_QA_reactorScale_lowres"
+ntheta = 41
+ncoils = 6
+tmax = 1100
+nfieldlines_per_core = 1
+trace_tolerance = 1e-9
+num_steps = 22000
+order_Fourier_coils = 4
+current_on_each_coil = 2e8
+refine_nphi_for_surface_plot = 4
+radial_extension_of_the_surface = 0.0
 Poincare_plot_phi = jnp.array([0])
 shift_surface_plot_for_phi = jnp.pi
-plot_fieldlines_constant_phi = settings["plot_fieldlines_constant_phi"]
-show_coils_fitted_to_Fourier = settings["show_coils_fitted_to_Fourier"]
+plot_fieldlines_constant_phi = False
+show_coils_fitted_to_Fourier = False
 
 input_dir = os.path.join(os.path.dirname(__file__), "..", "input_files")
-output_dir = os.path.join(os.path.dirname(__file__), "output_files")
-os.makedirs(output_dir, exist_ok=True)
 
 wout_filename = os.path.join(input_dir, f"wout_{file_to_use}.nc")
 print(f"Computing Boozer harmonics for {wout_filename}")
+print(f"Saving modB_Boozerplot.png in {os.getcwd()}")
 vmec = Vmec(wout_filename, verbose=False)
 boozer = Boozer(vmec, mpol=64, ntor=64, verbose=True)
 time0 = time()

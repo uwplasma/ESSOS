@@ -9,7 +9,6 @@ from simsopt.field import BiotSavart as BiotSavart_simsopt
 from simsopt.geo import SurfaceRZFourier as SurfaceRZFourier_SIMSOPT
 from simsopt.objectives import SquaredFlux as SquaredFlux_SIMSOPT
 
-from essos._example_inputs import read_example_inputs
 from essos.coils import Coils, CreateEquallySpacedCurves
 from essos.fields import BiotSavart, Vmec
 from essos.plot import maybe_show, plot_grouped_bars, plot_single_bars
@@ -18,14 +17,13 @@ from essos.surfaces import SquaredFlux as SquaredFlux_ESSOS
 from essos.surfaces import SurfaceRZFourier as SurfaceRZFourier_ESSOS
 
 # Parameters
-settings = read_example_inputs(__file__)
-order_Fourier_series_coils = settings["order_Fourier_series_coils"]
-number_coil_points = settings["number_coil_points"]
-number_coils_per_half_field_period = settings["number_coils_per_half_field_period"]
-ntheta = settings["ntheta"]
-nphi = settings["nphi"]
-current_on_each_coil = settings["current_on_each_coil"]
-definition = settings["definition"]
+order_Fourier_series_coils = 4
+number_coil_points = 50
+number_coils_per_half_field_period = 3
+ntheta = 36
+nphi = 32
+current_on_each_coil = 1
+definition = "local"
 
 plt.rcParams.update({"font.size": 18})
 
