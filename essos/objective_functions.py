@@ -476,8 +476,8 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     Memory-efficient coil-surface distance loss using blockwise vmap.
 
     The base coils are compared with the whole torus: a half-period surface is first repeated by its field
-    periods and stellarator symmetry. The mean is over the points of ``surface`` as given, so a half period
-    gives about ``2 * nfp`` times the full-torus value.
+    periods and stellarator symmetry. A surface without that symmetry must be a full torus. The mean is over the
+    points of ``surface`` as given, so a half period gives about ``2 * nfp`` times the full-torus value.
     Args:
         coils: Coils object
         surface: Surface object with ``gamma``. Without ``range_torus`` it is taken as a full torus
@@ -488,6 +488,8 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     """
     surface_points = surface.gamma
     if getattr(surface, "range_torus", "full torus") != "full torus":
+        if getattr(surface, "rs", None) is not None or getattr(surface, "zc", None) is not None:
+            raise ValueError("A surface without stellarator symmetry needs range_torus='full torus'")
         surface_points = apply_symmetries_to_gammas(surface_points, surface.nfp, True)
     surface_points = surface_points.reshape(-1, 3)
     n_points_surface = surface_points.shape[0]

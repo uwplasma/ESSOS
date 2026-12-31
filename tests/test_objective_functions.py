@@ -935,6 +935,16 @@ def test_coil_surface_loss_sees_the_images_of_a_coil_across_the_symmetry_plane(r
     np.testing.assert_allclose(jnp.vdot(jax.grad(loss)(dofs), step), (loss(dofs + step) - loss(dofs - step)) / 2, rtol=1e-6)
 
 
+def test_coil_surface_loss_refuses_a_half_period_without_stellarator_symmetry():
+    from essos.surfaces import SurfaceRZFourier
+    surface = lambda range_torus: SurfaceRZFourier(
+        jnp.array([1.0, 0.2]), jnp.array([0.0, 0.2]), nfp=2, mpol=1, ntor=0, ntheta=8, nphi=8, range_torus=range_torus,
+        rs=jnp.array([0.0, 0.05]), zc=jnp.array([0.1, 0.0]))
+    assert jnp.isfinite(objf.loss_coil_surface_distance(_ellipse(1.0, 1.0), surface("full torus"), 0.3))
+    with pytest.raises(ValueError, match="full torus"):
+        objf.loss_coil_surface_distance(_ellipse(1.0, 1.0), surface("half period"), 0.3)
+
+
 def test_coil_surface_distance_is_the_closest_point_distance():
     coils = _ellipse(1.0, 1.0)
     surface = SimpleNamespace(gamma=jnp.array([[[4.0, 0.0, 0.0], [0.0, 0.0, 2.5]]]))
