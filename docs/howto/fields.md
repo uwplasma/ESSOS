@@ -34,8 +34,7 @@ print(jax.grad(B2)(moments).shape)   # one gradient entry per moment
 ## Near-axis fields
 
 `NearAxisField` wraps a first-order near-axis equilibrium from
-[NEARAX](https://github.com/uwplasma/NEARAX) (`pip install nearax`, or
-`pip install 'essos[nearax]'` from the next ESSOS release).
+[NEARAX](https://github.com/uwplasma/NEARAX) (`pip install nearax`).
 Points are `(r, theta, varphi)` in Boozer coordinates. `to_xyz` maps them to
 Cartesian space and `B` returns the Cartesian field. Build a new field for each
 equilibrium (see `examples/fieldline_tracing/trace_fieldlines_nearaxis.py`).

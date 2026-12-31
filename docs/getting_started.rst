@@ -58,7 +58,7 @@ ESSOS requests one JAX CPU device per core it may use, shards particles over all
        ``JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=1`` keeps it
      - The filesystem is slow or small; empty disables it
    * - ``progress=False`` or ``ESSOS_PROGRESS=0``
-     - a progress bar on long traces
+     - progress lines, and a bar when the particles run in several batches
      - Batch runs
 
 Several nodes
@@ -227,7 +227,8 @@ exchange is a large-angle process: at high E/N drift velocities can be off by
 The Ar electron table is checked from 0.01 to 12 eV, within 6% of Biagi's set
 (Magboltz) and 20% at the 0.2-0.3 eV Ramsauer minimum; above 100 eV it is 1.35-4.5
 times larger, as integral elastic data would be, and ``Tracing`` warns when the
-mean electron energy is outside 0.01-12 eV. The ``(v, xi)`` guiding centre
+mean electron energy is outside 0.01-12 eV. Ions and electrons relax to the gas
+temperature at the rate ``2 m M / (m + M)^2 nu``. The ``(v, xi)`` guiding centre
 heats a Maxwellian by about 5% at nu_m dt = 0.05 and warns above 0.03.
 ``Particles`` builds full-orbit starts from v_par and the gyration only: with an
 electric field, including the induced one, add the E x B drift, or the full
