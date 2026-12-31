@@ -210,18 +210,23 @@ def test_a_table_takes_one_bound_as_an_array(tmp_path, bound):
     np.testing.assert_array_equal(limits, given)
 
 
-def test_a_table_needs_nodes_inside_and_finite_values(tmp_path):
+def test_a_damaged_file_is_refused(tmp_path):
+    """One NaN triangle in both psi and I would look like a place outside the mesh."""
     path = equilibrium_run(tmp_path)
+    with h5py.File(path, "r+") as f:
+        for name in ("psi", "I"):
+            f[f"equilibrium/fields/{name}"][0] = np.nan
+    with pytest.raises(ValueError, match="psi has coefficients that are not finite"):
+        M3DC1(path)
+
+
+def test_a_table_needs_nodes_inside_and_finite_values(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="inside the mesh of"):
-        m3dc1.field(path, R=(8., 9.), Z=(8., 9.), nr=4, nz=4, nphi=4)
-    for name in ("psi", "I"):  # B_R and B_Z, or B_phi alone
-        with h5py.File(path, "r+") as f:
-            good = f[f"equilibrium/fields/{name}"][:]
-            f[f"equilibrium/fields/{name}"][:] = np.nan
-        with pytest.raises(ValueError, match="not finite"):
-            m3dc1.field(path, nr=8, nz=8, nphi=4)
-        with h5py.File(path, "r+") as f:
-            f[f"equilibrium/fields/{name}"][:] = good
+        m3dc1.field(equilibrium_run(tmp_path), R=(8., 9.), Z=(8., 9.), nr=4, nz=4, nphi=4)
+    b_cyl = lambda R, phi, Z: (R, np.where(R > 1.9, np.nan, R), Z)  # B_phi alone
+    monkeypatch.setattr(m3dc1, "M3DC1", lambda *args: SimpleNamespace(itor=1, nfp=1, b_cyl=b_cyl))
+    with pytest.raises(ValueError, match="not finite at nodes inside"):
+        m3dc1.field("", R=(1., 2.), Z=(-1., 1.), nr=4, nz=4, nphi=4)
 
 
 def test_a_table_is_filled_across_the_toroidal_seam(monkeypatch):

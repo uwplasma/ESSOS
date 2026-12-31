@@ -112,6 +112,8 @@ class M3DC1(MagneticField):
                     if name + "_i" not in group["fields"]:
                         raise ValueError(f"{path}: the imaginary part of {name} is not stored")
                     data = data + 1j * np.asarray(group["fields"][name + "_i"], float)
+                if not np.isfinite(data).all():
+                    raise ValueError(f"{path}: {name} has coefficients that are not finite")
                 return data.reshape(len(mesh), 4 if self.is3d else 1, 20)
 
             fname = "fp" if self.f_is_prime else "f"
