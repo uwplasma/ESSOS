@@ -8,6 +8,7 @@ from jax import jit, vmap
 from functools import partial
 import diffrax
 from solvax.autodiff import chunk_map
+from essos.coils import apply_symmetries_to_gammas
 from essos.dynamics import Tracing, _guiding_center_velocity, _takes_fixed_steps
 from essos.electric_field import Electric_field_zero
 from essos.fields import BiotSavart,BiotSavart_from_gamma
@@ -137,9 +138,9 @@ def alpha_loss_objective(loss_times, tmax=0.1, tau=0.1, target=0.02, eps=1 / 250
     A particle lost at ``t`` (``loss_times``: ``-1`` confined, ``NaN`` failed, both not lost) removes
     ``exp(-t / tau)`` of its birth energy; ``L(t)`` is the sum over all particles divided by their number.
     Returns ``-log10(t_M)`` if ``L`` reaches ``target`` at ``t_M <= tmax``, otherwise
-    ``log10(L(tmax) + eps) - log10(tmax) - log10(target + eps)``; the two agree at ``L(tmax) = target``.
-    Differentiable in ``loss_times`` only: loss times read off saved states carry no gradient with respect to
-    the field, so this objective suits derivative-free optimization. A loss at ``t = 0`` gives ``inf``.
+    ``log10(L(tmax) + eps) - log10(tmax) - log10(target + eps)``. At ``L(tmax) = target`` the first form is used, and the
+    two agree there only if ``t_M = tmax``. Differentiable in ``loss_times``: ``Tracing.lost_times`` carries the
+    gradient of the field, the NumPy times of ``trace_boozer`` do not. A loss at ``t = 0`` gives ``inf``.
     """
     t = jnp.asarray(loss_times, dtype=float)
     t = jnp.sort(jnp.where((t >= 0) & (t <= tmax), t, jnp.inf))
@@ -310,6 +311,17 @@ def _n_base_coils(coils):
     return max(1, coils.gamma.shape[0] // copies)
 
 
+def _full_torus_points(surface):
+    """Points of the whole torus, shape (n, 3). A half-period surface is repeated by its field periods and stellarator
+    symmetry, so any ``rs`` or ``zc`` table, even of zeros, needs a full torus. No ``range_torus`` means a full torus."""
+    points = surface.gamma
+    if getattr(surface, "range_torus", "full torus") != "full torus":
+        if getattr(surface, "rs", None) is not None or getattr(surface, "zc", None) is not None:
+            raise ValueError("A surface with rs or zc needs range_torus='full torus'")
+        points = apply_symmetries_to_gammas(points, surface.nfp, True)
+    return points.reshape(-1, 3)
+
+
 def segment_distances(a, b):
     """Distances between every segment of the closed polygon ``a`` (n, 3) and of ``b`` (m, 3), shape (n, m).
 
@@ -377,12 +389,12 @@ def coil_self_distances(coils):
 
 @jit
 def coil_surface_distances(coils, surface):
-    """Distance from each coil point (every symmetry copy) to the nearest point of ``surface.gamma``.
+    """Distance from each coil point (every symmetry copy) to the nearest surface point of the whole torus.
 
     Shape (coils, points); its minimum is the coil-surface clearance.  Points are mapped one at a time to bound
     memory, and derivatives flow to both the coils and the surface.
     """
-    targets = surface.gamma.reshape(-1, 3)
+    targets = _full_torus_points(surface)
     points = coils.gamma.reshape(-1, 3)
     distance = jax.lax.map(lambda p: jnp.sqrt(jnp.min(jnp.sum((p - targets) ** 2, axis=1)) + 1e-30), points)
     return distance.reshape(coils.gamma.shape[:2])
@@ -472,28 +484,20 @@ def loss_coil_separation(coils, min_separation, candidates=None, block_size=None
 @partial(jit, static_argnames=["min_distance", "block_size"])
 def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
     """
-    Memory-efficient coil-surface distance loss using blockwise vmap and symmetry reduction.
+    Memory-efficient coil-surface distance loss using blockwise vmap.
+
+    The base coils are compared with the whole torus: a half-period surface is first repeated by its field
+    periods and stellarator symmetry. The mean is over the points of ``surface`` as given, so a half period gives about ``2 * nfp`` times the full-torus value.
     Args:
         coils: Coils object
-        surface: Surface object (with gamma, unitnormal)
+        surface: Surface object with ``gamma``. Without ``range_torus`` it is taken as a full torus
         min_distance: Minimum allowed coil-surface distance
         block_size: Block size for memory efficiency. If None, uses full vmap (no chunking)
-        nfp: Number of field periods
-        stellsym: Whether stellarator symmetry is present
     Returns:
-        Scalar loss (sum over all relevant coil-surface pairs)
+        Scalar loss (sum over the base coils)
     """
-    n_coils = coils.gamma.shape[0]
-    surface_points = surface.gamma.reshape(-1, 3)
+    surface_points = _full_torus_points(surface)
     n_points_surface = surface_points.shape[0]
-
-    # Only check unique coils for symmetry
-    if coils.stellsym:
-        n_unique_coils = n_coils // (2 * coils.nfp)
-    else:
-        n_unique_coils = n_coils // coils.nfp
-    n_unique_coils = max(1, n_unique_coils)
-    unique_coil_indices = jnp.arange(n_unique_coils)
 
     def single_coil_loss(idx):
         gamma_i = coils.gamma[idx]
@@ -516,10 +520,10 @@ def loss_coil_surface_distance(coils, surface, min_distance, block_size=None):
             return jnp.sum(weighted_penalty)
 
         total = jnp.sum(_map_blocks(block_sum, surface_point_blocks, valid_blocks))
-        norm = gamma_i.shape[0] * n_points_surface
+        norm = gamma_i.shape[0] * surface.gamma[..., 0].size
         return total / norm
 
-    losses = _map_blocks(single_coil_loss, unique_coil_indices, mesh=_device_mesh())
+    losses = _map_blocks(single_coil_loss, jnp.arange(_n_base_coils(coils)), mesh=_device_mesh())
     return jnp.sum(losses)
 
 
@@ -667,8 +671,8 @@ def loss_mean_squared_curvature(coils, threshold=0.0):
 
 
 def coil_surface_distance(coils, surface):
-    """Minimum distance (m) between the coil quadrature points and the surface points."""
-    points = surface.gamma.reshape(-1, 3)
+    """Minimum distance (m) between the coil quadrature points and the surface points of the whole torus."""
+    points = _full_torus_points(surface)
     d2 = jax.lax.map(lambda c: jnp.min(jnp.sum((c[:, None] - points[None]) ** 2, axis=-1)), coils.gamma)
     return jnp.sqrt(jnp.min(d2))
 
