@@ -253,6 +253,7 @@ class M3DC1(MagneticField):
     def _fields(self, R, phi, Z):
         """(B_R, B_phi, B_Z) and (E_R, E_phi, E_Z) at one point, NaN outside the mesh."""
         r, xy, found = R / self.L0, jnp.array([R, Z]) / self.L0, True
+        phi = phi if self.itor else phi / self.L0  # the axial coordinate of a straight run is a length
         if self.stell:
             xy, found = self._logical(xy, phi)
         tri, inside = self.locate(xy)
