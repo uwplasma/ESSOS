@@ -826,16 +826,16 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
     ``max_net_torque_N_m`` are penalized, each dimensionless and zero once met and weighted by its
     ``*_weight`` (0 turns it off); each penalty acts 5% inside its limit, since a quadratic penalty leaves a small
     violation. L-BFGS-B takes at most ``max_evaluations`` evaluations of the objective and its gradient at each order,
-    and the default lets it stop by itself. ``start_order`` optimizes at that order first and then raises the order by two
-    up to ``order``, each time from the coils of the order below, so that more Fourier modes cannot end with a higher
-    objective. By default the circles are optimized at ``order`` directly. Unset sizes follow the major radius R and
-    the on-axis field B of the equilibrium: minor radius R / 2, length 3 pi times the minor radius, curvature 5 / R,
-    distances R / 10 and 3 R / 10, conductor radius R / 20, and with the magnetic pressure P = B^2 / (2 mu_0) force P R,
-    net force P R^2 and net torque P R^3 / 10.
+    and stops once 50 steps together lower the objective by less than 0.1%. ``start_order`` optimizes at that order
+    first and then raises the order by two up to ``order``, each time from the coils of the order below, so that more
+    Fourier modes cannot end with a higher objective. By default the circles are optimized at ``order`` directly.
+    Unset sizes follow the major radius R and the on-axis field B of the equilibrium: minor radius R / 2, length 3 pi
+    times the minor radius, curvature 5 / R, distances R / 10 and 3 R / 10, conductor radius R / 20, and with the
+    magnetic pressure P = B^2 / (2 mu_0) force P R, net force P R^2 and net torque P R^3 / 10.
 
     If provided, ``progress(iteration, evaluations, loss)`` receives the initial point (iteration zero) and
-    each accepted step. Evaluations include line search trials. The summary records the optimizer's
-    ``success`` flag and stop ``message``.
+    each accepted step. Evaluations include line search trials. The summary records
+    ``success``, true when the last order converged, and the stop ``message``.
 
     ``summary`` holds ``inputs`` with every default resolved, ``evaluations`` and ``iterations``, the objective at the
     start and end (``loss_initial``, ``loss_final``, ``loss_terms_final``), the figures of merit of
@@ -926,8 +926,19 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                 record(x)
             return float(value), np.asarray(grad)
 
+        first, settled = max(len(history) - 1, 0), False
+
+        def callback(x):
+            nonlocal settled
+            record(x)
+            # One short step at a kink of |B.n| is not the end: stop once 50 steps together gain less than 0.1%.
+            if len(history) - 1 - first >= 50:
+                settled = bool(history[-51].sum() - history[-1].sum() < 1e-3 * history[-1].sum())
+                if settled:
+                    raise StopIteration
+
         result = minimize(fun, np.asarray(coils.dofs), jac=True, method="L-BFGS-B",
-                          options={"maxfun": max_evaluations}, callback=record)
+                          options={"maxfun": max_evaluations, "ftol": 0.0}, callback=callback)
         if not (np.isfinite(result.fun) and np.all(np.isfinite(result.x))):
             raise RuntimeError(f"coil optimization failed after {evaluations} evaluations: loss {result.fun}, "
                                f"{result.message}")
@@ -947,7 +958,8 @@ def optimize_coils_for_wout(wout, *, coils_per_half_period=4, order=5, segments=
                    "arclength_weight": arclength_weight, "force_weight": force_weight,
                    "net_force_weight": net_force_weight, "net_torque_weight": net_torque_weight,
                    "max_evaluations": max_evaluations, "start_order": start_order},
-        "success": bool(result.success), "message": str(result.message),
+        "success": settled or bool(result.success),
+        "message": "converged: 50 steps lowered the objective by less than 0.1%" if settled else str(result.message),
         "evaluations": evaluations, "iterations": len(history) - 1, "loss_initial": float(history[0].sum()),
         "loss_final": float(result.fun), "loss_terms_final": dict(zip(names, history[-1].tolist())),
         **coil_summary(coils, vmec, radius), "history": history}

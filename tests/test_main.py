@@ -380,6 +380,10 @@ def test_more_fourier_modes_do_not_raise_the_normal_field():
     summaries = [optimize_coils_for_wout(str(WOUT), order=n, **keys)[1] for n in (4, 6, 8)]
     normal_field = [s["mean_abs_B_dot_n_over_B"] for s in summaries]
     assert all(s["success"] for s in summaries)
+    # Each order runs until 50 steps together gain less than 0.1%: one short step does not end it.
+    assert all(s["message"].startswith("converged: 50 steps") for s in summaries)
+    gain = summaries[2]["history"].sum(axis=1)[[-51, -1]]
+    assert 0 <= gain[0] - gain[1] < 1e-3 * gain[1]
     assert normal_field[0] >= normal_field[1] >= normal_field[2]
     history = summaries[2]["history"].sum(axis=1)
     assert np.all(np.diff(history) <= 0) and len(history) == summaries[2]["iterations"] + 1

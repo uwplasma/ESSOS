@@ -64,7 +64,8 @@ The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
 From circles, a high order can stop in a poorer minimum than a low one. Set
 `start_order` to optimize at a low order first and start each higher order from
-those coils, so the objective cannot rise with the order:
+those coils. The objective then cannot rise with the order, which does not
+mean that it always falls:
 
 ```python
 coils, summary = optimize_coils_for_wout(wout, order=8, start_order=4, max_length_m=47.0)
@@ -72,7 +73,9 @@ coils, summary = optimize_coils_for_wout(wout, order=8, start_order=4, max_lengt
 
 Once the modes suffice, the coil length sets the remaining normal field.
 `optimize_coils_fourier_order.py` in `examples/coil_optimization` compares this
-with a start from circles, with the length as an input.
+with a start from circles, with the length as an input. For the precise QA and
+QH boundaries at orders 4 to 12, `start_order=4` gave a mean ``|B.n|/|B|`` below
+or within 1% of the start from circles. Other cases can differ.
 
 ### Select coil variables
 
