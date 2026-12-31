@@ -1,6 +1,6 @@
 # Thermal-helium residence
 
-Install `pip install 'essos[ash]'` and enable JAX float64. `essos.ash` solves
+Enable JAX float64. `essos.ash` solves
 `Gamma=-D*dn/dr+V*n` with supplied transport, geometry, source and boundary data.
 The forward/backward equations are `K n = M S` and `K.T T = M c`;
 `(M c).T n / sum(M S) = (M S).T T / sum(M S)` gives source-weighted occupation.
