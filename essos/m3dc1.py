@@ -1,192 +1,329 @@
-"""M3D-C1 output (``C1.h5`` and the ``equilibrium.h5``/``time_NNN.h5`` it links) read without fusion-io.
+"""M3D-C1 output (``C1.h5`` and the ``equilibrium.h5``/``time_NNN.h5`` it links) as a differentiable field.
 
-Each field is stored per triangular element as the 20 coefficients of the reduced quintic
-(Jardin, J. Comput. Phys. 200, 133 (2004)) in the element's local (xi, eta) frame, times a
-Hermite cubic in phi (4 x 20) in 3D runs. The magnetic field is, as in fusion-io,
+Only h5py, NumPy, SciPy and JAX are used. Each scalar is stored per triangle as the 20 coefficients of the
+reduced quintic (Jardin, J. Comput. Phys. 200, 133 (2004)) in the element's local (xi, eta) frame, times a
+Hermite cubic in phi (4 x 20) in 3D runs, or as a complex amplitude of exp(i ntor phi) in linear runs. The
+field is
 
     B = grad psi x grad phi + F grad phi - grad_perp f'      (B_phi = F / R)
 
-with the equilibrium psi and F added when ``eqsubtract`` is set. Stellarator runs
-(``igeometry = 1``) are solved on a logical mesh mapped to (R, Z) by the fields ``rst``
-and ``zst`` (Zhou et al., Nucl. Fusion 61, 086015 (2021)); the map is inverted by Newton
-iterations. Positions are in metres and fields in tesla.
+with the equilibrium psi and F added when ``eqsubtract`` is set. Stellarator runs (``igeometry = 1``) are
+solved on a logical mesh mapped to (R, Z) by the fields ``rst`` and ``zst`` (Zhou et al., Nucl. Fusion 61,
+086015 (2021)), and Newton iterations invert the map. Positions are in metres, B in tesla and E in V/m.
 """
+import jax
+import jax.numpy as jnp
 import numpy as np
+from jax import jit, lax, tree_util
+from scipy import ndimage
 from scipy.spatial import cKDTree
+
+from essos.constants import PROTON_MASS
+from essos.electric_field import ElectricField
+from essos.fields import InterpolatedField, MagneticField, _cartesian_gc_quantities
 
 MI = np.array([0, 1, 0, 2, 1, 0, 3, 2, 1, 0, 4, 3, 2, 1, 0, 5, 3, 2, 1, 0])
 NI = np.array([0, 0, 1, 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 4, 0, 2, 3, 4, 5])
+EDGE = 1e-4  # a point this close to a triangle, relative to a + b + c, is inside it
 
 
 def monomials(xi, eta, d=(0, 0)):
     """The 20 basis monomials xi^m eta^n, or their (d_xi, d_eta) derivative, at points (..., 20)."""
     def power(x, k, dk):
-        c = np.prod([k - j for j in range(dk)], axis=0) if dk else 1
-        return c * np.where(k >= dk, x[..., None] ** np.maximum(k - dk, 0), 0.)
+        table = jnp.stack([jnp.asarray(x) ** j for j in range(6)], -1)
+        return table[..., np.maximum(k - dk, 0)] * np.prod([k - j for j in range(dk)], axis=0)
     return power(xi, MI, d[0]) * power(eta, NI, d[1])
 
 
-class M3DC1:
-    """The magnetic field of time slice ``time`` (-1: the equilibrium) of an M3D-C1 run, ``b_cyl(R, phi, Z)``.
+def _vertices(mesh):
+    """The three (x, y) corners of the triangles (a, b, c, theta, x, z), counterclockwise, shape (n, 3, 2)."""
+    a, b, c, theta, x, z = mesh.T
+    co, sn = np.cos(theta), np.sin(theta)
+    return np.stack([np.stack([x, z], -1), np.stack([x + (a + b) * co, z + (a + b) * sn], -1),
+                     np.stack([x + b * co - c * sn, z + b * sn + c * co], -1)], 1)
 
-    ``use_f`` chooses whether - grad_perp f' is added. It is by default in 3D and complex time slices and in a
-    stellarator equilibrium, where fusion-io leaves it out (``use_f=False`` reproduces fusion-io there; with it
-    div B / ``|B|`` is 4 times smaller in the W7-X equilibrium tested)."""
 
-    def __init__(self, path, time=-1, use_f=None):
+def _cells(mesh, most=12, max_cells=2**21):
+    """A uniform grid over the mesh with the triangles that meet each cell: (origin, step, shape, first, members).
+    The grid is refined until no cell holds more than ``most`` triangles or it has ``max_cells`` cells."""
+    v = _vertices(mesh)
+    size = EDGE * mesh[:, :3].sum(1)
+    low, high = v.min(1) - size[:, None], v.max(1) + size[:, None]
+    origin, extent = low.min(0), high.max(0) - low.min(0)
+    step = np.sqrt(np.prod(extent) / len(mesh))
+    while True:
+        shape = np.ceil(extent / step).astype(int) + 1
+        i0, i1 = (np.floor((w - origin) / step).astype(int) for w in (low, high))
+        ni = i1 - i0 + 1
+        count = ni.prod(1)
+        tri = np.repeat(np.arange(len(mesh)), count)
+        k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+        cell = i0[tri] + np.stack([k % ni[tri, 0], k // ni[tri, 0]], -1)
+        center, keep = origin + (cell + 0.5) * step, np.ones(len(tri), bool)
+        for e in range(3):  # drop the cells of the bounding box that lie outside an edge
+            t = v[:, (e + 1) % 3] - v[:, e]
+            normal = np.stack([-t[:, 1], t[:, 0]], -1) / np.linalg.norm(t, axis=1)[:, None]
+            reach = np.abs(normal).sum(1) * step / 2 + 2 * size
+            keep &= np.sum(normal[tri] * (center - v[tri, e]), 1) > -reach[tri]
+        tri, flat = tri[keep], cell[keep, 1] * shape[0] + cell[keep, 0]
+        filled = np.bincount(flat, minlength=shape.prod())
+        if filled.max() <= most or 4 * shape.prod() > max_cells:
+            return origin, step, shape, np.r_[0, np.cumsum(filled)], tri[np.argsort(flat, kind="stable")]
+        step /= 2
+
+
+class M3DC1(MagneticField):
+    """The fields of time slice ``time`` (-1: the equilibrium) of an M3D-C1 run, usable in ``Tracing``.
+
+    ``B(points)`` is Cartesian and ``b_cyl(R, phi, Z)`` cylindrical, both NaN outside the mesh.
+    ``scale`` and ``phase`` (radians) multiply and rotate the perturbation of a linear run, and
+    ``perturbation_only`` leaves its equilibrium out. ``electric=True`` also loads E, for :meth:`E` and
+    :meth:`electric_field`. ``use_f`` chooses whether - grad_perp f' is added. It is by default in 3D and
+    complex time slices and in a stellarator equilibrium, where fusion-io leaves it out."""
+
+    def __init__(self, path, time=-1, use_f=None, scale=1., phase=0., perturbation_only=False, electric=False):
         import h5py
         with h5py.File(path, "r") as f:
-            p = {k: int(v) if np.ndim(v) == 0 and float(v).is_integer() else v for k, v in f.attrs.items()}
-            get = lambda k, default=0: p.get(k, default)
-            self.version, self.itor, self.is3d, self.stell = get("version"), get("itor", 1), get("3d"), get("igeometry")
-            self.B0, self.L0 = get("b0_norm", 1e4) / 1e4, get("l0_norm", 100.) / 100.
-            if self.is3d and not 0 < self.version:
+            p = {k: v.item() for k, v in f.attrs.items() if np.size(v) == 1}
+            version, self.itor = p.get("version", 0), int(p.get("itor", 1))
+            self.is3d, self.stell = bool(p.get("3d", 0)), bool(p.get("igeometry", 0))
+            self.B0, self.L0 = p.get("b0_norm", 1e4) / 1e4, p.get("l0_norm", 100.) / 100.
+            if self.is3d and version < 1:
                 raise ValueError(f"{path}: 3D outputs older than version 1 are not read")
-            slice_ = f["equilibrium" if time < 0 else f"time_{time:03d}"]
+            slice_, eq = f["equilibrium" if time < 0 else f"time_{time:03d}"], f["equilibrium"]
+            linear = bool(p.get("linear", 0) or p.get("icomplex", 0)) and time >= 0
+            if not linear and not (isinstance(scale, float) and scale == 1. and phase == 0.):
+                raise ValueError("scale and phase act on the perturbation of a linear time slice")
+            self.complex, ntor = linear and bool(p.get("icomplex", 0)) and not self.is3d, p.get("ntor", 0)
+            self.use_f = bool((self.is3d or self.complex) and (time >= 0 or self.stell) if use_f is None else use_f)
+            self.f_is_prime = version >= 38 or (version >= 35 and p.get("numvar", 0) > 1)
+            if self.stell and self.use_f and not self.f_is_prime:
+                raise ValueError(f"{path}: stellarator outputs with f (not f') are not read")
             sc = f.get("scalars", {})
-            self.axis = tuple(self.L0 * float(sc[k][0]) for k in ("xmag", "zmag")) if "xmag" in sc else None
+            axis = [float(sc[k][0]) if k in sc else p.get(k) for k in ("xmag", "zmag")]
+            self.axis = None if None in axis else tuple(self.L0 * v for v in axis)
             mesh = np.asarray(slice_["mesh/elements"], float)
             nplanes = int(slice_["mesh"].attrs.get("nplanes", 1)) if self.is3d else 1
-            self.complex = bool(get("icomplex")) and not self.is3d and time >= 0
-            self.ntor = get("ntor")
-            ifprime = self.version >= 38 or (self.version >= 35 and get("numvar") > 1)
-            eqsub = bool(get("eqsubtract")) and time >= 0
-            use_f = (self.is3d or self.complex) and (time >= 0 or self.stell) if use_f is None else use_f
 
-            def load(group, name):
+            def load(group, name, imaginary=False):
                 data = np.asarray(group["fields"][name], float)
-                if self.complex:
+                if imaginary:
+                    if name + "_i" not in group["fields"]:
+                        raise ValueError(f"{path}: the imaginary part of {name} is not stored")
                     data = data + 1j * np.asarray(group["fields"][name + "_i"], float)
                 return data.reshape(len(mesh), 4 if self.is3d else 1, 20)
 
-            eq = f["equilibrium"]
-            terms = [(load(slice_, "psi"), load(slice_, "I"))]
-            if eqsub:
-                terms.append((load(eq, "psi"), load(eq, "I")))
-            self.fp = None
-            if use_f:
-                name = "fp" if ifprime else "f"
-                self.fp, self.f_is_prime = load(slice_, name), ifprime
-            self.psi_c, self.I_c = (sum(t[k] for t in terms) for k in (0, 1))
-            if self.stell:
-                self.rst, self.zst = load(eq, "rst"), load(eq, "zst")
-                if self.fp is not None and not ifprime:
-                    raise ValueError(f"{path}: stellarator outputs with f (not f') are not read")
+            fname = "fp" if self.f_is_prime else "f"
+            names = ["psi", "I"] + [fname] * self.use_f + ["E_R", "E_PHI", "E_Z"] * electric
+            own = np.stack([load(slice_, k, self.complex) for k in names], -1)
+            if p.get("extsubtract", 0) and version < 8:  # later versions store psi, I and f with the external field
+                for i, k in enumerate(names[:2 + self.use_f]):
+                    own[..., i] += load(slice_, k + "_ext", self.complex)
+            base = None
+            if p.get("eqsubtract", 0) and time >= 0 and not perturbation_only:  # f' vanishes in an axisymmetric equilibrium
+                base = np.stack([load(eq, k) if k != fname or self.stell else np.zeros(own.shape[:3]) for k in names], -1)
+                if not linear:
+                    own, base = own + base, None
+            maps = np.stack([load(eq, k) for k in ("rst", "zst")], -1) if self.stell else None
 
-        n = len(mesh) // nplanes
-        a, b, c, theta, x, z = mesh[:n, :6].T
-        self.a, self.b, self.c, self.co, self.sn, self.x, self.z = a, b, c, np.cos(theta), np.sin(theta), x, z
-        self.n = n
-        if self.is3d:
-            d, phi = mesh[::n, -2], mesh[::n, -1]
-            self.plane_phi, self.period = phi, float(phi[-1] + d[-1])
-        centroids = np.c_[x + ((a + b) * self.co + b * self.co - c * self.sn) / 3,
-                          z + ((a + b) * self.sn + b * self.sn + c * self.co) / 3]
-        self.tree = cKDTree(centroids)
-        self.nfp = int(round(2 * np.pi / self.period)) if self.is3d else 1
+        self.n = n = len(mesh) // nplanes
+        planes = mesh[::n, -1] if self.is3d else np.zeros(1)
+        self.period = float(planes[-1] + mesh[-1, -2]) if self.is3d else 2 * np.pi * (1. if self.itor else p["rzero"])
+        self.nfp = int(round(2 * np.pi / self.period)) if self.is3d else abs(int(ntor)) or 1 if self.complex else 1
+        self.k_phi = float(ntor * 2 * np.pi / self.period) if self.complex else 0.
+        # E = v0 B0 with the Alfven speed v0 of the density n0_norm (cm^-3) of ions of ion_mass proton masses
+        rho = p.get("ion_mass", 1.) * PROTON_MASS * p.get("n0_norm", 1e14) * 1e6
+        self.E0 = float(self.B0**2 / np.sqrt(4e-7 * np.pi * rho))
+        mesh = mesh[:n, :6]
+        origin, step, shape, first, members = _cells(mesh)
+        self.shape, self.most = tuple(int(s) for s in shape), int(np.diff(first).max())
+        self.arrays = tree_util.tree_map(jnp.asarray, dict(
+            mesh=np.c_[mesh, np.cos(mesh[:, 3]), np.sin(mesh[:, 3])], planes=planes, own=own, base=base, maps=maps,
+            scale=scale, phase=phase, origin=origin, step=step, first=first.astype(np.int32),
+            members=members.astype(np.int32), start=None))
+        if self.stell:  # the element whose mapped centroid is nearest, on a grid of (phi, R, Z)
+            phi = (np.arange(2 * nplanes) + 0.5) * self.period / (2 * nplanes)
+            centroid = jax.vmap(lambda t, p: self._map(t, self._corner(t).mean(0), p)[0], (0, None))
+            c = np.asarray(jit(jax.vmap(centroid, (None, 0)))(jnp.arange(n), phi))
+            low, high = c.min((0, 1)), c.max((0, 1))
+            nodes = np.stack(np.meshgrid(*np.linspace(low, high, 96).T, indexing="ij"), -1)
+            self.arrays |= dict(start=jnp.asarray(np.stack([cKDTree(q).query(nodes)[1] for q in c]).astype(np.int32)),
+                                low=jnp.asarray(low), high=jnp.asarray(high))
 
-    def locate(self, X, Y, k=16):
-        """The triangle holding each mesh point (X, Y) (-1 outside) and the local (xi, eta)."""
-        X, Y = np.nan_to_num(X, nan=1e9), np.nan_to_num(Y, nan=1e9)
-        cand = self.tree.query(np.c_[X, Y], k=min(k, self.n))[1].reshape(len(X), -1)
-        dx, dy = X[:, None] - self.x[cand], Y[:, None] - self.z[cand]
-        co, sn = self.co[cand], self.sn[cand]
-        xi, eta = dx * co + dy * sn - self.b[cand], -dx * sn + dy * co
-        t = (self.a + self.b + self.c)[cand] * 1e-4
-        s = 1 - eta / self.c[cand]
-        inside = (eta > -t) & (eta < self.c[cand] + t) & (xi > -self.b[cand] * s - t) & (xi < self.a[cand] * s + t)
-        j = np.argmax(inside, 1)
-        rows = np.arange(len(X))
-        return np.where(inside[rows, j], cand[rows, j], -1), xi[rows, j], eta[rows, j]
+    def _corner(self, tri):
+        a, b, c, _, x, z, co, sn = self.arrays["mesh"][tri]
+        return jnp.array([[x, z], [x + (a + b) * co, z + (a + b) * sn], [x + b * co - c * sn, z + b * sn + c * co]])
 
-    def evaluate(self, coef, tri, xi, eta, phi, mixed=False):
-        """A field and its derivatives in the mesh coordinates: value, d_X, d_Y, d_phi (and d_X d_phi, d_Y d_phi)."""
-        co, sn = self.co[tri], self.sn[tri]
-        if self.is3d:
-            plane = np.searchsorted(self.plane_phi, np.mod(phi, self.period), "right") - 1
-            zi = np.mod(phi, self.period) - self.plane_phi[plane]
-            l = np.arange(4)
-            zp = [np.where(l >= k, np.prod([l - j for j in range(k)], 0) * zi[:, None] ** np.maximum(l - k, 0), 0.)
-                  for k in (0, 1)]
-            c = coef[plane * self.n + tri]
-            ct, cp = np.einsum("pl,plk->pk", zp[0], c), np.einsum("pl,plk->pk", zp[1], c)
-        else:
-            ct, cp = coef[tri, 0], np.zeros_like(coef[tri, 0])
-        ev = lambda c, d: np.einsum("pk,pk->p", c, monomials(xi, eta, d))
-        rot = lambda c: (co * ev(c, (1, 0)) - sn * ev(c, (0, 1)), sn * ev(c, (1, 0)) + co * ev(c, (0, 1)))
-        out = [ev(ct, (0, 0)), *rot(ct), ev(cp, (0, 0))]
-        if mixed:
-            out += rot(cp)
-        if self.complex:  # Re[(c_r + i c_i) exp(i n phi)]
-            k = self.ntor * 2 * np.pi / (2 * np.pi if self.itor else self.period)
-            e = np.exp(1j * k * phi)
-            out = [np.real(v * e) for v in out[:3]] + [np.real(1j * k * out[0] * e)] + \
-                  ([np.real(1j * k * v * e) for v in out[1:3]] if mixed else [])
-        return out
+    def _frame(self, tri, xy):
+        """The local (xi, eta) of a mesh point in triangle(s) ``tri``."""
+        _, b, _, _, x, z, co, sn = jnp.moveaxis(self.arrays["mesh"][tri], -1, 0)
+        dx, dy = xy[0] - x, xy[1] - z
+        return dx * co + dy * sn - b, dy * co - dx * sn
 
-    def logical(self, R, phi, Z, iterations=30):
-        """The logical (x, y) of the real (R, Z) of a stellarator run, by Newton iterations from the nearest
-        mapped centroid; NaN outside the mapped domain."""
-        X, Y = np.full(len(R), np.nan), np.full(len(R), np.nan)
-        for p in np.unique(phi):
-            on = phi == p
-            g = self.tree.data
-            tri = np.arange(self.n)
-            xi0 = (self.a - self.b) / 3
-            eta0 = self.c / 3
-            Rc, Zc = (self.evaluate(m, tri, xi0, eta0, np.full(self.n, p))[0] for m in (self.rst, self.zst))
-            start = cKDTree(np.c_[Rc, Zc]).query(np.c_[R[on], Z[on]])[1]
-            x, y = g[start, 0].copy(), g[start, 1].copy()
-            last, done = (x, y), np.zeros(len(x), bool)
-            for _ in range(iterations):
-                tri, xi, eta = self.locate(x, y)
-                ok = tri >= 0
-                x, y = np.where(ok, x, (x + last[0]) / 2), np.where(ok, y, (y + last[1]) / 2)  # back off the edge
-                tri, xi, eta = self.locate(x, y)
-                ok = tri >= 0
-                r, z = (self.evaluate(m, np.where(ok, tri, 0), xi, eta, np.full(len(x), p)) for m in (self.rst, self.zst))
-                fr, fz, det = r[0] - R[on], z[0] - Z[on], r[1] * z[2] - r[2] * z[1]
-                done = ok & (np.hypot(fr, fz) < 1e-12)
-                step = np.array([(z[2] * fr - r[2] * fz) / det, (-z[1] * fr + r[1] * fz) / det])
-                h = (self.a + self.b + self.c)[np.where(ok, tri, 0)] / 4
-                step *= np.minimum(1, h / np.maximum(np.abs(step).max(0), 1e-300))
-                last = (x, y)
-                x, y = np.where(ok, x - step[0], x), np.where(ok, y - step[1], y)
-            X[on], Y[on] = np.where(done, x, np.nan), np.where(done, y, np.nan)
-        return X, Y
+    def locate(self, xy):
+        """The triangle holding the mesh point ``xy`` and whether there is one."""
+        q, xy = self.arrays, lax.stop_gradient(xy)
+        i = jnp.clip(jnp.floor((xy - q["origin"]) / q["step"]).astype(int), 0, jnp.array(self.shape) - 1)
+        first, last = q["first"][i[1] * self.shape[0] + i[0] + np.arange(2)]
+        slot = first + jnp.arange(self.most)
+        tri = q["members"][jnp.minimum(slot, len(q["members"]) - 1)]
+        xi, eta = self._frame(tri, xy)
+        a, b, c = q["mesh"][tri, :3].T
+        s = 1 - eta / c
+        margin = jnp.min(jnp.array([eta, xi + b * s, a * s - xi]), 0) / (a + b + c)
+        margin = jnp.where(slot < last, margin, -jnp.inf)
+        best = jnp.argmax(margin)
+        return tri[best], margin[best] > -EDGE
 
+    def _planar(self, coefficients, tri, phi):
+        """The in-plane coefficients (20, fields) in triangle ``tri`` at the angle ``phi``."""
+        if not self.is3d:
+            return coefficients[tri, 0]
+        phi, planes = jnp.mod(phi, self.period), self.arrays["planes"]
+        plane = jnp.clip(jnp.searchsorted(planes, phi, "right") - 1, 0)
+        zi = phi - planes[plane]
+        return jnp.tensordot(jnp.array([zi**0, zi, zi**2, zi**3]), coefficients[plane * self.n + tri], 1)
+
+    def _total(self, tri, phi):
+        """The planar coefficients of the time slice, with its scale and phase, plus the equilibrium."""
+        q = self.arrays
+        c = self._planar(q["own"], tri, phi - q["phase"])
+        if self.complex:
+            c = jnp.real(c * jnp.exp(1j * self.k_phi * (phi - q["phase"])))
+        c = q["scale"] * c
+        return c if q["base"] is None else c + self._planar(q["base"], tri, phi)
+
+    def _values(self, planar, tri, xy):
+        """Value and mesh (d_x, d_y) of the fields with coefficients (20, fields), each of shape (fields,)."""
+        xi, eta = self._frame(tri, xy)
+        co, sn = self.arrays["mesh"][tri, 6:]
+        dxi, deta = monomials(xi, eta, (1, 0)), monomials(xi, eta, (0, 1))
+        return monomials(xi, eta) @ planar, (co * dxi - sn * deta) @ planar, (sn * dxi + co * deta) @ planar
+
+    def _map(self, tri, xy, phi):
+        """The real (R, Z) of a logical point of a stellarator run and the Jacobian d(R, Z) / d(x, y)."""
+        value, dx, dy = self._values(self._planar(self.arrays["maps"], tri, phi), tri, xy)
+        return value, jnp.stack([dx, dy], -1)
+
+    def _logical(self, target, phi, iterations=60):
+        """The logical point of the real (R, Z) ``target`` and whether it was found, by damped Newton steps."""
+        q = self.arrays
+        goal, angle = lax.stop_gradient((target, phi))
+        tolerance = 5e3 * jnp.finfo(target.dtype).eps
+
+        def step(state):
+            xy, last, _, i = state
+            tri, inside = self.locate(xy)
+            value, jacobian = self._map(tri, xy, angle)
+            residual = goal - value
+            move = jnp.linalg.solve(jacobian, residual)
+            limit = q["mesh"][tri, :3].sum() / 4
+            move = move * jnp.minimum(1., limit / jnp.maximum(jnp.abs(move).max(), 1e-30))
+            done = inside & (jnp.linalg.norm(residual) < tolerance)
+            new = jnp.where(done, xy, jnp.where(inside, xy + move, (xy + last) / 2))  # back off the mesh edge
+            return new, jnp.where(inside, xy, last), done, i + 1
+
+        size = jnp.array(q["start"].shape[1:]) - 1
+        node = jnp.clip(jnp.round((goal - q["low"]) / (q["high"] - q["low"]) * size), 0, size).astype(int)
+        plane = (jnp.mod(angle, self.period) / self.period * len(q["start"])).astype(int) % len(q["start"])
+        first = self._corner(q["start"][plane, node[0], node[1]]).mean(0)
+        xy, _, done, _ = lax.stop_gradient(lax.while_loop(lambda s: ~s[2] & (s[3] < iterations), step,
+                                                          (first, first, jnp.array(False), 0)))
+        tri, _ = self.locate(xy)
+        for _ in range(2):  # Newton steps from the solution carry the derivatives of the inverse map, to third order
+            value, jacobian = self._map(tri, xy, phi)
+            xy = xy + jnp.linalg.solve(jacobian, target - value)
+        return xy, done
+
+    def _fields(self, R, phi, Z):
+        """(B_R, B_phi, B_Z) and (E_R, E_phi, E_Z) at one point, NaN outside the mesh."""
+        r, xy, found = R / self.L0, jnp.array([R, Z]) / self.L0, True
+        if self.stell:
+            xy, found = self._logical(xy, phi)
+        tri, inside = self.locate(xy)
+        planar, d_planar = self._total(tri, phi), None
+        if self.use_f and not self.f_is_prime:  # f itself is stored: f' = d f / d phi
+            d_planar = jax.jvp(lambda p: self._total(tri, p)[:, 2], (phi,), (jnp.ones_like(phi),))[1]
+            planar = planar.at[:, 2].set(d_planar)
+        value, dR, dZ = self._values(planar, tri, xy)
+        if self.stell:
+            dR, dZ = jnp.linalg.solve(self._map(tri, xy, phi)[1].T, jnp.stack([dR, dZ]))
+        r = r if self.itor else 1.
+        B = jnp.array([-dZ[0] / r, value[1] / r, dR[0] / r])
+        if self.use_f:
+            B = B - jnp.array([dR[2], 0., dZ[2]])
+        good = inside & found
+        return jnp.where(good, self.B0 * B, jnp.nan), jnp.where(good, self.E0 * value[-3:], jnp.nan)
+
+    @jit
     def b_cyl(self, R, phi, Z):
-        """(B_R, B_phi, B_Z) at the points (R, phi, Z); NaN outside the mesh."""
-        R, phi, Z = (np.ravel(np.asarray(v, float)) for v in np.broadcast_arrays(R, phi, Z))
-        X, Y = (R / self.L0, Z / self.L0) if not self.stell else self.logical(R / self.L0, phi, Z / self.L0)
-        tri, xi, eta = self.locate(X, Y)
-        ok, tri = tri >= 0, np.maximum(tri, 0)
-        psi, I = self.evaluate(self.psi_c, tri, xi, eta, phi), self.evaluate(self.I_c, tri, xi, eta, phi)
-        f = None if self.fp is None else self.evaluate(self.fp, tri, xi, eta, phi, mixed=not self.f_is_prime)
-        if self.stell:  # logical (x, y) derivatives to (R, Z), Zhou et al. (2021)
-            r, z = (self.evaluate(m, tri, xi, eta, phi) for m in (self.rst, self.zst))
-            D = r[1] * z[2] - r[2] * z[1]
-            real = lambda v: [v[0], (z[2] * v[1] - z[1] * v[2]) / D, (-r[2] * v[1] + r[1] * v[2]) / D]
-            psi, f = real(psi), None if f is None else real(f)
-        r = R / self.L0 if self.itor else 1.
-        BR, Bphi, BZ = -psi[2] / r, I[0] / r, psi[1] / r
-        if f is not None:  # - grad_perp f' (f' = d f / d phi when f itself is stored)
-            BR, BZ = BR - (f[1] if self.f_is_prime else f[4]), BZ - (f[2] if self.f_is_prime else f[5])
-        return tuple(np.where(ok, self.B0 * v, np.nan) for v in (BR, Bphi, BZ))
+        """(B_R, B_phi, B_Z) at the points (R, phi, Z), arrays that broadcast together."""
+        R, phi, Z = jnp.broadcast_arrays(*(jnp.asarray(v, float) for v in (R, phi, Z)))
+        B = lax.map(lambda x: self._fields(*x)[0], (R.ravel(), phi.ravel(), Z.ravel()), batch_size=4096)
+        return tuple(B.T.reshape((3,) + R.shape))
+
+    def _cartesian(self, points, which):
+        if not self.itor:
+            raise ValueError("A run with itor = 0 is a straight cylinder: use b_cyl")
+        x, y, z = jnp.asarray(points, float)
+        R = jnp.hypot(x, y)
+        vR, vphi, vz = self._fields(R, jnp.arctan2(y, x), z)[which]
+        return jnp.array([vR * x - vphi * y, vR * y + vphi * x, vz * R]) / R
+
+    @jit
+    def B(self, points):
+        return self._cartesian(points, 0)
+
+    @jit
+    def E(self, points):
+        """The Cartesian electric field [V/m] at a point (x, y, z), for a run read with ``electric=True``."""
+        if self.arrays["own"].shape[-1] < 5:
+            raise ValueError("Read the run with electric=True for its electric field")
+        return self._cartesian(points, 1)
+
+    def electric_field(self):
+        """E as the ``electric_field`` of ``Tracing``."""
+        return ElectricField(field=_electric, params=self)
+
+    @jit
+    def sqrtg(self, points):
+        return 1.
+
+    @jit
+    def to_xyz(self, points):
+        return points
+
+    @jit
+    def gc_quantities(self, points):
+        return _cartesian_gc_quantities(self, points)
+
+    @classmethod
+    def _unflatten(cls, static, children):
+        run = object.__new__(cls)
+        run.__dict__.update(static, arrays=children[0])
+        return run
+
+
+def _electric(points, run):
+    return run.E(points)
+
+
+tree_util.register_pytree_node(M3DC1, lambda m: ((m.arrays,), tuple((k, v) for k, v in vars(m).items() if k != "arrays")),
+                               M3DC1._unflatten)
 
 
 def field(path, time=-1, R=None, Z=None, nr=64, nz=64, nphi=32, **kwargs):
-    """An :class:`essos.fields.InterpolatedField` of an M3D-C1 run on an (R, phi, Z) grid of one field period;
-    nodes outside the mesh take the nearest value inside (orbits are lost before reaching them)."""
-    from scipy import ndimage
-    from essos.fields import InterpolatedField
+    """An :class:`essos.fields.InterpolatedField` of an M3D-C1 run on an (R, phi, Z) grid of one field period.
+    Nodes outside the mesh take the nearest value inside (orbits are lost before reaching them)."""
     run = M3DC1(path, time, **kwargs)
+    if not run.itor:
+        raise ValueError("A run with itor = 0 is a straight cylinder: use M3DC1.b_cyl")
     if R is None or Z is None:
         lim = _extent(run)
         R, Z = R or lim[0], Z or lim[1]
     phi, z, r = np.meshgrid(np.arange(nphi) * 2 * np.pi / (run.nfp * nphi), np.linspace(*Z, nz),
                             np.linspace(*R, nr), indexing="ij")
-    table = np.stack(run.b_cyl(r, phi, z), -1).reshape(phi.shape + (3,))
+    table = np.stack(run.b_cyl(r, phi, z), -1)
     out = np.isnan(table[..., 0])
     table = table[tuple(ndimage.distance_transform_edt(out, return_distances=False, return_indices=True))]
     return InterpolatedField(R=R, Z=Z, nfp=run.nfp, table=table)
@@ -194,14 +331,11 @@ def field(path, time=-1, R=None, Z=None, nr=64, nz=64, nphi=32, **kwargs):
 
 def _extent(run):
     """The (R, Z) box of the mesh (of its image, for a stellarator run)."""
+    tri = jnp.arange(run.n)
+    corners = jax.vmap(run._corner)(tri)
     if run.stell:
-        tri = np.repeat(np.arange(run.n), 3)
-        xi = np.c_[-run.b, run.a, 0 * run.a].ravel()
-        eta = np.c_[0 * run.a, 0 * run.a, run.c].ravel()
-        pts = [run.evaluate(m, tri, xi, eta, np.full(len(tri), p))[0] for m in (run.rst, run.zst)
-               for p in np.linspace(0, run.period, 8)]
-        Rs, Zs = np.concatenate(pts[:8]), np.concatenate(pts[8:])
-    else:
-        Rs = np.r_[run.x, run.x + (run.a + run.b) * run.co, run.x + run.b * run.co - run.c * run.sn]
-        Zs = np.r_[run.z, run.z + (run.a + run.b) * run.sn, run.z + run.c * run.co + run.b * run.sn]
-    return (run.L0 * Rs.min(), run.L0 * Rs.max()), (run.L0 * Zs.min(), run.L0 * Zs.max())
+        at = lambda t, xy, p: run._map(t, xy, p)[0]
+        corners = jax.vmap(lambda p: jax.vmap(lambda t, c: jax.vmap(lambda xy: at(t, xy, p))(c))(tri, corners))(
+            jnp.linspace(0, run.period, 8))
+    low, high = (run.L0 * np.asarray(m(corners.reshape(-1, 2), 0)) for m in (jnp.min, jnp.max))
+    return (float(low[0]), float(high[0])), (float(low[1]), float(high[1]))

@@ -1,13 +1,13 @@
 """The M3D-C1 reader on a generated two-element output: the reduced quintic holds any quartic exactly."""
 import math
 
+import h5py
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from essos.m3dc1 import M3DC1, monomials
-
-h5py = pytest.importorskip("h5py")
 
 psi = lambda R, Z: (R**2 - 4)**2 / 8 + 0.3 * R**2 * Z**2 - 0.1 * Z**3 * R  # quartic, as is F = I
 I = lambda R, Z: 5.0 + 0.2 * R * Z - 0.05 * R**2 * Z**2
@@ -181,3 +181,152 @@ def test_field_table_matches_the_run(tmp_path):
                                              for xi, eta in ((-b, 0 * a), (a, 0 * a), (0 * a, c))]))
     for run, (R, Z) in ((M3DC1(path), (R, Z)), (M3DC1(stellarator_run(tmp_path)), MAP(R, Z))):
         np.testing.assert_allclose(_extent(run), [[R.min(), R.max()], [Z.min(), Z.max()]], atol=1e-12)
+
+
+def test_linear_run_adds_the_steady_equilibrium(tmp_path):
+    """scale Re[c exp(i n (phi - phase))] on top of an equilibrium that keeps its value at every phi, for B and E."""
+    names = ("psi", "I", "fp", "E_R", "E_PHI", "E_Z")
+    one = {k: fit(v) for k, v in zip(names, (quad, quad, f_prime, quad, I, psi))}
+    zeros = {k + "_i": np.zeros((2, 20)) for k in names}
+    base = dict(psi=fit(psi), I=fit(I), **{k: fit(I) for k in names[3:]})
+    path = write_run(tmp_path / "C1.h5", dict(icomplex=1, linear=1, ntor=2, eqsubtract=1, ion_mass=2., n0_norm=1e14),
+                     {"equilibrium": base, "time_000": {**one, **zeros}})
+    run = M3DC1(path, 0, scale=3., phase=0.2, electric=True)
+    assert run.nfp == 2
+    (R, Z), phi = inside(), 0.9
+    c = 3 * np.cos(2 * (phi - 0.2))
+    (pR, pZ), (qR, qZ), (fR, fZ) = (derivatives(g, R, Z) for g in (psi, quad, f_prime))
+    expected = np.array([-(pZ + c * qZ) / R - c * fR, (I(R, Z) + c * quad(R, Z)) / R, (pR + c * qR) / R - c * fZ])
+    np.testing.assert_allclose(run.b_cyl(R, phi, Z), expected, rtol=1e-7, atol=1e-8)
+    only = M3DC1(path, 0, scale=3., phase=0.2, perturbation_only=True).b_cyl(R, phi, Z)
+    np.testing.assert_allclose(only[1], c * quad(R, Z) / R, rtol=1e-9)
+
+    x = jnp.array([R[0] * np.cos(phi), R[0] * np.sin(phi), Z[0]])
+    alfven = 1 / np.sqrt(4e-7 * np.pi * 2 * 1.67262e-27 * 1e20)  # m/s at 1 T, so E is in units of alfven V/m
+    E = alfven * (I(R[0], Z[0]) + c * np.array([quad(R[0], Z[0]), I(R[0], Z[0]), psi(R[0], Z[0])]))
+    turn = np.array([[np.cos(phi), -np.sin(phi), 0], [np.sin(phi), np.cos(phi), 0], [0, 0, 1]])
+    np.testing.assert_allclose(run.electric_field().E(x), turn @ E, rtol=1e-5)
+    dB = jax.grad(lambda s: M3DC1(path, 0, scale=s, perturbation_only=True).B(x)[2])(1.)  # linear in the scale
+    np.testing.assert_allclose(dB, M3DC1(path, 0, perturbation_only=True).B(x)[2], rtol=1e-12)
+    with pytest.raises(ValueError, match="linear time slice"):
+        M3DC1(path, -1, scale=2.)
+
+
+# ---- analytic fields projected on the C1 reduced quintic of an irregular mesh ----
+f_wave = lambda R, Z, phi: 0.03 * jnp.sin(2 * R) * jnp.cos(3 * Z) * jnp.cos(phi + 0.3)
+psi_wave = lambda R, Z, phi: jnp.cos(1.5 * R) * jnp.cos(2 * Z) + 0.1 * jnp.sin(3 * R + Z) * jnp.sin(phi)
+fp_wave = jax.grad(f_wave, 2)
+I_wave = lambda R, Z, phi: 2. + R**2 * (jax.grad(jax.grad(f_wave))(R, Z, phi) + jax.grad(f_wave)(R, Z, phi) / R
+                                        + jax.grad(jax.grad(f_wave, 1), 1)(R, Z, phi))
+basis = jax.jit(monomials, static_argnums=2)
+
+
+def exact(R, phi, Z):
+    """B = grad psi x grad phi + F grad phi - grad_perp f', divergence free as F = 2 + R^2 lap_perp f."""
+    dR, dZ = jax.grad(psi_wave)(R, Z, phi), jax.grad(psi_wave, 1)(R, Z, phi)
+    return jnp.array([-dZ / R - jax.grad(fp_wave)(R, Z, phi), I_wave(R, Z, phi) / R,
+                      dR / R - jax.grad(fp_wave, 1)(R, Z, phi)])
+
+
+def quintic(corners):
+    """Of a triangle: a, b, c, theta, x, z and the matrix from (f, f_xi, f_eta, f_xixi, f_xieta, f_etaeta) at its
+    corners to the 20 coefficients. On each edge the normal derivative is cubic, so neighbours share it."""
+    lengths = [np.linalg.norm(corners[(k + 1) % 3] - corners[k]) for k in range(3)]
+    v = np.roll(corners, -int(np.argmax(lengths)), axis=0)  # the longest edge is the base
+    t = (v[1] - v[0]) / max(lengths)
+    b, c = (v[2] - v[0]) @ t, (v[2] - v[0]) @ np.array([-t[1], t[0]])
+    a = max(lengths) - b
+    local = np.array([[-b, 0], [a, 0], [0, c]])
+    orders = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
+    rows = [np.array(basis(*p, d)) for p in local for d in orders]
+    for k in (1, 2):
+        edge = local[(k + 1) % 3] - local[k]
+        line = local[k][:, None] + edge[:, None] * np.linspace(0, 1, 5)
+        slope = edge[0] * np.array(basis(*line, (0, 1))) - edge[1] * np.array(basis(*line, (1, 0)))
+        rows.append(np.array([1, -4, 6, -4, 1]) @ slope)  # no quartic part
+    return (a, b, c, np.arctan2(t[1], t[0]), *v[0], 0, 0), v, np.linalg.inv(np.array(rows))[:, :18]
+
+
+def write_projection(path, m, planes=8):
+    """A 3D run of the fields above on 2 m^2 triangles over 1.2 < R < 2.2, |Z| < 0.5; returns the mesh vertices."""
+    grid = np.stack(np.meshgrid(1.2 + np.arange(m + 1) / m, -0.5 + np.arange(m + 1) / m, indexing="ij"), -1)
+    grid[1:-1, 1:-1] += np.random.default_rng(3).uniform(-0.2, 0.2, (m - 1, m - 1, 2)) / m
+    squares = [(grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]) for i in range(m) for j in range(m)]
+    elements, corners, inverse = zip(*(quintic(np.array(t)) for p, q, r, s in squares for t in ((p, q, r), (p, r, s))))
+    elements, corners = np.array(elements), np.array(corners)
+    d = 2 * np.pi / planes
+    phi = d * np.arange(planes)
+    # value and slope at both ends of a plane to the cubic in its local phi
+    hermite3 = np.linalg.inv([[1, 0, 0, 0], [0, 1, 0, 0], [1, d, d**2, d**3], [0, 1, 2 * d, 3 * d**2]])
+    c, s = np.cos(elements[:, 3]), np.sin(elements[:, 3])
+    turn = np.stack([np.stack([c, s], -1), np.stack([-s, c], -1)], 1)  # (R, Z) to (xi, eta)
+
+    def project(func):
+        def jet(x, p):
+            g = lambda x: func(x[0], x[1], p)
+            return g(x), jax.grad(g)(x), jax.hessian(g)(x)
+        at = lambda p: jax.vmap(jax.vmap(lambda x: jax.jvp(lambda q: jet(x, q), (p,), (1.,))))(jnp.array(corners))
+        nodal = []
+        for value, grad, hess in jax.jit(jax.vmap(at))(phi):
+            grad = np.einsum("nij,pnkj->pnki", turn, grad)
+            hess = np.einsum("nia,pnkab,njb->pnkij", turn, hess, turn)
+            nodal.append(np.concatenate([np.asarray(value)[..., None], grad, hess[..., 0, 0, None], hess[..., 0, 1, None],
+                                         hess[..., 1, 1, None]], -1).reshape(planes, len(elements), 18))
+        flat = np.stack([nodal[0], nodal[1], np.roll(nodal[0], -1, 0), np.roll(nodal[1], -1, 0)])
+        return np.einsum("lq,qpnk,njk->pnlj", hermite3, flat, np.array(inverse)).reshape(-1, 80)
+
+    with h5py.File(path, "w") as f:
+        f.attrs.update({"version": 45, "itor": 1, "3d": 1, "b0_norm": 1e4, "l0_norm": 100.})
+        g = f.create_group("equilibrium")
+        g["mesh/elements"] = np.concatenate([np.c_[elements, np.full(len(elements), d), np.full(len(elements), p)] for p in phi])
+        g["mesh"].attrs["nplanes"] = planes
+        for name, func in (("psi", psi_wave), ("I", I_wave), ("fp", fp_wave)):
+            g[f"fields/{name}"] = project(func)
+    return corners
+
+
+def test_projected_field_converges_is_continuous_and_divergence_free(tmp_path):
+    """Halving the triangles and planes lowers the error of B 14 times and more (order 4 in the plane and in phi),
+    and that of div B, a second derivative, 5 times and more. B, first derivatives of psi and f', does not jump across edges. jit, vmap and
+    grad agree with the exact field."""
+    x = np.random.default_rng(5).uniform([1.25, 0., -0.45], [2.15, 2 * np.pi, 0.45], (400, 3))
+    field, error, div = jax.jit(jax.vmap(lambda p: exact(*p))), [], []
+    for m in (4, 8):
+        corners = write_projection(tmp_path / f"C{m}.h5", m, planes=4 * m)
+        run = M3DC1(tmp_path / f"C{m}.h5", use_f=True)
+        B = np.stack(run.b_cyl(*x.T), -1)
+        error.append(np.abs(B - field(x)).max())
+        xyz = jnp.array([x[:, 0] * np.cos(x[:, 1]), x[:, 0] * np.sin(x[:, 1]), x[:, 2]]).T
+        div.append(np.abs(jax.jit(jax.vmap(lambda p: jnp.trace(run.dB_by_dX(p))))(xyz)).max())
+    assert error[1] < error[0] / 14 and error[1] < 1e-4
+    assert div[1] < div[0] / 5 and div[1] < 1e-3
+
+    inner = [(p, q) for t in corners for p, q in zip(t, np.roll(t, -1, 0)) if min(abs((p + q)[1] / 2 - e) for e in (-.5, .5)) > 1e-9
+             and min(abs((p + q)[0] / 2 - e) for e in (1.2, 2.2)) > 1e-9]
+    p, q = np.array(inner).transpose(1, 0, 2)
+    normal = np.stack([(p - q)[:, 1], (q - p)[:, 0]], -1) * 1e-7
+    middle = 0.7 * p + 0.3 * q
+    sides = [np.stack(run.b_cyl(*(middle + s * normal).T[:1], 1.1, (middle + s * normal)[:, 1])) for s in (-1, 1)]
+    assert np.abs(sides[0] - sides[1]).max() < 1e-6
+    phi = 2 * np.pi / 8 + np.array([-1e-8, 1e-8])  # and across a plane
+    assert np.ptp(np.stack(run.b_cyl(1.7, phi, 0.1)), axis=1).max() < 1e-6
+
+    magnitude = lambda f: lambda R: jnp.linalg.norm(jnp.array(f(R, 1.1, 0.1)))
+    np.testing.assert_allclose(jax.grad(magnitude(run.b_cyl))(1.7), jax.grad(magnitude(exact))(1.7), rtol=1e-3)
+
+
+def test_stellarator_map_derivatives(tmp_path):
+    """grad B through the inverse of a curved map, first and second derivatives."""
+    curved = lambda x, y: (3 + x + .02 * y**2, y - .03 * x**2)
+    ones = [hermite(fit(lambda x, y: curved(x, y)[k]), False) for k in (0, 1)]
+    path = write_run(tmp_path / "C1.h5", {"3d": 1, "igeometry": 1}, {"equilibrium": dict(
+        psi=hermite(fit(lambda x, y: x**2 + y), False), I=hermite(fit(lambda x, y: x * y), False),
+        fp=np.zeros((4, 4, 20)), rst=ones[0], zst=ones[1])}, PLANES, nplanes=2)
+    run = M3DC1(path)
+    (x, y), h = (v[3] for v in inside()), 1e-4
+    R, Z = curved(x, y)
+    f = lambda R: run.b_cyl(R, 0.3, Z)[1]
+    slope = lambda g: float(g(R + h) - g(R - h)) / (2 * h)
+    assert float(f(R)) == pytest.approx(x * y / R, rel=1e-11)
+    assert float(jax.grad(f)(R)) == pytest.approx(slope(f), rel=1e-6)
+    assert float(jax.grad(jax.grad(f))(R)) == pytest.approx(slope(jax.grad(f)), rel=1e-5)

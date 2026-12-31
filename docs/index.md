@@ -35,6 +35,7 @@ tutorials/first-case-file
 howto/trace-alphas
 howto/optimize-coils
 howto/fields
+howto/m3dc1
 howto/run-on-gpu-and-hpc
 howto/compare-with-other-codes
 ```
