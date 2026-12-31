@@ -65,10 +65,7 @@ def evaluate_helium_residence(
     divided by source rate. Validity checks the discrete solve, not continuum
     convergence or the kinetic closure. Gradients include supplied inputs only.
     """
-    try:
-        from solvax import tridiagonal_factor, tridiagonal_solve_factored_checked
-    except ImportError as error:
-        raise ImportError("Helium residence requires ESSOS's optional ash extra: pip install 'essos[ash]'") from error
+    from solvax import tridiagonal_factor, tridiagonal_solve_factored_checked
 
     e, m, w, d, v, s = (jnp.asarray(x, dtype=jnp.result_type(float, jnp.asarray(x))) for x in
                         (radial_edges_m, cell_volume_m3, volume_derivative_m2,

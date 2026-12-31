@@ -4,13 +4,7 @@
 returns the density, the inventory and the residence time. The coefficients, the
 volumes, the source and the boundary condition are inputs; no stellarator
 transport is computed here. The core residence it reports excludes recycling and
-pumping. Install the solver with
-
-```console
-pip install "essos[ash]"
-```
-
-The ESSOS core already requires `solvax>=0.44.1`. The source is `essos/ash.py`.
+pumping. The source is `essos/ash.py`.
 
 ## Model
 

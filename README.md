@@ -27,24 +27,27 @@ The picture is the ParaView files the run writes, read with pyvista
 ## Install
 
 ```sh
+pip install essos          # the latest release
+```
+
+Or from a clone, which also holds the examples and their input files:
+
+```sh
 git clone https://github.com/uwplasma/ESSOS.git && cd ESSOS
 pip install .
 python -m essos.doctor     # machine, installed stack, devices and a short self-test
 ```
 
-The clone also holds the examples and their input files. Five features need an extra:
+Some features need an extra:
 
 ```sh
 pip install '.[booz]'            # BOOZ_XFORM transform for essos.boozer
+pip install '.[efield]'          # radial electric field from HDF5 (h5py)
+pip install '.[m3dc1]'           # M3D-C1 fields (h5py)
 pip install '.[multiobjective]'  # MultiObjectiveOptimizer (optuna, plotly)
-pip install '.[nearax]'          # NEARAX, for NearAxisField and near-axis coil examples
+pip install '.[nearax]'          # https://github.com/uwplasma/NEARAX, for NearAxisField and near-axis coil examples
 pip install '.[vmex]'            # examples that build VMEX equilibria
-pip install '.[ash]'             # SOLVAX, for essos.ash helium residence
 ```
-
-Near-axis fields use [NEARAX](https://github.com/uwplasma/NEARAX)
-(`pip install '.[nearax]'` or `pip install 'essos[nearax]'`). The near-axis
-entry points raise with this command if `nearax` is missing.
 
 ## Command line
 
@@ -189,7 +192,7 @@ perturbations, and multi-objective (Pareto) search; see
 
 `Tracing` integrates guiding centres (`GuidingCenterAdaptative`), full orbits
 (`FullOrbit`, `FullOrbit_Boris`) and field lines (`FieldLineAdaptative`,
-`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field, with Diffrax.
+`FieldLineArclength`, `FieldLineToroidal`) in any ESSOS field.
 Particles are lost at the boundary of a VMEC equilibrium, at a surface, or at a
 wall outside the plasma; failed orbits are counted apart
 ([loss semantics](docs/explanation/losses.md)).
@@ -282,10 +285,9 @@ essos alfven_perturbation_boozer.toml
 `essos.ash` solves the radial transport of helium ash,
 `Gamma = -D*dn/dr + V*n`, from supplied transport, geometry, source and
 boundary data, and gives the source-weighted mean core residence time from a
-forward and an adjoint solve. Install `pip install 'essos[ash]'` and enable
-JAX float64. The [example](examples/particle_tracing/helium_ash_removal.py)
-runs a manufactured cylinder as is; set `COEFFICIENTS` and `WOUT` at its top
-for your own response bundle ([deck](examples/particle_tracing/helium_ash_removal.toml)).
+forward and an adjoint solve. Enable JAX float64.
+The [example](examples/particle_tracing/helium_ash_removal.py) runs a manufactured cylinder.
+Set `COEFFICIENTS` and `WOUT` at its top for your own response bundle ([deck](examples/particle_tracing/helium_ash_removal.toml)).
 Inputs, units, boundary conditions, checks and the fits from traced markers are on the
 [helium residence page](docs/explanation/helium-residence.md).
 
@@ -300,52 +302,52 @@ deuterium and tritium; the
 and [`examples/particle_tracing_collisions`](examples/particle_tracing_collisions)
 the Python examples.
 
+`essos.heating.fast_ion_power` gives the power that traced fast ions pass to
+each background species and lose by charge exchange
+([source](essos/heating.py)).
+
 ### Partially ionized plasmas and Cartesian electric fields
 
-Species with `charge_array == 0` model neutral gases alongside charged-species
-Coulomb scattering: `"Ar"` for tabulated elastic momentum-transfer cross sections
-(electrons checked against Biagi's Magboltz set, $\mathrm{Ar^+}$ in Ar from Phelps 1991,
-other ions on the $|Z|$-scaled Langevin polarization cross section), a constant cross
-section in $\text{m}^2$, or an `(energy_eV, sigma_m2)` table interpolated with
-`solvax.cubic_spline`. `FullOrbitCollisions` alternates Boris pushes with collision half
-steps that rotate the velocity exactly for pitch-angle scattering (Nanbu 1997) and apply
-an Ornstein-Uhlenbeck step for drag and energy diffusion, so a gyration keeps
-its energy to round-off and electrons in Ar hold $\frac{3}{2} T$ over 100 collision
-times at `timestep = 0.1/nu`. Ions and electrons relax to the gas temperature
-at the rate $2 m M/(m+M)^2 \nu$, and the $\mathrm{Ar^+}$ reduced mobility at 15 Td is
-$1.573 \pm 0.008~\mathrm{cm^2/(V\,s)}$, 3.5% above Ellis et al. (1976). Low-field
-mobilities are good to a few percent, whereas at high $E/N$ resonant charge exchange
-is a large-angle process whose drift velocities and distribution shapes are only
-approximated by the Fokker-Planck operator. Only elastic collisions are modelled
-(`Tracing` warns above 12 eV for Ar electrons). `ElectricField` accepts a differentiable
-potential $\Phi(\mathbf{x})$ or vector $\mathbf{E}(\mathbf{x}, t)$ across guiding-centre
-and full-orbit models (guiding centres follow the drift ordering without polarisation
-drift), and `TimeDependentField` modulates fields in time with Faraday induction
-$-\partial \mathbf{A}/\partial t$ on by default. Every model is non-relativistic and
-warns above $\gamma - 1 = 0.02$.
+Species with `charge_array == 0` are neutral gases. Their `cross_sections` entry
+is `"Ar"`, a constant in m², or an `(energy_eV, sigma_m2)` table.
+`FullOrbitCollisions` alternates Boris pushes with collision steps.
+`ElectricField` takes a potential `Φ(x)` or a field `E(x, t)`.
+`TimeDependentField` modulates fields in time, with the induced electric field.
+The [models and checks](docs/getting_started.rst#neutral-collisions-electric-potentials-and-time-modulated-fields)
+are in the documentation.
 
 ![Electron collision rate in neutral Argon and Ar+ mobility saturation](docs/readme_neutral_collisions.png)
 
 ```python
+import jax
+import jax.numpy as jnp
 from essos.background_species import BackgroundSpecies
+from essos.coils import Coils
+from essos.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
+from essos.dynamics import Particles, Tracing
 from essos.electric_field import ElectricField
-from essos.fields import TimeDependentField
+from essos.fields import BiotSavart, TimeDependentField
 
-species = BackgroundSpecies(
+coils = BiotSavart(Coils.from_json("ESSOS_biot_savart_LandremanPaulQA.json"))
+field = TimeDependentField([coils], lambda t: jnp.array([1.0 + 0.2 * jnp.sin(2 * jnp.pi * 2e6 * t)]))
+efield = ElectricField(potential=lambda x, ez: -ez * x[2], params=4000.0)   # 4 kV/m along z
+species = BackgroundSpecies(                                                # electrons, Ar+ and Ar
     3, jnp.array([ELECTRON_MASS / PROTON_MASS, 39.948, 39.948]),
     jnp.array([-1.0, 1.0, 0.0]), jnp.array([2e18, 2e18, 4e22]),
-    jnp.array([2.0, 0.5, 0.1]), cross_sections=[None, None, "Ar"],
-)
-field = TimeDependentField([base_field], lambda t: jnp.array([1.0 + 0.2 * jnp.sin(2 * jnp.pi * 2e6 * t)]))
-efield = ElectricField(potential=lambda x, ez: -ez * x[2], params=4000.0)
+    jnp.array([2.0, 0.5, 0.1]), cross_sections=[None, None, "Ar"])
+
+start = jnp.tile(jnp.array([1.3, 0.0, 0.0]), (8, 1))
+velocity = 1.5e3 * jax.random.normal(jax.random.key(0), (8, 3))             # m/s
+particles = Particles(initial_xyz=start, initial_xyz_fullorbit=start, initial_vxvyvz=velocity,
+                      mass=39.948 * PROTON_MASS, charge=ELEMENTARY_CHARGE)
 tracing = Tracing(field=field, electric_field=efield, particles=particles,
                   species=species, model="FullOrbitCollisions", maxtime=4e-7, timestep=4e-9)
+print(tracing.trajectories.shape)
 ```
 
-See [`trace_particles_neutral_argon_efield.py`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.py)
-and its TOML deck [`trace_particles_neutral_argon_efield.toml`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.toml),
-which holds the inputs. Run the script from the repository root to generate the figure above, which it saves to
-`docs/readme_neutral_collisions.png`.
+[`trace_particles_neutral_argon_efield.py`](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.py)
+makes the figure from its
+[TOML deck](examples/particle_tracing_collisions/trace_particles_neutral_argon_efield.toml).
 
 `essos.collisions.maxwellian_cartesian_coefficients` gives the Maxwellian
 test-particle Ito drift, diffusion and noise in Cartesian velocity, for your
@@ -356,6 +358,11 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
 
 - **VMEC** `wout` files (`Vmec`): stellarator-symmetric or not, with analytic
   derivatives and optional `mode_tolerance` truncation.
+- **DESC** outputs and **GVEC** states: the `wout` key and `Vmec` read them too
+  ([DESC case](examples/input_files/trace_alphas_desc.toml),
+  [GVEC case](examples/input_files/trace_alphas_gvec.toml)).
+- **M3D-C1** outputs (`essos.m3dc1`,
+  [example](examples/particle_tracing/trace_particles_m3dc1.py)).
 - **Boozer** spectra (`BoozerField.from_booz_xform`), with the radial covariant
   component `K` at finite beta.
 - **Coils** (`BiotSavart`), MGRID files (export and load), near-axis
@@ -376,6 +383,11 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   all three codes, and
   [`winding_surface_opt.py`](examples/winding_surface_opt.py) optimizes the
   winding surface with a singular-value proxy of the dipole-to-plasma operator.
+- **QFM surfaces** (`qfm_surface`): the surface of least normal field at fixed
+  volume ([method](docs/explanation/coil-objectives.md#quadratic-flux-minimizing-surfaces),
+  [case](examples/input_files/qfm_surface_coils.toml)).
+- **Cyclotron layers** (`[cyclotron]`): where cold electron and ion resonances
+  fall in an equilibrium ([guide](docs/command_line.rst#cyclotron-resonance-layers)).
 - **MRX** (`MRXField`): field lines and guiding centres in a vacuum or relaxed
   [MRX](https://github.com/ToBlick/mrx) spline field, differentiable in the
   spline coefficients: `python examples/fieldline_tracing/trace_fieldlines_mrx.py`
