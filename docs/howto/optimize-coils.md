@@ -60,6 +60,33 @@ same report: ``|B.n|/|B|``, lengths, curvature, exact coil-coil distance,
 coil-plasma distance, linking number and forces.
 The definitions of the terms are in {doc}`../explanation/coil-objectives`.
 
+### Use more Fourier modes
+
+From circles, a high order can stop in a poorer minimum than a low one.
+`optimize_coils_for_wout` therefore optimizes at order 4 first and raises the
+order by two up to `order`, each time from the coils of the order below. Within
+one run the objective then cannot rise from one order to the next, which does
+not mean that it always falls. Runs with different `order` can take different
+paths (4, 5 for order 5 and 4, 6 for order 6), so this does not hold between them.
+
+```python
+coils, summary = optimize_coils_for_wout(wout, order=8, max_length_m=47.0)                 # orders 4, 6, 8
+coils, summary = optimize_coils_for_wout(wout, order=8, start_order=8, max_length_m=47.0)  # circles at order 8
+coils, summary = optimize_coils_for_wout(wout, order=8, max_evaluations=200)               # a quick look
+```
+
+With the defaults the precise QA boundary takes about a minute on a small
+computer and the precise QH boundary takes several, because its coils need more
+evaluations. For a quick look lower `max_evaluations`, which applies to each
+order, or `order`. At order 8 and 200 evaluations the QA coils were within 1% of
+the full run, while the QH coils kept 2.6 times its ``|B.n|/|B|``.
+If an order ends at `max_evaluations`, the printed summary says so and
+`summary["orders_at_limit"]` lists it.
+
+Once the modes suffice, the coil length sets the remaining normal field.
+`optimize_coils_fourier_order.py` in `examples/coil_optimization` compares the
+two starts, with the length as an input.
+
 ### Select coil variables
 
 Use `coils.free_dofs` to vary a subset of the names in `coils.dof_names`.

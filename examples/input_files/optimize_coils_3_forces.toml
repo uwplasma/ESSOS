@@ -8,6 +8,7 @@ scale_to_aries_cs = true   # the default; a wout of ARIES-CS size has factors of
 [optimize]
 coils_per_half_period = 4
 order = 5
+start_order = 5            # circles at this order directly, as in the Python example
 segments = 100
 max_length_m = 47.0
 length_weight = 10.0

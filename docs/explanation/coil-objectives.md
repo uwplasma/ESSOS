@@ -168,8 +168,12 @@ guiding-centre model unless a full-orbit `model` is passed.
 `coils_per_half_period` (default 4) circles of $n$ Fourier modes (`order`,
 default 5) sampled at `segments` (default 100) points, with major radius
 $R$ and minor radius $R/2$ unless set, repeated by the field periods and
-stellarator symmetry. It runs L-BFGS-B for at most `max_evaluations` (default
-200) evaluations of the objective and its gradient on
+stellarator symmetry. It optimizes at `start_order` (default 4) first and
+raises the order by two up to `order`, each time from the coils of the order
+below. `start_order=order` optimizes the circles at `order` directly. At each order it runs L-BFGS-B until 50 steps together lower the
+objective by less than 0.1%, or for `max_evaluations` (default 2000)
+evaluations of the objective and its gradient. SciPy's own test on the
+objective looks at one step only, so one short step ended a run early. The objective is
 
 $$
 J = \Big\langle\frac{|\mathbf B\cdot\mathbf n|}{|\mathbf B|}\Big\rangle + \sum_k w_k\,\mathcal P_k,

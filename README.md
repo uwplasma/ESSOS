@@ -100,7 +100,7 @@ max_evaluations = 50
 ```
 
 The image at the top of this page is this case file, run with
-`[output] vtk = true`.
+`start_order = 5` and `[output] vtk = true`.
 
 Each run writes `<case>_summary.json` (inputs with defaults resolved, versions,
 timings, loss fractions or coil properties), `<case>_trace.npz` or

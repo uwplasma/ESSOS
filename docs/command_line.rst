@@ -257,6 +257,8 @@ The case files are in ``examples/input_files``.
     The coil-optimization ladder of ``examples/coil_optimization/optimize_coils_[1-4]_*.py``, with the same physics:
     the normal field and length; then curvature, coil-coil and coil-boundary distance; then arclength variation and
     force per unit length; then the net force and torque on each coil.
+``optimize_coils_fourier_order.toml``
+    Coils of 12 Fourier modes, optimized from order 4 in steps of two orders.
 ``poincare_coils.toml``
     Field lines of a coil set and their Poincare section.
 ``optimize_coils_and_trace_alphas.toml``
@@ -285,8 +287,8 @@ file calls. The trace defaults are 500 particles, 10 ms and the start surface ``
 major radius ``R`` of the boundary in the wout: coils of minor radius
 ``R / 2``, curvature below ``5 / R``, coil-coil distance above ``R / 10`` and coil-boundary distance above
 ``3 R / 10``. Coils are penalized above 1.5 times the length of the initial circles: on the reactor-scale QA case
-the mean ``|B.n|/|B|`` after 200 evaluations is 1.0e-2 with the length of the circles as the limit, 7.5e-4 with 1.5
-times it and 3.2e-4 without a limit, where the coils grow to 53-59 m. These suit an aspect ratio of about 6; for
+the mean ``|B.n|/|B|`` with the other defaults is 1.4e-2 with the length of the circles as the limit, 1.07e-3 with 1.5
+times it and 6.9e-5 without a limit, where the coils grow to 68-73 m and the run ends at the evaluation limit. These suit an aspect ratio of about 6; for
 compact (aspect ratio below 4) or very elongated configurations set the radii and distances explicitly. After the
 optimization the currents are scaled so that the mean ``|B|`` on the magnetic axis is that of the wout.
 
@@ -326,9 +328,9 @@ scale_to_aries_cs  true; false with coils        scale the wout to ARIES-CS size
 
 ``[optimize]``
 
-=======================  =======================  ====  =========================================================================================================
+=======================  =======================  ====  =========================================================================================================================================================
 key                      default                  unit  meaning
-=======================  =======================  ====  =========================================================================================================
+=======================  =======================  ====  =========================================================================================================================================================
 coils_per_half_period    4                              coils optimized for the wout boundary, per half field period
 order                    5                              Fourier modes of each coil coordinate
 segments                 100                            points along each coil
@@ -350,8 +352,9 @@ arclength_weight         0                              weight of the variance o
 force_weight             0                              weight of the force per unit length penalty
 net_force_weight         0                              weight of the net force penalty
 net_torque_weight        0                              weight of the net torque penalty
-max_evaluations          200                            L-BFGS-B evaluations of the objective and its gradient; a soft limit, since a line search can end past it
-=======================  =======================  ====  =========================================================================================================
+max_evaluations          2000                           L-BFGS-B evaluations of the objective and its gradient at each order. A line search can end slightly past it. Lower it for a quick run
+start_order              4                              optimize at this order first, then raise it by two up to order, each from the coils of the order below. A value of order or more starts at order directly
+=======================  =======================  ====  =========================================================================================================================================================
 
 ``[trace]``
 
