@@ -360,6 +360,7 @@ own integrator: `dV = coeff.ito_drift*dt + coeff.noise@dW`
   ([DESC case](examples/input_files/trace_alphas_desc.toml),
   [GVEC case](examples/input_files/trace_alphas_gvec.toml)).
 - **M3D-C1** outputs (`essos.m3dc1`,
+  [guide](docs/howto/m3dc1.md),
   [example](examples/particle_tracing/trace_particles_m3dc1.py)).
 - **Boozer** spectra (`BoozerField.from_booz_xform`), with the radial covariant
   component `K` at finite beta.
