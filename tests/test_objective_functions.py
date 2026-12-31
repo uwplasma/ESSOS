@@ -238,6 +238,28 @@ class TestObjectiveFunctions(unittest.TestCase):
         target = DummyField(grad_B_axis=jnp.stack([matrix, matrix], axis=-1))
         self.assertEqual(objf.loss_gradB_difference_coils_near_axis(field, target), 0.0)
 
+    def test_near_axis_second_derivatives_of_coils(self):
+        from essos.coils import Coils, CreateEquallySpacedCurves
+        from essos.fields import BiotSavart
+        curves = CreateEquallySpacedCurves(n_curves=2, order=2, R=1.0, r=0.4, n_segments=48, nfp=2, stellsym=True)
+        coils = Coils(curves=curves, currents=jnp.full(2, 1.e5))
+        phi = jnp.array([0.1, 0.7])
+        axis = DummyField(R0=jnp.array([1.0, 1.05]), Z0=jnp.array([0.02, -0.03]), phi=phi)
+        points = objf.near_axis_field_quantities(axis)[0].T
+        gradient, h = BiotSavart(coils).dB_by_dX, 1.e-4
+        steps = h * jnp.eye(3)
+        hessian = jnp.stack([jnp.stack([(gradient(x + e) - gradient(x - e)) / (2 * h) for e in steps], axis=-1)
+                             for x in points])
+        self.assertLess(objf.loss_hessB_difference_coils_near_axis(BiotSavart(coils), axis, hessian), 1.e-12)
+
+        # The derivative with respect to the coils, against a central difference
+        x = coils.dofs
+        direction = jnp.cos(jnp.arange(x.size, dtype=float)) * jnp.where(jnp.arange(x.size) < x.size - 2, 1.0, 0.0)
+        loss = lambda dofs: objf.loss_hessB_difference_coils_near_axis(BiotSavart(coils.with_dofs(dofs)), axis, 1.2 * hessian)
+        slope = jnp.vdot(jax.grad(loss)(x), direction)
+        difference = (loss(x + h * direction) - loss(x - h * direction)) / (2 * h)
+        self.assertAlmostEqual(float(slope / difference), 1.0, places=5)
+
     def test_near_axis_losses(self):
         points, B_nearaxis, gradB_nearaxis = objf.near_axis_field_quantities(self.field_nearaxis)
         self.assertEqual(points.shape, (3, 2))

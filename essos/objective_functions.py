@@ -47,6 +47,18 @@ def loss_gradB_difference_coils_near_axis(field, field_nearaxis):
     gradB_difference_loss = jnp.sum(jnp.abs(jnp.array(gradB_coils)-jnp.array(gradB_nearaxis)))
     return gradB_difference_loss
 
+def loss_hessB_difference_coils_near_axis(field, field_nearaxis, hessB_nearaxis):
+    """Squared relative error of the second derivatives of the field on the axis.
+
+    ``hessB_nearaxis[n, i, j, k]`` is ``d2B_i/dx_j dx_k`` at the points of ``field_nearaxis``. For a second-order
+    vacuum solution of NEARAX it is ``nearax.total_field_jet(solution).hessian``. With pressure or current that
+    tensor includes the field of the plasma, which coils cannot make. The field and its gradient fix the rotational
+    transform on the axis, and these derivatives keep field lines closed further out.
+    """
+    points, _, _ = near_axis_field_quantities(field_nearaxis)
+    hessB_coils = vmap(jax.jacfwd(field.dB_by_dX))(points.T)
+    return jnp.sum((hessB_coils - hessB_nearaxis)**2) / jnp.sum(jnp.square(hessB_nearaxis))
+
 def loss_iota_near_axis(field_nearaxis,iota_target=0.41):
     return jnp.abs((field_nearaxis.iota - iota_target))
 
